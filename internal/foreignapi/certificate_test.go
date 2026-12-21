@@ -1,0 +1,25 @@
+package foreignapi
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestCertificate_IsReady(t *testing.T) {
+	with := func(conditions ...CertificateCondition) Certificate {
+		return Certificate{Status: CertificateStatus{Conditions: conditions}}
+	}
+	issuing := CertificateCondition{Type: "Issuing", Status: "True", Message: "Issuing certificate"}
+
+	ready, _ := with(issuing, CertificateCondition{Type: "Ready", Status: "True"}).IsReady()
+	assert.True(t, ready)
+
+	ready, message := with(CertificateCondition{Type: "Ready", Status: "False", Message: "issuer not found"}).IsReady()
+	assert.False(t, ready)
+	assert.Equal(t, "issuer not found", message)
+
+	ready, message = with(issuing).IsReady()
+	assert.False(t, ready)
+	assert.NotEmpty(t, message)
+}

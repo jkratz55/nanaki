@@ -1,0 +1,118 @@
+# Single entry point for building, testing and checking Nanaki (SPEC §4.5).
+# Needs only Go, Node, Docker and make; other tools are installed into bin/tools
+# at the versions pinned below (SPEC §5.1).
+
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+
+MODULE    := github.com/jkratz55/nanaki
+BIN       := bin
+TOOLS     := $(BIN)/tools
+BUILDINFO := $(MODULE)/internal/buildinfo
+
+# The commit date, not the current time, so that a commit always builds to the
+# same bytes. Release builds pass VERSION.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+DATE    ?= $(shell git log -1 --format=%cI 2>/dev/null || echo unknown)
+LDFLAGS := -s -w -X $(BUILDINFO).version=$(VERSION) -X $(BUILDINFO).commit=$(COMMIT) -X $(BUILDINFO).date=$(DATE)
+
+GOLANGCI_LINT_VERSION := v2.16.0
+# The version is part of the file name, so changing it installs the new one.
+GOLANGCI_LINT := $(TOOLS)/golangci-lint-$(GOLANGCI_LINT_VERSION)
+
+CONTROLLER_GEN_VERSION := v0.23.0
+CONTROLLER_GEN := $(TOOLS)/controller-gen-$(CONTROLLER_GEN_VERSION)
+
+BUF_VERSION := v1.76.0
+BUF := $(TOOLS)/buf-$(BUF_VERSION)
+
+# Everything "make generate" writes.
+CHART_CRDS := charts/nanaki-cluster/templates/crds
+GENERATED  := api/crds api/v1alpha1/zz_generated.deepcopy.go $(CHART_CRDS) internal/agentpb
+
+IMAGE_REPOSITORY ?= nanaki
+IMAGE_TAG        ?= $(VERSION)
+
+.PHONY: help
+help: ## List the available targets
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+.PHONY: generate
+generate: $(CONTROLLER_GEN) $(BUF) ## Regenerate all generated code
+	$(CONTROLLER_GEN) object crd paths=./api/... output:crd:artifacts:config=api/crds
+	go run ./tools/crdwrap -in api/crds -out $(CHART_CRDS)
+	$(BUF) generate
+
+# Compares contents rather than "git status", which does not change when a file
+# that is already modified is modified again.
+.PHONY: verify-generate
+verify-generate: ## Fail if generated code is out of date
+	@checksums() { find $(GENERATED) -type f -exec cksum {} + | sort; }; \
+	before="$$(checksums)"; $(MAKE) --no-print-directory generate || exit 1; \
+	if [ "$$before" != "$$(checksums)" ]; then \
+		echo "generated code was out of date: review and commit what 'make generate' changed"; exit 1; \
+	fi
+
+.PHONY: lint
+lint: lint-code lint-layout lint-rules lint-proto ## Check style and structure (faster with -j4)
+
+# The stages are independent of each other.
+.PHONY: lint-code lint-layout lint-rules lint-proto
+lint-code: $(GOLANGCI_LINT)
+	$(GOLANGCI_LINT) run ./...
+lint-layout:
+	go run ./tools/filelint ./...
+lint-rules: $(GOLANGCI_LINT)
+	go run ./tools/lintcheck -linter $(GOLANGCI_LINT)
+# Agents and Portals of neighbouring versions talk to each other, so the protocol
+# may only change compatibly. There is nothing to compare with until main has it.
+lint-proto: $(BUF)
+	$(BUF) lint
+	@if git cat-file -e main:buf.yaml 2>/dev/null; then \
+		echo "$(BUF) breaking --against .git#branch=main"; \
+		$(BUF) breaking --against '.git#branch=main'; \
+	fi
+
+.PHONY: fmt
+fmt: $(GOLANGCI_LINT) ## Format the code
+	$(GOLANGCI_LINT) fmt ./...
+
+.PHONY: test
+test: ## Run unit and integration tests
+	go test -race ./...
+
+.PHONY: build
+build: ## Build all binaries into bin/
+	@mkdir -p $(BIN)
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki-portal ./cmd/portal
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki-controller ./cmd/controller
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki-agent ./cmd/agent
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki ./cmd/cli
+
+.PHONY: docker
+docker: docker-portal docker-controller docker-agent ## Build all container images
+
+.PHONY: docker-portal docker-controller docker-agent
+docker-portal docker-controller docker-agent: docker-%:
+	docker build --file build/$*.Dockerfile --tag $(IMAGE_REPOSITORY)-$*:$(IMAGE_TAG) \
+		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) .
+
+.PHONY: clean
+clean: ## Remove build output
+	rm -rf $(BIN)
+
+$(GOLANGCI_LINT):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(abspath $(TOOLS)) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	mv $(TOOLS)/golangci-lint $@
+
+$(CONTROLLER_GEN):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(abspath $(TOOLS)) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
+	mv $(TOOLS)/controller-gen $@
+
+$(BUF):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(abspath $(TOOLS)) go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	mv $(TOOLS)/buf $@

@@ -1,0 +1,45 @@
+# Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.
+apiVersion: nanaki.jkratz55.github.io/v1alpha1
+kind: RedisInstance
+metadata:
+  name: orders-cache
+  namespace: redis
+  labels:
+    app.kubernetes.io/managed-by: nanaki
+    nanaki.jkratz55.github.io/cost-center: CC-4411
+    nanaki.jkratz55.github.io/engine: redis
+    nanaki.jkratz55.github.io/environment: prod-eastus2
+    nanaki.jkratz55.github.io/instance: orders-cache
+    nanaki.jkratz55.github.io/team: payments
+  annotations:
+    nanaki.jkratz55.github.io/change-id: 0195f2c4-7a10-7c3e-9b1e-2f6d0c1a9e55
+    nanaki.jkratz55.github.io/instance-id: 0195f2c4-79ff-7d21-8a44-51b7e0c3d210
+    nanaki.jkratz55.github.io/requested-by: dev@example.com
+    nanaki.jkratz55.github.io/spec: '{"specVersion":1,"engine":"redis","name":"orders-cache","environment":"prod-eastus2","team":"payments","costCenter":"CC-4411","version":"8.12.2","memoryMb":4096,"replicas":3,"tls":true,"config":{"maxmemory-policy":"allkeys-lru"},"redis":{"storageGb":8,"storageClassName":"managed-csi-premium"}}'
+spec:
+  image: public.ecr.aws/docker/library/redis:8.12.2-alpine
+  version: 8.12.2
+  replicas: 3
+  resources:
+    requests: {cpu: 500m, memory: 4096Mi}
+    limits: {memory: 4096Mi}
+  maxMemoryPercent: 75
+  config:
+    maxmemory-policy: allkeys-lru
+  persistence:
+    size: 8Gi
+    storageClassName: managed-csi-premium
+  tls:
+    issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: internal-ca}
+    duration: 8760h
+    renewBefore: 720h
+  proxy:
+    replicas: 3
+  credentials:
+    keyVault:
+      vaultUrl: https://kv-platform-prod.vault.azure.net
+      secretName: nanaki-orders-cache
+      deletionPolicy: Delete
+  networkPolicy:
+    enabled: true
+    monitoringNamespaces: [monitoring]

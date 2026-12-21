@@ -356,6 +356,7 @@ nanaki/
 │   │   ├── kubelog/                Bridge: controller-runtime, client-go and klog into zap (Controller and Agent only)
 │   │   ├── echolog/                Bridge: Echo's *slog.Logger into zap (Portal only)
 │   │   └── grpclog/                Bridge: grpc-go's logger into zap
+│   ├── secret/                     Value: a string that redacts itself when formatted or encoded (§4.2.7 rule 9)
 │   ├── naming/                     Instance name rules, derived resource names, label/annotation keys
 │   ├── instancespec/               InstanceSpec type, validation, sizing formulas (§6)
 │   ├── manifest/                   InstanceSpec → fleet repo YAML, and the reverse parse (§10)
@@ -406,10 +407,12 @@ nanaki/
 │   │   └── httpapi/                Echo server, routes, handlers, DTOs, error mapping
 │   │
 │   ├── cli/                        CLI commands (§16)
-│   └── testutil/                   Shared test helpers (regular package, §4.2.3)
+│   └── testutil/                   Shared test helpers (regular packages, §4.2.3)
+│       └── kubetest/               Runs a real API server for tests (envtest)
 │
 ├── tools/
-│   ├── filelint/                   Analyzer enforcing §4.2.1 and §4.2.2
+│   ├── filelint/                   Analyzers enforcing §4.2.1 and §4.2.2
+│   ├── lintcheck/                  Proves that the rules in .golangci.yml still catch violations (§4.3)
 │   ├── vendor-chart/               Program that fetches and verifies the redis-ha chart (§8.3)
 │   ├── crdwrap/                    Wraps api/crds/*.yaml into Helm templates for charts/nanaki-cluster (§19.3)
 │   └── devsync/                    Development stand-in for Argo CD (§19.6)
@@ -528,13 +531,13 @@ All Go code in all four binaries produces structured logs through **zap** (`go.u
 
    The resulting JSON keys are `ts`, `level` (lower case), `logger`, `caller`, `msg`, the fields, and `stacktrace` (attached automatically at `error` and above).
 8. **Runtime level.** `zap.AtomicLevel` is an `http.Handler`. Each long-running binary mounts it at `/loglevel` on its ops listener (Portal and Agent) or as an extra handler on the controller-runtime metrics server (Controller), so an operator can read the level with `GET` and raise it to `debug` temporarily with `PUT {"level":"debug"}` without a restart. These listeners are not exposed outside the cluster.
-9. **Secrets never reach a logger.** `secret.Value` (§11.6) and every other secret-bearing type implement `fmt.Stringer`, `fmt.GoStringer`, `json.Marshaler` and `encoding.TextMarshaler`, each returning `[REDACTED]`. That covers `zap.Stringer`, `zap.Any` (which prefers `fmt.Stringer`) and `zap.Reflect` (which uses the JSON encoder), as well as `fmt` verbs. The only way to obtain the plaintext is the explicit `Reveal()` method, and its result is never passed to a logger, an error, or an audit entry.
+9. **Secrets never reach a logger.** `secret.Value` (`internal/secret`) is the one type for sensitive strings: configuration secrets, instance passwords, tokens. It implements `fmt.Formatter`, `fmt.Stringer`, `fmt.GoStringer`, `json.Marshaler` and `encoding.TextMarshaler`, each yielding `[REDACTED]`, and holds the plaintext behind a pointer, because `fmt` prints unexported struct fields by reflection without calling their methods. Any other secret-bearing type behaves the same way. That covers `zap.Stringer`, `zap.Any` (which prefers `fmt.Stringer`) and `zap.Reflect` (which uses the JSON encoder), as well as `fmt` verbs. The only way to obtain the plaintext is the explicit `Reveal()` method, and its result is never passed to a logger, an error, or an audit entry.
 10. **Third-party libraries write to the same core.** Several dependencies have their own logging interfaces. Each bridge is its own subpackage of `internal/logging`, so that a binary links only the libraries it uses (the Portal must not link controller-runtime, §4.1). Each `main` calls the installers it needs. Nanaki's own code never calls `logr`, `log/slog`, `klog` or the standard `log` package directly; only these subpackages import them.
 
     | Library | Its interface | Bridge |
     |---|---|---|
     | controller-runtime, client-go | `logr.Logger`, `klog` | `kubelog.Install(logger)` in `internal/logging/kubelog`: builds `zapr.NewLogger(logger)` and passes it to both `ctrl.SetLogger` and `klog.SetLogger`. Called by the Controller and the Agent. |
-    | Echo v5 | `*slog.Logger` (`e.Logger`) | `echolog.New(logger)` in `internal/logging/echolog` returns `slog.New(zapslog.NewHandler(logger.Core()))` from `go.uber.org/zap/exp/zapslog`. **VERIFY** the `NewHandler` signature in the pinned `zap/exp` version; it changed between releases. |
+    | Echo v5 | `*slog.Logger` (`e.Logger`) | `echolog.New(logger)` in `internal/logging/echolog` returns `slog.New(zapslog.NewHandler(logger.Core()))` from `go.uber.org/zap/exp/zapslog`. (Verified against `zap/exp` v0.3.0: `NewHandler(core, ...HandlerOption)`.) |
     | grpc-go | `grpclog.LoggerV2` | `grpclog.Install(logger)` in `internal/logging/grpclog` calls `grpclog.SetLoggerV2(zapgrpc.NewLogger(logger.Named("grpc")))`. gRPC's own chatter is emitted at `warn` and above. Called by the Portal and the Agent. |
     | Standard `log` (used internally by a few dependencies) | global | `zap.RedirectStdLog(logger)` in `main` |
 
@@ -548,11 +551,11 @@ All Go code in all four binaries produces structured logs through **zap** (`go.u
 
 | Check | Rule |
 |---|---|
-| `methodfile` | A method's receiver type is declared in a different file of the same package (generated files exempt). §4.2.1 rule 1. |
+| `methodfile` | A method's receiver type is declared in a different file of the same package. Methods in generated files are exempt; a hand-written method on a generated type is reported (wrap the type instead). §4.2.1 rule 1. |
 | `testfile` | A `_test.go` file has no sibling source file with the same base name (except `main_test.go` and files under `test/e2e/`). §4.2.2 rule 2. |
 | `testname` | A `Test*` function in `x_test.go` exercises no identifier declared in `x.go` (heuristic: the test name's first segment must match a top-level identifier in `x.go`, comparing the first letter case-insensitively). Not applied under `test/e2e/`. §4.2.2 rule 3. |
 | `bannedfile` | A file is named `util.go`, `utils.go`, `helpers.go`, `common.go` or `misc.go`. §4.2.1 rule 5. |
-| `pkgdoc` | A non-`main` package lacks `doc.go` with a package comment, or a `main` package has no package comment in `main.go`. §4.2.4 rule 1. |
+| `pkgdoc` | A non-`main` package lacks `doc.go` with a package comment, or a `main` package has no package comment in `main.go`. Packages consisting only of generated files or only of tests are exempt. §4.2.4 rule 1. |
 
 `golangci-lint` additionally enables at least: `errcheck`, `govet`, `staticcheck`, `revive` (with `exported` rule so missing doc comments fail), `gocritic`, `errorlint`, `contextcheck`, `bodyclose`, `sqlclosecheck`, `gosec`, `misspell`, `unparam`, `funlen` (60 lines / 40 statements, tests excluded), `nestif`, `depguard` (to enforce the import boundaries in §4.1).
 
@@ -562,6 +565,8 @@ The logging rules of §4.2.7 are enforced by the same linter run:
 |---|---|
 | `depguard` | Outside `internal/logging` and its subpackages, importing `log`, `log/slog`, `k8s.io/klog/v2`, `github.com/go-logr/logr` or any other logging library (`logrus`, `zerolog`) is an error. |
 | `forbidigo` | Forbidden everywhere: `zap.L`, `zap.S`, `zap.ReplaceGlobals`, and `.Sugar()` on a logger. Forbidden outside `cmd/`, `tools/` and `internal/cli` (the places that print to a terminal): `fmt.Print`, `fmt.Printf`, `fmt.Println`, and the `print`/`println` built-ins. Forbidden outside `cmd/` and `tools/`: `.Fatal(` and `.Panic(` on a `*zap.Logger`. |
+
+A misspelt pattern in `.golangci.yml` disables a rule without any error. `tools/lintcheck`, the last step of `make lint`, therefore lints the fixtures under `test/fixtures/lint/testdata`, each of which breaks one `depguard` or `forbidigo` rule on a line marked `// want <linter>`, and fails if the findings and the markers differ.
 
 ### 4.4 Frontend conventions
 
@@ -573,11 +578,11 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 |---|---|
 | `make generate` | `controller-gen` (deepcopy, and raw CRDs into `api/crds/`), then `tools/crdwrap` (wraps each CRD into `charts/nanaki-cluster/templates/crds/`, §19.3), `buf generate`, `sqlc generate`, oapi-codegen (server and CLI client), and `@hey-api/openapi-ts` for the web client. |
 | `make verify-generate` | Runs `generate` and fails if the working tree changed. Used in CI. |
-| `make lint` | `golangci-lint run`, `go run ./tools/filelint ./...`, `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
+| `make lint` | Independent stages, so `make -j3 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
 | `make test` | `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
 | `make test-e2e` | kind-based end-to-end suite (§20.4). |
 | `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack. Requires `make dev-up` and the three binaries running; the CI recipe starts them. |
-| `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`. The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
+| `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`: `nanaki-portal`, `nanaki-controller`, `nanaki-agent` and `nanaki` (the CLI). The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
 | `make docker` | Builds images `nanaki-portal`, `nanaki-controller`, `nanaki-agent` (multi-stage, distroless, non-root). The Portal image embeds `web/dist`. |
 | `make vendor-chart` | Fetches and verifies the pinned redis-ha chart (§8.3). |
 | `make dev-up` / `make dev-down` | Local stack: kind cluster, Postgres, Keycloak with a seeded realm (§19.6). |
@@ -629,9 +634,10 @@ Versions were verified against upstream registries on 2026-12-21. Implementers *
 | Logging | `go.uber.org/zap` | v1.28.0 | The only logging API in Nanaki's Go code (§4.2.7). Includes `zapgrpc` and `zaptest`. |
 | Logging | `go.uber.org/zap/exp` | v0.3.0 | `zapslog`: routes Echo's `*slog.Logger` into zap. |
 | Logging | `github.com/go-logr/zapr` | v1.3.0 | Routes controller-runtime and client-go (`logr`, `klog`) into zap. |
-| Config | `github.com/knadh/koanf/v2` | v2.4.1 | YAML file + environment overrides. |
+| Config | `github.com/knadh/koanf/v2` | v2.4.1 | YAML file + environment overrides, decoded with `github.com/go-viper/mapstructure/v2`. Used only by `internal/configload`. |
 | CLI | `github.com/spf13/cobra` | v1.10.2 | |
 | Cron parsing | `github.com/robfig/cron/v3` | v3.0.1 | Validation of snapshot schedules only. |
+| Versions | `golang.org/x/mod` | latest | `semver`, for comparing engine versions (rule U2). |
 | Metrics | `github.com/prometheus/client_golang` | v1.25.0 | |
 | Tracing (optional) | `go.opentelemetry.io/otel` | v1.48.0 | Off by default. |
 | Tests | `github.com/stretchr/testify` | v1.12.1 | `require` and `assert` only; no suites. |
@@ -643,7 +649,7 @@ No third-party Bitbucket client library is used. The maintained options are eith
 
 **IDs.** All primary keys are UUID version 7 (time-ordered). Use the Go standard library `uuid` package (`uuid.NewV7()`, present in Go 1.27.5). No third-party UUID module is needed. Generation is wrapped in `internal/naming.NewID()` so there is one call site.
 
-**Foreign Kubernetes APIs.** Nanaki reads and writes three resource kinds it does not own: cert-manager `Certificate`, Dragonfly `Dragonfly`, and (optionally) Prometheus `ServiceMonitor`. It **MUST NOT** import those projects' Go modules. Instead `internal/foreignapi` declares minimal typed mirrors of exactly the fields Nanaki reads or writes, with JSON tags, plus converters to and from `unstructured.Unstructured`. Contract tests validate rendered objects against the upstream CRD schemas vendored under `test/fixtures/crds/` (§20.2). This keeps the dependency graph small and decouples Nanaki from operator release cadence.
+**Foreign Kubernetes APIs.** Nanaki reads and writes three resource kinds it does not own: cert-manager `Certificate`, Dragonfly `Dragonfly`, and (optionally) Prometheus `ServiceMonitor`. It **MUST NOT** import those projects' Go modules. Instead `internal/foreignapi` declares minimal typed mirrors of exactly the fields Nanaki reads or writes, with JSON tags, plus converters to and from `unstructured.Unstructured`. `ServiceMonitor` needs no type: the chart renders it and Nanaki only passes it on. Because the types leave fields out, an existing resource **MUST NOT** be read into one and written back; it is changed with a patch. Contract tests create the examples of §9.3 on an API server that has the projects' real CRDs installed, with strict field validation. The CRDs are kept unmodified under `test/fixtures/crds/`, with their versions and checksums (§20.2). This keeps the dependency graph small and decouples Nanaki from operator release cadence.
 
 ### 5.3 Frontend packages
 
@@ -725,11 +731,11 @@ The Agent additionally distinguishes the Kubernetes source of an instance (`Reso
 Implemented in `internal/naming`.
 
 1. An instance name **MUST** match `^[a-z][a-z0-9-]{1,38}[a-z0-9]$` (3 to 40 characters, DNS label, starts with a letter).
-2. A name **MUST NOT** end with any reserved suffix: `-server`, `-haproxy`, `-configmap`, `-credentials`, `-tls`, `-pdb`, `-sentinel`, `-secret`, `-redis`, `-proxy`, or match `-announce-[0-9]+$` or `-[0-9]+$`.
+2. A name **MUST NOT** end with any reserved suffix: `-server`, `-haproxy`, `-configmap`, `-health`, `-credentials`, `-tls`, `-pdb`, `-sentinel`, `-secret`, `-redis`, `-proxy`, or match `-announce-[0-9]+$` or `-[0-9]+$`.
 3. A managed instance's name **MUST** be unique within its cluster across **both** engines, regardless of namespace. It **MUST** also differ from the name of every unmanaged instance the Agent has reported in the target engine namespace.
 4. Names are immutable.
 
-Rule 2 exists because every instance derives several Kubernetes object names from its own name, and all instances of an engine share one namespace (D-07): without it, a Redis instance named `foo-haproxy` would collide with the HAProxy Service of an instance named `foo`. Rule 3 is cluster-wide, not per namespace, so that one name identifies one instance per environment: the CLI addresses instances as `<environment>/<name>`, and Key Vault secret names are derived from the instance name in a vault shared by the whole environment. The derived names are:
+Rule 2 exists because every instance derives several Kubernetes object names from its own name, and all instances of an engine share one namespace (D-07): without it, a Redis instance named `foo-haproxy` would collide with the HAProxy Service of an instance named `foo`. A test derives every possible collision from the object names below and fails if a needed suffix is not reserved, so the list cannot fall behind when an object is added. Rule 3 is cluster-wide, not per namespace, so that one name identifies one instance per environment: the CLI addresses instances as `<environment>/<name>`, and Key Vault secret names are derived from the instance name in a vault shared by the whole environment. The derived names are:
 
 | Object | Redis instance `n` | Dragonfly instance `n` |
 |---|---|---|
@@ -869,16 +875,18 @@ Mapping from PROJECT.md's form fields:
 `instancespec.Validate` is the single validator. It is called by the Portal API on create, update and both validate endpoints, and by the GitOps indexer when it reads a spec from Git (errors are recorded, not fatal). The CLI does not link it; it relies on the server (§16.3).
 
 ```go
-func Validate(spec InstanceSpec, env EnvironmentSettings, catalog CatalogView,
-    existing *InstanceSpec, opts ValidateOptions) []FieldError
+func Validate(spec InstanceSpec, existing *InstanceSpec, catalog CatalogView,
+    opts ValidateOptions) []FieldError
 
 // CatalogView is the read-only catalog access Validate needs. The Portal
-// implements it over its database; tests use an in-memory fake.
+// implements it over its database; tests use the in-memory one in
+// internal/instancespec/instancespectest.
 type CatalogView interface {
-    Version(engine Engine, version string) (VersionRef, bool)
-    TeamActive(slug string) (exists, active bool)
-    CostCenterActive(code string) (exists, active bool)
-    ConfigKey(engine Engine, key string) (ConfigKey, bool) // includes status and constraints
+    Environment(name string) (settings EnvironmentSettings, exists, active bool)
+    Version(engine Engine, version string) (entry VersionRef, exists bool)
+    Team(slug string) (exists, active bool)
+    CostCenter(code string) (exists, active bool)
+    ConfigKey(engine Engine, key string) (entry ConfigKey, exists bool) // includes status and constraints
 }
 
 type ValidateOptions struct {
@@ -888,6 +896,10 @@ type ValidateOptions struct {
 
 `existing` is nil on create.
 
+**Limits apply to what a request changes.** On update, a value that is the same as in `existing` is not rejected because an admin has since tightened a limit or retired a catalog entry. Otherwise, lowering an environment's `maxMemoryMb` below the size of an existing instance would stop that instance from ever being upgraded. This covers the policy checks V3 (inactive environment, engine switched off), V4, V6, V7, V8, F2, R3 and the environment's part of F3. Rules without which an instance could not run or its manifest could not be rendered always apply: V1, V2, V9, R2, F1, F5, Dragonfly's own memory floor in F3, a tiering volume that is too small for the shards, the configuration deny-list, and a `disabled` version (disabling one is how admins force instances off it).
+
+A mistake that breaks two rules for the same field is reported once.
+
 Every `FieldError` has `Field` (JSON path such as `dragonfly.shards`), `Code` (machine-readable, below) and `Message`.
 
 **Common**
@@ -896,7 +908,7 @@ Every `FieldError` has `Field` (JSON path such as `dragonfly.shards`), `Code` (m
 |---|---|---|
 | V1 | `specVersion == 1` | `unsupported_spec_version` |
 | V2 | `name` satisfies §6.2 rules 1 and 2 | `invalid_name` |
-| V3 | `environment` exists, is active, and its cluster has engine support enabled for `engine` | `unknown_environment`, `engine_not_enabled` |
+| V3 | `engine` is a supported engine; `environment` exists, is active, and has the engine enabled | `unknown_engine`, `unknown_environment`, `engine_not_enabled` |
 | V4 | `team` and `costCenter` exist and are active. On update, a value that is unchanged from `existing` is accepted even if it has since been deactivated, so that deactivating a cost center does not block unrelated changes | `unknown_team`, `unknown_cost_center` |
 | V5 | `version` exists for the engine and has status `active` (on create) or `active`/`deprecated` (unchanged on update) | `unknown_version`, `version_not_selectable` |
 | V6 | `memoryMb` is within the environment's `[minMemoryMb, maxMemoryMb]` for the engine and is a multiple of `memoryStepMb` | `memory_out_of_range`, `memory_not_on_step` |
@@ -919,9 +931,9 @@ Every `FieldError` has `Field` (JSON path such as `dragonfly.shards`), `Code` (m
 | F1 | `dragonfly` is set, `redis` is nil | `engine_options_mismatch` |
 | F2 | `1 ≤ shards ≤ env.dragonfly.maxShards` | `shards_out_of_range` |
 | F3 | `memoryMb ≥ shards × max(320, env.dragonfly.minMemoryPerShardMb)`. Dragonfly exits at startup when `maxmemory < threads × 256 MB`, and auto-sizes `maxmemory` to 80 % of the limit | `memory_too_small_for_shards` |
-| F4 | If `snapshot` is set and `cron != ""`, `cron` parses as a standard 5-field expression | `invalid_cron` |
+| F4 | If `snapshot` is set and `cron != ""`, `cron` is a plain 5-field expression. Extensions that cron libraries accept and Dragonfly does not (`@daily`, a `TZ=` prefix) are refused | `invalid_cron` |
 | F5 | If `snapshot` is set, `snapshot.storageGb × 1024 ≥ memoryMb × 1.2` | `snapshot_volume_too_small` |
-| F6 | If `tiering` is set, `tiering.storageGb × 1024 ≥ shards × 256` and `≤ env.dragonfly.maxTieringStorageGb` and the environment has `tieringEnabled` | `tiering_storage_out_of_range`, `tiering_not_available` |
+| F6 | If `tiering` is set, `tiering.storageGb × 1024 ≥ shards × 256` and `≤ env.dragonfly.maxTieringStorageGb` and the environment has `tieringEnabled`. On update the volume is fixed, so instead `shards × 256 ≤ tiering.storageGb × 1024` limits the shards | `tiering_storage_out_of_range`, `tiering_not_available`, `shards_out_of_range` |
 
 **Update-only** (when `existing != nil`)
 
@@ -982,6 +994,8 @@ On create the Portal sets `redis.storageGb = RedisStorageGb(...)`. On a memory c
 `config_keys` rows (§13.5) define what `InstanceSpec.config` may contain. Each row: `engine`, `key`, `value_type` (`string` \| `int` \| `bool` \| `enum`), constraints (`enum_values`, `min`, `max`, `pattern`), `description`, `status`.
 
 For Redis a config entry becomes a `redis.conf` line through the chart's `redis.config` map. For Dragonfly it becomes the argument `--<key>=<value>` in `spec.args`.
+
+**Key names.** Redis keys match `^[a-z][a-z0-9-]{0,63}$` and Dragonfly keys `^[a-z][a-z0-9_]{0,63}$`. Requiring lower case matters: Redis ignores the case of setting names, so `RequirePass` would otherwise slip past the deny-list. A `pattern` constraint has to match the whole value, whether or not it is written with anchors.
 
 **Hard deny-list.** These keys are rejected by code even if an admin adds them to the catalog, because Nanaki manages them or because they would break the deployment:
 
@@ -1093,7 +1107,7 @@ An unsupported combination is rejected by the Portal with `422 diagnostic_not_su
 
 ### 6.12 Environment settings
 
-Each environment row carries a `settings` JSON document. It is the cluster-specific input to manifest rendering and validation. Defined in `internal/instancespec/environment_settings.go`; defaults are applied by `EnvironmentSettings.WithDefaults()`.
+Each environment row carries a `settings` JSON document. It is the cluster-specific input to manifest rendering and validation. Defined in `internal/instancespec/environment_settings.go`; `ParseEnvironmentSettings` reads a document onto the defaults shown below, so any key may be left out; unknown keys are an error. (Defaults have to be applied while decoding: afterwards `"enabled": false` and a missing `enabled` look the same.) The optional sections `tls` and `keyVault` are absent by default, and take the defaults shown for whatever they leave out when present.
 
 ```jsonc
 {
@@ -1151,6 +1165,22 @@ Each environment row carries a `settings` JSON document. It is the cluster-speci
 }
 ```
 
+**Validation.** `ValidateSettings` checks a document before it is stored; every problem has the code `invalid_setting` and the JSON path of the setting. It cannot know whether the namespaces, storage classes and issuers exist in the cluster. The limits of a disabled engine are not checked.
+
+| Settings | Rule |
+|---|---|
+| `mergePolicy` | `auto` or `approval` |
+| All namespaces | Valid DNS labels. The two engine namespaces differ, because each engine directory of the fleet repo holds a marker object with the same name (§10.4) |
+| `networkPolicy.monitoringPodSelector` | Valid label keys and values |
+| `tls` | `issuerName` and `issuerGroup` set; `issuerKind` is `ClusterIssuer` or `Issuer`; `duration` at least 1h; `renewBefore` positive and shorter than `duration`. Both use Go syntax (`8760h`, not `365d`) |
+| `keyVault` | `vaultUrl` is an `https://….vault.…` address; `secretNamePrefix` starts with a letter, has only letters, digits and dashes, and is at most 87 characters (so that prefix and name fit Key Vault's 127); `deletionPolicy` is `Delete` or `Retain` |
+| Memory limits | `memoryStepMb` and `minMemoryMb` positive; `maxMemoryMb ≥ minMemoryMb` |
+| Replicas | `allowedReplicas` not empty and containing `defaultReplicas`. Redis: odd, 3 to 7. Dragonfly: at least 1 |
+| `storageClassName` | Set for an enabled engine; `tieringStorageClassName` and `maxTieringStorageGb ≥ 1` when tiering is enabled |
+| `redis` | `storageFactor > 0`; `maxMemoryPercent` 10 to 95; `cpuRequestMillis > 0`; `cpuLimitMillis`, when set, not below the request; `proxyReplicas ≥ 2` |
+| `dragonfly` | `maxShards ≥ 1`; `minMemoryPerShardMb ≥ 0`; `snapshotStorageFactor ≥ 1.2`, or default snapshot volumes would fail rule F5 |
+| `grafanaUrlTemplate` | Empty, or an `http` or `https` address once `{{namespace}}` and `{{name}}` are filled in |
+
 Changing environment settings never rewrites existing manifests. New values take effect the next time an instance in that environment is created or changed through the Portal (the renderer always uses current settings together with the stored InstanceSpec). Admins are told this in the settings UI.
 
 ---
@@ -1161,7 +1191,9 @@ Group `nanaki.jkratz55.github.io`, version `v1alpha1` (D-17). Types live in `api
 
 `groupversion_info.go` **MUST** build its scheme with `k8s.io/apimachinery/pkg/runtime.NewSchemeBuilder` rather than controller-runtime's `scheme.Builder`, so the Portal can import the types without linking controller-runtime (§4.1).
 
-Validation uses CEL rules in the CRD schema (`+kubebuilder:validation:XValidation`). No admission webhooks are used in v1, which avoids webhook certificates and availability coupling.
+The code in `api/v1alpha1` is authoritative; the listings below explain it. Its tests create, for every rule, a resource that breaks it on a real API server.
+
+Validation uses CEL rules in the CRD schema (`+kubebuilder:validation:XValidation`) where a pattern or a range is not enough. The API server estimates the cost of every rule when a CRD is installed and refuses the whole CRD if one is too expensive, which happens quickly for rules over maps and strings without a maximum length. No admission webhooks are used in v1, which avoids webhook certificates and availability coupling.
 
 ### 7.1 RedisInstance
 
@@ -1194,9 +1226,9 @@ type RedisInstanceSpec struct {
 
     // Resources are the requests and limits of the redis container. A memory
     // limit is required; maxmemory is derived from it.
-    // +kubebuilder:validation:XValidation:rule="has(self.limits) && has(self.limits.memory)",message="a memory limit is required"
-    // +kubebuilder:validation:XValidation:rule="!has(self.limits) || !has(self.limits.memory) || quantity(self.limits.memory).isGreaterThan(quantity('0'))",message="the memory limit must be positive"
-    // +kubebuilder:validation:XValidation:rule="!has(self.requests) || !has(self.requests.memory) || !has(self.limits) || !has(self.limits.memory) || quantity(self.requests.memory).compareTo(quantity(self.limits.memory)) <= 0",message="the memory request cannot exceed the memory limit"
+    // CEL: limits.memory is present and positive, and requests.memory, if set,
+    // does not exceed it. Quantities may be numbers or strings in YAML, so the
+    // rules convert them with string() first.
     Resources corev1.ResourceRequirements `json:"resources"`
 
     // MaxMemoryPercent is the share of the memory limit given to Redis as
@@ -1213,8 +1245,7 @@ type RedisInstanceSpec struct {
     // +optional
     // +kubebuilder:validation:MaxProperties=32
     // +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[a-z][a-z0-9-]{0,63}$'))",message="config keys must be lower-case letters, digits and dashes"
-    // +kubebuilder:validation:XValidation:rule="self.all(k, size(self[k]) <= 256 && !self[k].contains('\\n') && !self[k].contains('\\r'))",message="config values must be single-line and at most 256 characters"
-    Config map[string]string `json:"config,omitempty"`
+    Config map[string]ConfigValue `json:"config,omitempty"`
 
     // Persistence configures the data volume of every pod. Always enabled (D-12).
     Persistence PersistenceSpec `json:"persistence"`
@@ -1245,9 +1276,17 @@ type RedisInstanceSpec struct {
     Paused bool `json:"paused,omitempty"`
 }
 
+// ConfigValue is a single line of at most 256 characters. It is a type of its
+// own because only the type of a map's values can carry limits: the same check
+// as a CEL rule over the map exceeds the API server's cost budget, and the CRD
+// could not be installed at all.
+// +kubebuilder:validation:MaxLength=256
+// +kubebuilder:validation:Pattern=`^[^\r\n]*$`
+type ConfigValue string
+
 type PersistenceSpec struct {
     // Size of each pod's data volume. May grow, never shrink.
-    // +kubebuilder:validation:XValidation:rule="quantity(self).compareTo(quantity(oldSelf)) >= 0",message="persistence.size cannot shrink"
+    // +kubebuilder:validation:XValidation:rule="quantity(string(self)).compareTo(quantity(string(oldSelf))) >= 0",message="size cannot be reduced"
     Size resource.Quantity `json:"size"`
 
     // StorageClassName for the data volumes. Immutable.
@@ -1276,8 +1315,8 @@ type IssuerReference struct {
 }
 
 type ProxySpec struct {
-    // Replicas of HAProxy.
-    // +kubebuilder:default=3
+    // Replicas of HAProxy. The Controller uses 3 when unset. (A default in the
+    // schema would only apply when "proxy" itself is present.)
     // +kubebuilder:validation:Minimum=2
     Replicas *int32 `json:"replicas,omitempty"`
     // Resources of the haproxy container. Defaults come from the Controller config.
@@ -1295,8 +1334,9 @@ type KeyVaultSpec struct {
     // VaultURL, for example https://my-vault.vault.azure.net.
     // +kubebuilder:validation:Pattern=`^https://[a-zA-Z0-9-]{3,24}\.vault\.[a-z.]+/?$`
     VaultURL string `json:"vaultUrl"`
-    // SecretName in the vault. 1 to 127 characters, alphanumerics and dashes.
-    // +kubebuilder:validation:Pattern=`^[0-9a-zA-Z-]{1,127}$`
+    // SecretName in the vault: up to 127 letters, digits and dashes, starting
+    // with a letter.
+    // +kubebuilder:validation:Pattern=`^[a-zA-Z][0-9a-zA-Z-]{0,126}$`
     SecretName string `json:"secretName"`
     // DeletionPolicy decides what happens to the vault secret when the
     // instance is deleted.
@@ -1706,7 +1746,7 @@ Each step either completes, or records a condition and returns (with or without 
 | 2 | If `deletionTimestamp` is set, run finalization (§8.12) and return. | |
 | 3 | Ensure finalizer `nanaki.jkratz55.github.io/redisinstance`. | |
 | 4 | If `spec.paused`, set `Reconciled=False/Paused`, update status, return without requeue. | |
-| 5 | **Validate** what admission may not have: every `spec.config` key against the deny-list (§6.8) and against `^[a-z][a-z0-9-]{0,63}$`; every `spec.config` value (no newline, carriage return or NUL; at most 256 characters); `spec.image` splits into repository and tag at the last colon. The CRD's CEL rules cover most of this (§7.1), but the Controller repeats it: each config entry becomes one line of `redis.conf`, and a value that smuggled in a newline would add arbitrary directives such as `requirepass`. | `Reconciled=False/InvalidSpec`, phase `Failed`, warning event, no requeue. |
+| 5 | **Validate** what admission may not have, with the functions the Portal uses: `metadata.name` with `naming.ValidateInstanceName` (a hand-written `RedisInstance` named `foo-haproxy` would otherwise fight over objects with the instance `foo`); every `spec.config` key with `instancespec.CheckConfigKey` (deny-list of §6.8 and allowed characters); every `spec.config` value with `instancespec.CheckConfigText` (a single line without NUL, at most 256 characters); `spec.image` splits into repository and tag at the last colon. The CRD's CEL rules cover most of this (§7.1), but the Controller repeats it: each config entry becomes one line of `redis.conf`, and a value that smuggled in a newline would add arbitrary directives such as `requirepass`. | `Reconciled=False/InvalidSpec`, phase `Failed`, warning event, no requeue. |
 | 6 | **Stale-volume guard**, on first reconcile only (no StatefulSet exists, `status.inventory` is empty, `status.firstReadyAt` is unset): if a PVC named `data-<name>-server-<i>` already exists and is older than this `RedisInstance`, stop. It belongs to an earlier instance of the same name whose clean-up did not finish, and starting pods would silently attach that instance's data, possibly another team's. | `VolumesReady=False/StaleVolumesFound`, phase `Failed`, warning event naming the PVCs. After an admin removes them the next reconcile proceeds. |
 | 7 | Ensure the child `InstanceCredential` named like the instance (owner reference, `engine: redis`, `instanceName`, `keyVault` copied from `spec.credentials.keyVault`). | Wait for `SecretReady=True`: `Reconciled=False/WaitingForCredentials`. The `Owns` watch re-triggers. |
 | 8 | **TLS prerequisites.** If `spec.tls` is set: build the `Certificate` (§8.10) and apply it now, ahead of everything else, so that issuance can start. Once its Secret exists, build the derived HAProxy PEM Secret. If the cert-manager CRD is absent: `CertificateReady=False/CertManagerNotInstalled`. | Wait for `Ready=True` on the Certificate: `Reconciled=False/WaitingForCertificate`. |
@@ -2765,7 +2805,7 @@ type PodTarget struct {
 | `REDIS_HA_RELEASE` | pod IP : 6379, plaintext | Secret discovered per §11.5.3 | Sentinel majority; master group parsed from `sentinel monitor <group>` in `ConfigMap/<name>-configmap`, default `mymaster` |
 | `DRAGONFLY` | pod IP : 9999, plaintext | none | Pod label `role=master` |
 
-`secret.Value` (in `internal/engine/redisconn`) wraps a string, redacts itself as `[REDACTED]` in every formatting and encoding path (§4.2.7 rule 9), and exposes the value only through `Reveal()`.
+`secret.Value` (package `internal/secret`) wraps a string, redacts itself as `[REDACTED]` in every formatting and encoding path (§4.2.7 rule 9), and exposes the value only through `Reveal()`.
 
 Connections are opened per use and closed afterwards. No pooling: the Dragonfly operator kills client connections on master changes, and operation volume is low.
 
@@ -2925,7 +2965,7 @@ Cluster-wide when `watchNamespaces` is empty, otherwise a Role per namespace.
 
 ## 12. Agent to Portal protocol
 
-File `proto/nanaki/agent/v1/agent.proto`, Go package `internal/agentpb`. `buf lint` (STANDARD) and `buf breaking` (FILE, against `main`) run in CI. After the first release, changes **MUST** be backward compatible: add fields and enum values, never renumber or repurpose.
+File `proto/nanaki/agent/v1/agent.proto`, Go package `internal/agentpb`. `buf lint` (STANDARD, except the three rules about service, request and response names, which do not suit one bidirectional stream; see `buf.yaml`) and `buf breaking` (FILE, against `main`) run in CI as part of `make lint`. Enum values carry their enum's name as a prefix in the file, as the rules require: `PHASE_READY`, `RESOURCE_KIND_REDIS_INSTANCE`, `ERROR_CODE_NO_MASTER`. The rest of this document leaves the prefix out (`READY`, `REDIS_INSTANCE`, `NO_MASTER`). After the first release, changes **MUST** be backward compatible: add fields and enum values, never renumber or repurpose.
 
 ### 12.1 Transport and authentication
 
@@ -3023,10 +3063,10 @@ message Welcome {
 message Goodbye {
   enum Reason {
     REASON_UNSPECIFIED = 0;
-    SUPERSEDED = 1;            // a newer session for this cluster connected
-    UNSUPPORTED_PROTOCOL = 2;
-    SHUTTING_DOWN = 3;         // this Portal replica is draining; reconnect now
-    TOKEN_REVOKED = 4;
+    REASON_SUPERSEDED = 1;            // a newer session for this cluster connected
+    REASON_UNSUPPORTED_PROTOCOL = 2;
+    REASON_SHUTTING_DOWN = 3;         // this Portal replica is draining; reconnect now
+    REASON_TOKEN_REVOKED = 4;
   }
   Reason reason = 1;
   string message = 2;
@@ -3050,9 +3090,9 @@ message ResyncRequest {
 
 enum ResourceKind {
   RESOURCE_KIND_UNSPECIFIED = 0;
-  REDIS_INSTANCE = 1;     // nanaki.jkratz55.github.io RedisInstance
-  REDIS_HA_RELEASE = 2;   // unmanaged redis-ha Helm release
-  DRAGONFLY = 3;          // dragonflydb.io Dragonfly
+  RESOURCE_KIND_REDIS_INSTANCE = 1;     // nanaki.jkratz55.github.io RedisInstance
+  RESOURCE_KIND_REDIS_HA_RELEASE = 2;   // unmanaged redis-ha Helm release
+  RESOURCE_KIND_DRAGONFLY = 3;          // dragonflydb.io Dragonfly
 }
 
 message InstanceRef {
@@ -3077,13 +3117,13 @@ message InstanceRemoved {
 
 enum Phase {
   PHASE_UNSPECIFIED = 0;
-  PENDING = 1;
-  PROVISIONING = 2;
-  READY = 3;
-  UPDATING = 4;
-  DEGRADED = 5;
-  FAILED = 6;
-  TERMINATING = 7;
+  PHASE_PENDING = 1;
+  PHASE_PROVISIONING = 2;
+  PHASE_READY = 3;
+  PHASE_UPDATING = 4;
+  PHASE_DEGRADED = 5;
+  PHASE_FAILED = 6;
+  PHASE_TERMINATING = 7;
 }
 
 message Instance {
@@ -3129,14 +3169,14 @@ message Condition {
 
 enum Component {
   COMPONENT_UNSPECIFIED = 0;
-  ENGINE = 1;                      // Redis or Dragonfly server pod
-  PROXY = 2;                       // HAProxy pod
+  COMPONENT_ENGINE = 1;                      // Redis or Dragonfly server pod
+  COMPONENT_PROXY = 2;                       // HAProxy pod
 }
 
 enum Role {
   ROLE_UNSPECIFIED = 0;            // proxies, or not yet observed
-  MASTER = 1;
-  REPLICA = 2;
+  ROLE_MASTER = 1;
+  ROLE_REPLICA = 2;
 }
 
 message PodInfo {
@@ -3267,24 +3307,24 @@ message CommandProgress {
 message CommandResult {
   enum Status {
     STATUS_UNSPECIFIED = 0;
-    SUCCEEDED = 1;
-    FAILED = 2;
-    TIMED_OUT = 3;
-    REJECTED = 4;                          // not attempted
+    STATUS_SUCCEEDED = 1;
+    STATUS_FAILED = 2;
+    STATUS_TIMED_OUT = 3;
+    STATUS_REJECTED = 4;                          // not attempted
   }
   enum ErrorCode {
     ERROR_CODE_UNSPECIFIED = 0;
-    NOT_FOUND = 1;                         // target instance does not exist
-    BUSY = 2;                              // another mutating command is running
-    UNSUPPORTED = 3;                       // not possible for this kind or engine
-    NO_MASTER = 4;
-    ENGINE_UNREACHABLE = 5;
-    AUTH_FAILED = 6;
-    COMMAND_DISABLED = 7;                  // engine has the command disabled or renamed
-    NO_CREDENTIALS = 8;
-    KUBERNETES_ERROR = 9;
-    INTERNAL = 10;
-    INVALID_ARGUMENT = 11;                 // a parameter was out of range or named something outside the instance
+    ERROR_CODE_NOT_FOUND = 1;                         // target instance does not exist
+    ERROR_CODE_BUSY = 2;                              // another mutating command is running
+    ERROR_CODE_UNSUPPORTED = 3;                       // not possible for this kind or engine
+    ERROR_CODE_NO_MASTER = 4;
+    ERROR_CODE_ENGINE_UNREACHABLE = 5;
+    ERROR_CODE_AUTH_FAILED = 6;
+    ERROR_CODE_COMMAND_DISABLED = 7;                  // engine has the command disabled or renamed
+    ERROR_CODE_NO_CREDENTIALS = 8;
+    ERROR_CODE_KUBERNETES_ERROR = 9;
+    ERROR_CODE_INTERNAL = 10;
+    ERROR_CODE_INVALID_ARGUMENT = 11;                 // a parameter was out of range or named something outside the instance
   }
   string command_id = 1;
   Status status = 2;
@@ -3366,9 +3406,11 @@ Import validates the whole file first (including every `settings` document and e
 `internal/portal/config` declares the settings; the shared package `internal/configload` loads them. The Controller and the Agent use the same loader, so these rules hold for all three server binaries:
 
 1. **Sources, later wins:** built-in defaults, then the YAML file (`--config`), then environment variables.
-2. **Environment variable names.** `NANAKI_`, then the key path with every segment upper-cased and the segments joined by a double underscore. No underscore is inserted inside a segment, and matching against the known keys is case-insensitive: `auth.oidc.clientSecret` is `NANAKI_AUTH__OIDC__CLIENTSECRET`, `db.url` is `NANAKI_DB__URL`. List values are comma-separated. A `NANAKI_` variable that matches no known key is a startup error, because it is nearly always a typo.
+2. **Environment variable names.** `NANAKI_`, then the key path with every segment upper-cased and the segments joined by a double underscore. No underscore is inserted inside a segment, and matching against the known keys is case-insensitive: `auth.oidc.clientSecret` is `NANAKI_AUTH__OIDC__CLIENTSECRET`, `db.url` is `NANAKI_DB__URL`. List values are comma-separated. A `NANAKI_` variable that matches no known key is a startup error, because it is nearly always a typo. The exception is the variables Kubernetes injects for each Service in a pod's namespace: the chart's own Service `nanaki-portal-http` produces `NANAKI_PORTAL_HTTP_SERVICE_HOST` and others, which are recognised by their pattern and ignored. Maps and Kubernetes API types can only be set in the file.
 3. **`xFile` keys.** Every secret-bearing key `x` also accepts `xFile`, a path whose contents are used with surrounding whitespace removed (`strings.TrimSpace`; mounted secret files usually end in a newline). Setting both `x` and `xFile` is a startup error. Files are read once at startup, except the Agent's token file, which is re-read on every connect.
-4. **Unknown keys** in the YAML file are a startup error.
+4. **Unknown keys** in the YAML file are a startup error, and key matching is case-sensitive there.
+5. **Merging.** Sections merge key by key. Lists, maps and Kubernetes API types are replaced whole by a later source. A key set to `null`, including an empty section, counts as absent and keeps its default.
+6. **Durations** need a unit (`30s`, `12h`). A bare number is an error rather than a count of nanoseconds.
 
 The Helm charts mount secrets as files and set the `xFile` keys. Defaults shown.
 
@@ -5388,7 +5430,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 |---|---|
 | `logging` | JSON output has the keys and time format of §4.2.7 rule 7 and no sampling; level parsing and the `/loglevel` handler; `FromContext` returns the context logger, else the fallback; each bridge subpackage (`kubelog`, `echolog`, `grpclog`) delivers entries to the same core, asserted with `zaptest/observer` in that subpackage's own test file; field helpers emit the documented keys |
 | `naming` | Valid and invalid names (length bounds, reserved suffixes, numeric suffix), derived object names, label-value safety |
-| `instancespec` | Every rule in §6.5 has at least one passing and one failing case; sizing formulas at boundaries; `EnvironmentSettings.WithDefaults`; JSON round-trip stability (marshal → unmarshal → marshal is byte-identical) |
+| `instancespec` | Every rule in §6.5 has at least one passing and one failing case; sizing formulas at boundaries; `ParseEnvironmentSettings` and `ValidateSettings` (every row of the table in §6.12); JSON round-trip stability (marshal → unmarshal → marshal is byte-identical) |
 | `manifest` | Golden files (§10.2); `Parse(Render(x))` recovers the spec; `IsCanonical` detects a one-character edit; rendered objects validate against vendored CRD schemas (contract test for `foreignapi`) |
 | `controller/chart` | Golden renders for: minimal, TLS, 5 replicas, custom config, service monitors on/off; values-path existence test; forbidden-template-function test; kind allow-list; null normalisation; HAProxy TLS patch (positive, and failure when the anchor is missing) |
 | `controller/rollout` | `Decide` table covering every rule in §8.7.2, including: nothing outdated; scaling; one replica outdated; master outdated only; outdated pod not ready; no sentinel majority; stall timeouts; full simulated rollout sequence for 3 and 5 replicas asserting exactly one `Failover` |
@@ -5462,6 +5504,7 @@ Run by `make test`; they need Docker.
 
 - **Portal + PostgreSQL** (testcontainers): migrations apply cleanly and are idempotent; every sqlc query is exercised; partial unique indexes behave as specified (one unmerged change request per instance, one mutating operation per instance, name uniqueness excluding `deleted` and `rejected`); metric partition creation and bucketed queries; `LISTEN/NOTIFY` fan-out across two in-process "replicas" sharing one database.
 - **Hub + Agent stream** (`bufconn`, in-process): authentication failures; `Hello` validation; snapshot then delta ingest; supersede; heartbeat timeout; command dispatch through to result, including when the result arrives on a different "replica" than the one that dispatched.
+- **API server tests** use `internal/testutil/kubetest`, which starts envtest with the CRDs a test names. It downloads the pinned `kube-apiserver` and `etcd` binaries into `bin/envtest` on first use, so `go test ./...` needs no preparation, and its client refuses unknown fields.
 - **Controller** (envtest): CRD validation rules accept and reject the right objects (including the CEL rules for odd replicas, non-shrinking storage and immutable fields); a `RedisInstance` produces the expected owned objects with owner references and inventory; toggling TLS and service monitors prunes correctly; announce Services are not pruned for live ordinals. envtest runs no workload controllers and no garbage collector, so pods never appear and deletions do not cascade: these tests assert on applied objects and owner references, and rollout behaviour is covered by the pure tests in 20.2 and by e2e.
 - **Engines** (testcontainers with real `redis:8.12` and Dragonfly images): `INFO`, `SLOWLOG`, `CLIENT LIST`, `CONFIG GET/SET`, `FLUSHALL`, `ACL SETUSER default >pw` dual-password behaviour on Redis, `CONFIG SET requirepass` on Dragonfly, and the unsupported-command mapping for `LATENCY` on Dragonfly.
 
@@ -5508,7 +5551,7 @@ Packages are sized for one implementer (or agent) each. "Depends on" lists hard 
 
 | ID | Package | Scope | Depends on | Acceptance |
 |---|---|---|---|---|
-| WP-00 | Tooling | `Makefile`, `.golangci.yml` (including the logging rules of §4.3), `tools/filelint`, `internal/buildinfo`, `internal/clock`, `internal/logging` and its bridge subpackages (§4.2.7), `internal/configload` (§13.2), Dockerfiles, CI recipe in `README.md` | none | `make lint test build` succeed on the empty skeleton; `filelint` rejects each fixture violation; a fixture file that imports `log/slog` or calls `zap.L()` fails lint; `logging` tests of §20.2 pass |
+| WP-00 | Tooling | `Makefile`, `.golangci.yml` (including the logging rules of §4.3), `tools/filelint`, `tools/lintcheck`, `internal/buildinfo`, `internal/clock`, `internal/secret`, `internal/logging` and its bridge subpackages (§4.2.7), `internal/configload` (§13.2), Dockerfiles, CI recipe in `README.md` | none | `make lint test build` succeed on the empty skeleton; `filelint` rejects each fixture violation; a fixture file that imports `log/slog` or calls `zap.L()` fails lint; `logging` tests of §20.2 pass |
 | WP-01 | Domain core | `internal/naming`, `internal/instancespec` (types, `Validate`, sizing, `EnvironmentSettings`), `internal/engine/capabilities.go` | WP-00 | §6 implemented; tests of §20.2 for both packages |
 | WP-02 | Kubernetes API | `api/v1alpha1`, CRD generation into `api/crds/`, `tools/crdwrap` (§19.3), `internal/foreignapi`, vendored upstream CRD schemas in `test/fixtures/crds` | WP-00 | CRDs generate; envtest accepts the §7 examples and rejects each CEL violation |
 | WP-03 | Protocol | `agent.proto`, buf config, `internal/agentpb` | WP-00 | `buf lint` clean; generated code compiles |
@@ -5568,7 +5611,7 @@ Packages are sized for one implementer (or agent) each. "Depends on" lists hard 
 
 | ID | Package | Scope | Depends on | Acceptance |
 |---|---|---|---|---|
-| WP-60 | Shell | Build setup, theme, session, API client, event stream, shared components (§15.2 to §15.5) | WP-04 | Component tests; signed-in shell renders against MSW |
+| WP-60 | Shell | Build setup (including the Node stage of `build/portal.Dockerfile` and the web step of `make build`), theme, session, API client, event stream, shared components (§15.2 to §15.5) | WP-04 | Component tests; signed-in shell renders against MSW |
 | WP-61 | Instances | List and detail (Overview, Activity) | WP-60, WP-31 | §15.7.1 and the Overview tab against the dev stack |
 | WP-62 | Provision and changes | Provision, edit, delete; change request pages | WP-61, WP-43 | Playwright: provision to ready; edit to approval to applied |
 | WP-63 | Operations and metrics | Dialogs, diagnostics views, Metrics tab | WP-61, WP-51, WP-52, WP-32 | Playwright: restart, flush, reveal, one diagnostic; charts render with gaps |

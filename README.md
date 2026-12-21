@@ -1,0 +1,60 @@
+# Nanaki
+
+Nanaki is a self-service portal, run by a platform team, where product teams
+provision and operate their own Redis (Sentinel HA) and DragonflyDB instances on
+Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md)
+is the full design; the code refers to its sections, as in `SPEC §8.7`.
+
+**Status:** early implementation. Work packages WP-00 to WP-03 of SPEC §21 are
+done: tooling and shared libraries, the domain rules, the Kubernetes API and the
+Agent protocol. The four binaries build but only answer `--version`.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `cmd/` | One `main` per binary: `portal`, `controller`, `agent`, and `cli` (built as `nanaki`) |
+| `api/` | Kubernetes API types and the CRDs generated from them |
+| `proto/` | The protocol between Agents and the Portal |
+| `internal/` | Libraries shared by the binaries, and each binary's private code |
+| `charts/` | Helm charts (so far only the CRD templates) |
+| `tools/` | Developer tools: `filelint`, `lintcheck` and `crdwrap` |
+| `build/` | Dockerfiles |
+| `test/` | Fixtures and end-to-end suites |
+
+SPEC §4.1 shows the complete planned tree.
+
+## Working on the code
+
+You need Go 1.27.5, Docker and `make`. Other tools are installed into
+`bin/tools` at pinned versions the first time they are needed.
+
+```bash
+make help      # list the targets
+make generate  # after changing api/v1alpha1 or proto/
+make -j4 lint  # style, structure, import rules, protocol compatibility
+make test      # unit and integration tests
+make build     # all four binaries, into bin/
+make docker    # container images
+```
+
+Tests that need a Kubernetes API server download one into `bin/envtest` the first
+time they run.
+
+Two conventions surprise people, and `make lint` enforces both (SPEC §4.2):
+
+- A type's methods live in the same file as the type, and tests for `worker.go`
+  live only in `worker_test.go`, named after what they test
+  (`TestWorker_RetriesOnConflict`).
+- Logging goes through an injected `*zap.Logger` with typed fields. There is no
+  global logger, and no other logging library may be imported.
+
+## Continuous integration
+
+No pipeline is defined yet. Whatever runs it needs only Go, Docker and `make`:
+
+```bash
+make verify-generate lint test build
+```
+
+Run that on every pull request. End-to-end suites join it later (SPEC §4.6).

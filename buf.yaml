@@ -1,0 +1,18 @@
+# Lint and compatibility rules for the Agent protocol (SPEC §12).
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+  except:
+    # Connect is one long-lived stream in each direction. AgentMessage and
+    # PortalMessage say who is speaking, which ConnectRequest and ConnectResponse
+    # would not: neither side answers the other message by message.
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+    # The component is called the agent hub throughout.
+    - SERVICE_SUFFIX
+breaking:
+  use:
+    - FILE

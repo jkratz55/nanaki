@@ -28,3 +28,9 @@ go.work.sum
 # IDEs
 .idea/
 .vscode/
+
+# Build output and local development state
+/bin/
+/.dev/
+/web/dist/
+/web/node_modules/

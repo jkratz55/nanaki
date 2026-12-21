@@ -1,0 +1,650 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: redisinstances.nanaki.jkratz55.github.io
+spec:
+  group: nanaki.jkratz55.github.io
+  names:
+    kind: RedisInstance
+    listKind: RedisInstanceList
+    plural: redisinstances
+    shortNames:
+    - rdi
+    singular: redisinstance
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.version
+      name: Version
+      type: string
+    - jsonPath: .spec.replicas
+      name: Replicas
+      type: integer
+    - jsonPath: .status.readyReplicas
+      name: Ready
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.master.pod
+      name: Master
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          RedisInstance is a managed Redis deployment: Redis with Sentinel, behind
+          HAProxy, with one volume per pod.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              RedisInstanceSpec is the desired state of one Redis Sentinel deployment. Every
+              cluster-specific value (image, storage class, issuer) is explicit, so that the
+              manifest in Git fully describes what will run.
+            properties:
+              config:
+                additionalProperties:
+                  description: |-
+                    ConfigValue is the value of one redis.conf setting: a single line. It is a type
+                    of its own because the API server can only limit the values of a map through
+                    their type; the same check written as a CEL rule over the map exceeds the cost
+                    the API server allows.
+                  maxLength: 256
+                  pattern: ^[^\r\n]*$
+                  type: string
+                description: |-
+                  Config holds additional redis.conf settings. Each entry becomes one line of
+                  the file and must not be able to start another. Settings Nanaki manages
+                  itself are refused by the Controller (SPEC §6.8).
+                maxProperties: 32
+                type: object
+                x-kubernetes-validations:
+                - message: config keys must be lower-case letters, digits and dashes
+                  rule: self.all(key, key.matches('^[a-z][a-z0-9-]{0,63}$'))
+              credentials:
+                description: Credentials configures where the generated password is
+                  published.
+                properties:
+                  keyVault:
+                    description: KeyVault publishes the password to Azure Key Vault
+                      when set.
+                    properties:
+                      deletionPolicy:
+                        default: Delete
+                        description: |-
+                          DeletionPolicy decides what happens to the vault secret when the instance
+                          is deleted.
+                        enum:
+                        - Delete
+                        - Retain
+                        type: string
+                      secretName:
+                        description: |-
+                          SecretName in the vault: up to 127 letters, digits and dashes, starting
+                          with a letter.
+                        pattern: ^[a-zA-Z][0-9a-zA-Z-]{0,126}$
+                        type: string
+                      vaultUrl:
+                        description: VaultURL, for example https://my-vault.vault.azure.net.
+                        pattern: ^https://[a-zA-Z0-9-]{3,24}\.vault\.[a-z.]+/?$
+                        type: string
+                    required:
+                    - secretName
+                    - vaultUrl
+                    type: object
+                type: object
+              image:
+                description: |-
+                  Image is the full Redis image reference in repository:tag form. Digests are
+                  not supported, because the embedded chart composes the image from the two
+                  parts. The tag is what follows the last colon and cannot contain "/", so a
+                  registry port ("localhost:5000/redis") is never mistaken for a tag.
+                pattern: ^[^@\s]+:[^@:/\s]+$
+                type: string
+              maxMemoryPercent:
+                default: 75
+                description: |-
+                  MaxMemoryPercent is the share of the memory limit given to Redis as
+                  maxmemory. The rest is headroom for copy-on-write and buffers.
+                format: int32
+                maximum: 95
+                minimum: 10
+                type: integer
+              networkPolicy:
+                description: NetworkPolicy restricts direct access to the Redis and
+                  Sentinel ports.
+                properties:
+                  adminNamespaces:
+                    description: |-
+                      AdminNamespaces may connect to Redis and Sentinel directly, in addition to
+                      the Controller's own namespace.
+                    items:
+                      type: string
+                    type: array
+                  enabled:
+                    type: boolean
+                  monitoringNamespaces:
+                    description: MonitoringNamespaces may scrape metrics. Empty means
+                      nobody may.
+                    items:
+                      type: string
+                    type: array
+                  monitoringPodSelector:
+                    additionalProperties:
+                      type: string
+                    description: MonitoringPodSelector narrows monitoring access to
+                      pods with these labels.
+                    type: object
+                required:
+                - enabled
+                type: object
+              paused:
+                description: |-
+                  Paused stops the Controller from changing anything about this instance. It
+                  is meant for incident response only.
+                type: boolean
+              persistence:
+                description: Persistence configures the data volume every pod has.
+                properties:
+                  size:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Size of the volume. It can grow but never shrink.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: size cannot be reduced
+                      rule: quantity(string(self)).compareTo(quantity(string(oldSelf)))
+                        >= 0
+                  storageClassName:
+                    description: StorageClassName of the volume. Immutable.
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - message: storageClassName is immutable
+                      rule: self == oldSelf
+                required:
+                - size
+                - storageClassName
+                type: object
+              proxy:
+                description: Proxy configures the HAProxy pods in front of the instance.
+                properties:
+                  replicas:
+                    description: Replicas of HAProxy. Defaults to 3.
+                    format: int32
+                    minimum: 2
+                    type: integer
+                  resources:
+                    description: |-
+                      Resources of the haproxy container. Defaults to the Controller's
+                      configuration.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                type: object
+              replicas:
+                description: |-
+                  Replicas is the total number of Redis pods: one master, the rest replicas.
+                  Each also runs a Sentinel, so the number is odd to allow a clear majority.
+                format: int32
+                maximum: 7
+                minimum: 3
+                type: integer
+                x-kubernetes-validations:
+                - message: replicas must be odd
+                  rule: self % 2 == 1
+              resources:
+                description: |-
+                  Resources of the redis container. A memory limit is required, because
+                  maxmemory is derived from it.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: a memory limit is required
+                  rule: has(self.limits) && 'memory' in self.limits
+                - message: the memory limit must be positive
+                  rule: '!has(self.limits) || !(''memory'' in self.limits) || quantity(string(self.limits[''memory''])).isGreaterThan(quantity(''0''))'
+                - message: the memory request cannot exceed the memory limit
+                  rule: '!has(self.requests) || !(''memory'' in self.requests) ||
+                    !has(self.limits) || !(''memory'' in self.limits) || quantity(string(self.requests[''memory''])).compareTo(quantity(string(self.limits[''memory''])))
+                    <= 0'
+              scheduling:
+                description: Scheduling constrains the nodes the pods run on.
+                properties:
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  tolerations:
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    type: array
+                type: object
+              tls:
+                description: TLS turns on TLS on the ports clients connect to.
+                properties:
+                  duration:
+                    description: Duration of the certificate. Defaults to 8760h.
+                    type: string
+                  issuerRef:
+                    description: IssuerRef names the cert-manager issuer that signs
+                      the certificate.
+                    properties:
+                      group:
+                        default: cert-manager.io
+                        type: string
+                      kind:
+                        enum:
+                        - Issuer
+                        - ClusterIssuer
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - kind
+                    - name
+                    type: object
+                  renewBefore:
+                    description: |-
+                      RenewBefore is how long before expiry the certificate is renewed. Defaults
+                      to 720h.
+                    type: string
+                required:
+                - issuerRef
+                type: object
+              version:
+                description: Version is the Redis version the image provides, for
+                  display only.
+                minLength: 1
+                type: string
+            required:
+            - image
+            - persistence
+            - replicas
+            - resources
+            - version
+            type: object
+          status:
+            description: RedisInstanceStatus is the observed state of a RedisInstance.
+            properties:
+              chartVersion:
+                description: ChartVersion is the version of the embedded chart last
+                  applied.
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              credentialsSecretName:
+                type: string
+              endpoints:
+                description: Endpoints are the addresses clients use.
+                properties:
+                  primaryHost:
+                    type: string
+                  primaryPort:
+                    format: int32
+                    type: integer
+                  readOnlyHost:
+                    type: string
+                  readOnlyPort:
+                    format: int32
+                    type: integer
+                  tls:
+                    type: boolean
+                required:
+                - primaryHost
+                - primaryPort
+                - readOnlyHost
+                - readOnlyPort
+                - tls
+                type: object
+              firstReadyAt:
+                description: |-
+                  FirstReadyAt is set once and never cleared. It tells an instance that is
+                  still being provisioned from one that has degraded.
+                format: date-time
+                type: string
+              inventory:
+                description: |-
+                  Inventory lists the objects of the last successful apply. An object that is
+                  no longer rendered is found here and deleted.
+                items:
+                  description: InventoryEntry identifies one applied object in the
+                    instance's namespace.
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                type: array
+              master:
+                description: Master is the pod Sentinel reports as master.
+                properties:
+                  observedAt:
+                    format: date-time
+                    type: string
+                  pod:
+                    type: string
+                required:
+                - observedAt
+                - pod
+                type: object
+              observedGeneration:
+                description: ObservedGeneration is the generation last fully applied.
+                format: int64
+                type: integer
+              observedRestartRequest:
+                description: |-
+                  ObservedRestartRequest is the restart-requested-at annotation whose restart
+                  has completed on every pod.
+                type: string
+              phase:
+                description: Phase summarises the conditions in one word.
+                enum:
+                - Pending
+                - Provisioning
+                - Ready
+                - Updating
+                - Degraded
+                - Failed
+                - Terminating
+                type: string
+              proxyReadyReplicas:
+                description: ProxyReadyReplicas is the number of HAProxy pods that
+                  are ready.
+                format: int32
+                type: integer
+              readyReplicas:
+                description: ReadyReplicas is the number of Redis pods that are ready.
+                format: int32
+                type: integer
+              replicas:
+                description: Replicas is the number of Redis pods that exist.
+                format: int32
+                type: integer
+              rollout:
+                description: Rollout describes the replacement of pods in progress,
+                  if any.
+                properties:
+                  message:
+                    type: string
+                  pod:
+                    description: Pod is the pod the step concerns, if it concerns
+                      one.
+                    type: string
+                  startedAt:
+                    description: StartedAt is when the rollout began, for display
+                      and metrics.
+                    format: date-time
+                    type: string
+                  state:
+                    description: RolloutState says whether a rollout is advancing.
+                    enum:
+                    - InProgress
+                    - Stalled
+                    type: string
+                  step:
+                    description: Step is what the rollout is doing, such as "ReplacingReplica".
+                    type: string
+                  stepStartedAt:
+                    description: |-
+                      StepStartedAt changes whenever Step or Pod does. All timeouts are measured
+                      from it, never from StartedAt.
+                    format: date-time
+                    type: string
+                  targetRevision:
+                    type: string
+                required:
+                - startedAt
+                - state
+                - step
+                - stepStartedAt
+                - targetRevision
+                type: object
+              tlsSecretName:
+                type: string
+              updatedReplicas:
+                description: UpdatedReplicas is the number of Redis pods at the current
+                  revision.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

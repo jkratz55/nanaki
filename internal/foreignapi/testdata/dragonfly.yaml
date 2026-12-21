@@ -1,0 +1,54 @@
+apiVersion: dragonflydb.io/v1alpha1
+kind: Dragonfly
+metadata:
+  name: session-store
+  namespace: dragonfly
+  labels:
+    app.kubernetes.io/managed-by: nanaki
+    nanaki.jkratz55.github.io/cost-center: CC-2207
+    nanaki.jkratz55.github.io/engine: dragonfly
+    nanaki.jkratz55.github.io/environment: prod-eastus2
+    nanaki.jkratz55.github.io/instance: session-store
+    nanaki.jkratz55.github.io/team: identity
+  annotations:
+    nanaki.jkratz55.github.io/change-id: 0195f2d0-11aa-7b02-a3c1-90f4e2ab77c1
+    nanaki.jkratz55.github.io/instance-id: 0195f2d0-1190-7e55-b0d7-3c61d2f08a4e
+    nanaki.jkratz55.github.io/requested-by: dev@example.com
+    nanaki.jkratz55.github.io/spec: '{"specVersion":1,"engine":"dragonfly","name":"session-store","environment":"prod-eastus2","team":"identity","costCenter":"CC-2207","version":"2.2.1","memoryMb":8192,"replicas":2,"tls":true,"config":{"cache_mode":"true"},"dragonfly":{"shards":4,"snapshot":{"cron":"0 */6 * * *","storageGb":16,"storageClassName":"managed-csi-premium"}}}'
+spec:
+  image: docker.dragonflydb.io/dragonflydb/dragonfly:v2.2.1
+  replicas: 2
+  resources:
+    requests: {cpu: "4", memory: 8192Mi}
+    limits: {cpu: "4", memory: 8192Mi}
+  args:
+    - --proactor_threads=4
+    - --dbfilename=snapshot
+    - --cache_mode=true
+  podMetadata:
+    labels:
+      nanaki.jkratz55.github.io/cost-center: CC-2207
+      nanaki.jkratz55.github.io/engine: dragonfly
+      nanaki.jkratz55.github.io/instance: session-store
+      nanaki.jkratz55.github.io/team: identity
+  ownedObjectsMetadata:
+    labels:
+      app.kubernetes.io/managed-by: nanaki
+      nanaki.jkratz55.github.io/engine: dragonfly
+      nanaki.jkratz55.github.io/instance: session-store
+  authentication:
+    passwordFromSecret: {name: session-store-credentials, key: password}
+  tlsSecretRef: {name: session-store-tls}
+  snapshot:
+    cron: "0 */6 * * *"
+    persistentVolumeClaimSpec:
+      accessModes: [ReadWriteOnce]
+      storageClassName: managed-csi-premium
+      resources: {requests: {storage: 16Gi}}
+  persistentVolumeClaimRetentionPolicy: {whenDeleted: Delete, whenScaled: Delete}
+  terminationGracePeriodSeconds: 300
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector: {matchLabels: {app: session-store}}

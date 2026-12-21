@@ -1,0 +1,3 @@
+package testname
+
+func External() {}

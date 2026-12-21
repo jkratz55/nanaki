@@ -1,0 +1,166 @@
+# Lint rules for Nanaki's Go code. SPEC §4.3 lists what must be enforced and
+# why. tools/lintcheck proves that the logging rules below still catch what they
+# are meant to catch; run "make lint" after changing this file.
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - contextcheck
+    - depguard
+    - errorlint
+    - forbidigo
+    - funlen
+    - gochecknoinits
+    - gocritic
+    - gosec
+    - misspell
+    - nestif
+    - nolintlint
+    - revive
+    - sqlclosecheck
+    - unparam
+
+  settings:
+    depguard:
+      rules:
+        # One logging API (SPEC §4.2.7). Only the bridges may touch the others.
+        logging:
+          files:
+            - "$all"
+            - "!**/internal/logging/**"
+          deny:
+            - pkg: log$
+              desc: log through the injected *zap.Logger (SPEC §4.2.7)
+            - pkg: log/slog
+              desc: log through the injected *zap.Logger (SPEC §4.2.7)
+            - pkg: k8s.io/klog
+              desc: log through the injected *zap.Logger (SPEC §4.2.7)
+            - pkg: github.com/go-logr
+              desc: log through the injected *zap.Logger (SPEC §4.2.7)
+            - pkg: github.com/sirupsen/logrus
+              desc: log through the injected *zap.Logger (SPEC §4.2.7)
+            - pkg: github.com/rs/zerolog
+              desc: log through the injected *zap.Logger (SPEC §4.2.7)
+        # Each binary's internals are private to it (SPEC §4.1). Shared code
+        # lives in the top-level internal packages. tools/ is exempt: devsync
+        # reuses the Controller's apply package.
+        portal-internals:
+          files: ["$all", "!**/internal/portal/**", "!**/cmd/portal/**", "!**/tools/**"]
+          deny:
+            - pkg: github.com/jkratz55/nanaki/internal/portal
+              desc: Portal internals are private to the Portal (SPEC §4.1)
+        controller-internals:
+          files: ["$all", "!**/internal/controller/**", "!**/cmd/controller/**", "!**/tools/**"]
+          deny:
+            - pkg: github.com/jkratz55/nanaki/internal/controller
+              desc: Controller internals are private to the Controller (SPEC §4.1)
+        agent-internals:
+          files: ["$all", "!**/internal/agent/**", "!**/cmd/agent/**", "!**/tools/**"]
+          deny:
+            - pkg: github.com/jkratz55/nanaki/internal/agent/
+              desc: Agent internals are private to the Agent (SPEC §4.1)
+        cli-internals:
+          files: ["$all", "!**/internal/cli/**", "!**/cmd/cli/**", "!**/tools/**"]
+          deny:
+            - pkg: github.com/jkratz55/nanaki/internal/cli/
+              desc: CLI internals are private to the CLI (SPEC §4.1)
+        # The Portal never talks to a Kubernetes API (SPEC §3.2, §4.1).
+        portal-without-kubernetes:
+          files: ["**/internal/portal/**", "**/cmd/portal/**"]
+          deny:
+            - pkg: k8s.io/client-go
+              desc: the Portal does not talk to Kubernetes (SPEC §4.1)
+            - pkg: sigs.k8s.io/controller-runtime
+              desc: the Portal does not talk to Kubernetes (SPEC §4.1)
+            - pkg: github.com/jkratz55/nanaki/internal/logging/kubelog
+              desc: kubelog links controller-runtime (SPEC §4.2.7)
+
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^zap\.(L|S|ReplaceGlobals)$
+          pkg: ^go\.uber\.org/zap$
+          msg: loggers are injected, never global (SPEC §4.2.7)
+        - pattern: ^zap\.Logger\.Sugar$
+          pkg: ^go\.uber\.org/zap$
+          msg: use the typed logger (SPEC §4.2.7)
+        - pattern: ^zap\.Logger\.(Fatal|Panic|DPanic)$
+          pkg: ^go\.uber\.org/zap$
+          msg: only main may end the process (SPEC §4.2.7)
+        - pattern: ^fmt\.Print(f|ln)?$
+          pkg: ^fmt$
+          msg: only commands print to the terminal (SPEC §4.3)
+        - pattern: ^(print|println)$
+          msg: use the logger (SPEC §4.3)
+
+    funlen:
+      lines: 60
+      statements: 40
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    revive:
+      rules: # Naming any rule turns off revive's defaults, so all are listed.
+        - name: bare-return
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: exported
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: var-declaration
+        - name: var-naming
+
+  exclusions:
+    generated: strict # only files with the standard "Code generated" header
+    rules:
+      # Table-driven tests are long by nature.
+      - path: _test\.go$
+        linters: [funlen]
+      # Tests read files they created themselves.
+      - path: _test\.go$
+        linters: [gosec]
+        text: G304
+      # Commands and developer tools print to the terminal and may exit.
+      - path: ^(cmd|tools|internal/cli)/
+        linters: [forbidigo]
+        text: only commands print to the terminal
+      - path: ^(cmd|tools)/
+        linters: [forbidigo]
+        text: only main may end the process
+      # Command wiring is what init is for (SPEC §4.2.4).
+      - path: ^internal/cli/
+        linters: [gochecknoinits]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes: [github.com/jkratz55/nanaki]
+
+issues:
+  # Report everything: the defaults hide repeated findings.
+  max-issues-per-linter: 0
+  max-same-issues: 0

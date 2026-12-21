@@ -1,0 +1,83 @@
+package instancespec
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseEnvironmentSettings_EmptyDocumentIsAllDefaults(t *testing.T) {
+	got, err := ParseEnvironmentSettings([]byte(`{}`))
+
+	require.NoError(t, err)
+	assert.Equal(t, DefaultEnvironmentSettings(), got)
+}
+
+func TestParseEnvironmentSettings_OverridesOnlyWhatIsPresent(t *testing.T) {
+	got, err := ParseEnvironmentSettings([]byte(`{
+		"mergePolicy": "approval",
+		"networkPolicy": {"monitoringNamespaces": []},
+		"tls": {"issuerName": "internal-ca"},
+		"keyVault": {"vaultUrl": "https://kv-prod.vault.azure.net"},
+		"redis": {"enabled": false, "allowedReplicas": [3], "cpuLimitMillis": 2000}
+	}`))
+
+	require.NoError(t, err)
+	want := DefaultEnvironmentSettings()
+	want.MergePolicy = MergePolicyApproval
+	want.NetworkPolicy.MonitoringNamespaces = []string{}
+	want.TLS = &TLSSettings{
+		IssuerKind: "ClusterIssuer", IssuerName: "internal-ca", IssuerGroup: "cert-manager.io",
+		Duration: "8760h", RenewBefore: "720h",
+	}
+	want.KeyVault = &KeyVaultSettings{
+		VaultURL: "https://kv-prod.vault.azure.net", SecretNamePrefix: "nanaki-", DeletionPolicy: "Delete",
+	}
+	want.Redis.Enabled = false
+	want.Redis.AllowedReplicas = []int{3}
+	want.Redis.CPULimitMillis = new(2000)
+	assert.Equal(t, want, got)
+}
+
+func TestParseEnvironmentSettings_NullTurnsOptionalSectionsOff(t *testing.T) {
+	got, err := ParseEnvironmentSettings([]byte(`{"tls": null, "keyVault": null}`))
+
+	require.NoError(t, err)
+	assert.Nil(t, got.TLS)
+	assert.Nil(t, got.KeyVault)
+}
+
+func TestParseEnvironmentSettings_RoundTrips(t *testing.T) {
+	original := DefaultEnvironmentSettings()
+	original.TLS = new(defaultTLSSettings())
+	document, err := json.Marshal(original)
+	require.NoError(t, err)
+
+	got, err := ParseEnvironmentSettings(document)
+
+	require.NoError(t, err)
+	assert.Equal(t, original, got)
+}
+
+func TestParseEnvironmentSettings_Errors(t *testing.T) {
+	for name, document := range map[string]string{
+		"not JSON":              `{`,
+		"unknown key":           `{"redis": {"maxMemory": 5}}`,
+		"wrong type":            `{"redis": {"maxMemoryMb": "5"}}`,
+		"unknown key, optional": `{"tls": {"issuer": "x"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseEnvironmentSettings([]byte(document))
+			require.ErrorContains(t, err, "parse environment settings")
+		})
+	}
+}
+
+func TestEnvironmentSettings_ForEngine(t *testing.T) {
+	settings := DefaultEnvironmentSettings()
+
+	assert.Equal(t, "redis", settings.ForEngine(EngineRedis).Namespace)
+	assert.Equal(t, "dragonfly", settings.ForEngine(EngineDragonfly).Namespace)
+}

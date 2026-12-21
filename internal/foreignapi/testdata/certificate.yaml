@@ -1,0 +1,21 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: session-store-tls
+  namespace: dragonfly
+  labels: {app.kubernetes.io/managed-by: nanaki, nanaki.jkratz55.github.io/engine: dragonfly, nanaki.jkratz55.github.io/instance: session-store}
+spec:
+  secretName: session-store-tls
+  secretTemplate:
+    labels: {app.kubernetes.io/managed-by: nanaki, nanaki.jkratz55.github.io/engine: dragonfly, nanaki.jkratz55.github.io/instance: session-store}
+  commonName: session-store.dragonfly.svc
+  dnsNames:
+    - session-store
+    - session-store.dragonfly
+    - session-store.dragonfly.svc
+    - session-store.dragonfly.svc.cluster.local
+  usages: [server auth]
+  privateKey: {algorithm: RSA, size: 2048, rotationPolicy: Always}
+  duration: 8760h
+  renewBefore: 720h
+  issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: internal-ca}

@@ -1,0 +1,12 @@
+# Keep the build context to what the Dockerfiles compile.
+.git
+.idea
+.vscode
+.dev
+bin
+docs
+test
+web/dist
+web/node_modules
+*.md
+*.png
