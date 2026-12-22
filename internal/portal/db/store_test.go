@@ -194,3 +194,23 @@ func TestStore_ListTeams(t *testing.T) {
 	assert.Equal(t, []string{"mine owner"}, list(false))
 	assert.Equal(t, []string{"mine owner", "other none"}, list(true))
 }
+
+func TestInTx(t *testing.T) {
+	store := newStore(t)
+	require.NoError(t, execute(t, store, "CREATE TABLE audit_log (at timestamptz)"))
+	require.NoError(t, execute(t, store, "INSERT INTO audit_log VALUES ('2020-01-01')"))
+	deleteAll := func(failure error) (int64, error) {
+		return InTx(t.Context(), store, func(tx *Tx) (int64, error) {
+			deleted, err := tx.DeleteAuditEntries(t.Context(), time.Now())
+			require.NoError(t, err)
+			return deleted, failure
+		})
+	}
+	refused := errors.New("refused")
+	_, err := deleteAll(refused)
+	assert.ErrorIs(t, err, refused)
+	deleted, err := deleteAll(nil)
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, deleted, "the first attempt was rolled back")
+	assert.Zero(t, read[int](t, store, "SELECT count(*) FROM audit_log"))
+}

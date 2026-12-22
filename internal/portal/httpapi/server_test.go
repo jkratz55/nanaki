@@ -1,21 +1,32 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v5"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/jkratz55/nanaki/api/openapi"
 	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/auth/authtest"
@@ -26,18 +37,30 @@ import (
 	"github.com/jkratz55/nanaki/internal/secret"
 )
 
+// administrator is an administrator of every running Portal.
+const administrator = "root@example.com"
+
 // running is a Server that a test talks to.
 type running struct {
-	url    string
-	issuer *authtest.Provider
-	store  *db.Store
+	url      string
+	issuer   *authtest.Provider
+	store    *db.Store
+	metrics  *prometheus.Registry
+	logs     *observer.ObservedLogs
+	contract routers.Router
+	answered map[string]bool // operations that succeeded
 }
 
 func start(t *testing.T) running {
 	t.Helper()
-	issuer, store, logger := authtest.NewProvider(t), dbtest.NewStore(t), zaptest.NewLogger(t)
+	issuer, store, metrics := authtest.NewProvider(t), dbtest.NewStore(t), prometheus.NewPedanticRegistry()
+	core, logs := observer.New(zap.DebugLevel)
+	logger := zaptest.NewLogger(t, zaptest.WrapOptions(zap.WrapCore(func(output zapcore.Core) zapcore.Core {
+		return zapcore.NewTee(output, core)
+	})))
 	settings := config.Default()
 	settings.HTTP.Address = "127.0.0.1:0"
+	settings.Auth.BootstrapAdmins = []string{administrator}
 	settings.Auth.Session.SecureCookie = false
 	settings.Auth.OIDC.IssuerURL = issuer.IssuerURL()
 	settings.Auth.OIDC.ClientSecret = secret.New(authtest.ClientSecret)
@@ -45,8 +68,13 @@ func start(t *testing.T) running {
 	require.NoError(t, err)
 	authenticator := auth.NewAuthenticator(provider, store, settings.Auth, clock.System{}, logger)
 	server, err := NewServer(t.Context(), settings, Dependencies{
-		Store: store, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator), Logger: logger,
+		Store: store, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
+		Metrics: metrics, Web: webApplication, Logger: logger,
 	})
+	require.NoError(t, err)
+	document, err := openapi.Document()
+	require.NoError(t, err)
+	contract, err := gorillamux.NewRouter(document)
 	require.NoError(t, err)
 
 	ctx, stop := context.WithCancel(t.Context())
@@ -56,7 +84,107 @@ func start(t *testing.T) running {
 		stop()
 		assert.NoError(t, <-stopped)
 	})
-	return running{url: "http://" + server.Address(), issuer: issuer, store: store}
+	return running{
+		url: "http://" + server.Address(), issuer: issuer, store: store, metrics: metrics, logs: logs,
+		contract: contract, answered: map[string]bool{},
+	}
+}
+
+// token returns an access token of the user with the address.
+func (r running) token(email string) string {
+	return r.issuer.AccessToken(authtest.Claims{"sub": email, "email": email, "email_verified": true, "name": email})
+}
+
+// call sends a request to the API on behalf of a user, who may be nobody, and decodes
+// the answer into target. Every answer has to match the contract.
+func (r running) call(t *testing.T, email, method, path string, body, target any) answer {
+	t.Helper()
+	content, isText := body.(string)
+	if body != nil && !isText {
+		encoded, err := json.Marshal(body)
+		require.NoError(t, err)
+		content = string(encoded)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), method, r.url+"/api/v1"+path, strings.NewReader(content))
+	require.NoError(t, err)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if email != "" {
+		request.Header.Set("Authorization", "Bearer "+r.token(email))
+	}
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	defer func() { _ = response.Body.Close() }()
+	received, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+
+	route, parameters, err := r.contract.FindRoute(request)
+	require.NoError(t, err)
+	require.NoError(t, openapi3filter.ValidateResponse(t.Context(), &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: &openapi3filter.RequestValidationInput{Request: request, PathParams: parameters, Route: route},
+		Status:                 response.StatusCode, Header: response.Header, Body: io.NopCloser(bytes.NewReader(received)),
+		Options: &openapi3filter.Options{IncludeResponseStatus: true},
+	}), "%s %s: %d %s", method, path, response.StatusCode, received)
+	if response.StatusCode < http.StatusMultipleChoices {
+		r.answered[route.Operation.OperationID] = true
+	}
+	if target != nil {
+		require.NoError(t, json.Unmarshal(received, target), string(received))
+	}
+	return answer{response.StatusCode, response.Header}
+}
+
+// refused is call for a request that must fail. It returns the error.
+func (r running) refused(t *testing.T, email, method, path string, body any, status int) apigen.ErrorDetail {
+	t.Helper()
+	var refusal apigen.ErrorResponse
+	require.Equal(t, status, r.call(t, email, method, path, body, &refusal).status, "%s %s: %+v", method, path, refusal)
+	return refusal.Error
+}
+
+// create is call for a request that creates something. It returns the ID.
+func (r running) create(t *testing.T, path string, body any) string {
+	t.Helper()
+	var created struct {
+		ID string `json:"id"`
+	}
+	var received json.RawMessage
+	response := r.call(t, administrator, http.MethodPost, path, body, &received)
+	require.Equal(t, http.StatusCreated, response.status, "%s: %s", path, received)
+	require.NoError(t, json.Unmarshal(received, &created))
+	return created.ID
+}
+
+// userID returns the ID of a user, who thereby exists.
+func (r running) userID(t *testing.T, email string) string {
+	t.Helper()
+	var me apigen.Me
+	require.Equal(t, http.StatusOK, r.call(t, email, http.MethodGet, "/me", nil, &me).status)
+	return me.User.ID.String()
+}
+
+// outcomes returns how the changes of one kind went, according to the audit log.
+func (r running) outcomes(t *testing.T, action string) []string {
+	t.Helper()
+	connection, err := r.store.Connect(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = connection.Close(t.Context()) }()
+	rows, err := connection.Query(t.Context(), `SELECT outcome FROM audit_log WHERE action = $1 ORDER BY id`, action)
+	require.NoError(t, err)
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return found
+}
+
+// execute changes what no request can, such as what an Agent reports.
+func (r running) execute(t *testing.T, statement string) {
+	t.Helper()
+	connection, err := r.store.Connect(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = connection.Close(t.Context()) }()
+	_, err = connection.Exec(t.Context(), statement)
+	require.NoError(t, err)
 }
 
 // answer is a response whose body has been read.
@@ -135,7 +263,7 @@ func TestServer_Me_AfterBrowserLogin(t *testing.T) {
 	}}
 	callback, err := url.Parse(r.get(t, browser, "/auth/login", nil, nil).header.Get("Location"))
 	require.NoError(t, err)
-	r.get(t, browser, callback.RequestURI(), nil, nil) // Ends at "/", where the web application will be.
+	r.get(t, browser, callback.RequestURI(), nil, nil) // Ends at "/", the web application.
 
 	var me apigen.Me
 	require.Equal(t, http.StatusOK, r.get(t, browser, "/api/v1/me", nil, &me).status)
@@ -153,7 +281,8 @@ func TestServer_ErrorsHaveTheEnvelope(t *testing.T) {
 	}{
 		"/api/v1/me":      {http.StatusUnauthorized, apigen.ErrorCodeUnauthenticated},
 		"/api/v1/nothing": {http.StatusNotFound, apigen.ErrorCodeNotFound},
-		"/auth/logout":    {http.StatusMethodNotAllowed, apigen.ErrorCodeBadRequest},
+		"/auth/nothing":   {http.StatusNotFound, apigen.ErrorCodeNotFound},
+		"/api/v1/change-requests/" + id + "/approve": {http.StatusMethodNotAllowed, apigen.ErrorCodeBadRequest},
 	} {
 		var body apigen.ErrorResponse
 		response := r.get(t, http.DefaultClient, path, http.Header{"X-Request-Id": {id}}, &body)
@@ -171,7 +300,8 @@ func TestServer_Run_FinishesRequestsInProgress(t *testing.T) {
 	settings := config.Default()
 	settings.HTTP.Address = "127.0.0.1:0"
 	server, err := NewServer(t.Context(), settings, Dependencies{
-		Authenticator: &auth.Authenticator{}, Login: &auth.LoginHandler{}, Logger: zaptest.NewLogger(t),
+		Authenticator: &auth.Authenticator{}, Login: &auth.LoginHandler{}, Metrics: prometheus.NewRegistry(),
+		Logger: zaptest.NewLogger(t),
 	})
 	require.NoError(t, err)
 	arrived, finish := make(chan struct{}), make(chan struct{})

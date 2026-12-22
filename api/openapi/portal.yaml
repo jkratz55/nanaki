@@ -675,7 +675,7 @@ paths:
     patch:
       operationId: updateVersion
       tags: [admin]
-      summary: Change everything about a version except what it runs
+      summary: Change a version. Its image only while nothing uses it.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/UpdateVersionRequest"}}}
@@ -859,7 +859,7 @@ components:
     Page:
       name: page
       in: query
-      schema: {type: integer, minimum: 1, default: 1}
+      schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}
     PageSize:
       name: pageSize
       in: query

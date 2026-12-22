@@ -109,3 +109,9 @@ func TestServe_ReportsThatTheDatabaseIsUnreachable(t *testing.T) {
 	require.ErrorContains(t, err, "connect to the database")
 	assert.NotContains(t, err.Error(), "s3cr3t")
 }
+
+func TestWebFiles(t *testing.T) {
+	files, err := webFiles()
+	require.NoError(t, err)
+	assert.Nil(t, files, "tests are built without the web application")
+}

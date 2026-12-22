@@ -12,6 +12,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/authz"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
+	"github.com/jkratz55/nanaki/internal/portal/problem"
 )
 
 func TestRefusalOf(t *testing.T) {
@@ -24,6 +25,13 @@ func TestRefusalOf(t *testing.T) {
 		{auth.ErrCSRF, http.StatusForbidden, apigen.ErrorCodeCsrfFailed},
 		{authz.ErrForbidden, http.StatusForbidden, apigen.ErrorCodeForbidden},
 		{echo.ErrNotFound, http.StatusNotFound, apigen.ErrorCodeNotFound},
+		{echo.ErrStatusRequestEntityTooLarge, http.StatusRequestEntityTooLarge, apigen.ErrorCodeBadRequest},
+		{errRateLimited, http.StatusTooManyRequests, apigen.ErrorCodeRateLimited},
+		{&malformedError{}, http.StatusBadRequest, apigen.ErrorCodeBadRequest},
+		{problem.NotFound("team"), http.StatusNotFound, apigen.ErrorCodeNotFound},
+		{problem.NameTaken("team", "a"), http.StatusConflict, apigen.ErrorCodeNameTaken},
+		{problem.InvalidState("no"), http.StatusConflict, apigen.ErrorCodeInvalidState},
+		{problem.Invalid(), http.StatusUnprocessableEntity, apigen.ErrorCodeValidationFailed},
 		{errors.New("password of the database"), http.StatusInternalServerError, apigen.ErrorCodeInternal},
 	} {
 		answer := refusalOf(fmt.Errorf("while testing: %w", test.err))

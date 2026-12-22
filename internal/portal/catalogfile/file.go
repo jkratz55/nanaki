@@ -179,7 +179,7 @@ func (f *File) readConfigKeys(ctx context.Context, queries *dbgen.Queries) error
 }
 
 func (f *File) readClusters(ctx context.Context, queries *dbgen.Queries) error {
-	rows, err := queries.ListClusters(ctx)
+	rows, err := queries.ListClusters(ctx, nil)
 	for _, row := range rows {
 		cluster := row.Cluster
 		f.Clusters = append(f.Clusters, Cluster{
@@ -190,7 +190,7 @@ func (f *File) readClusters(ctx context.Context, queries *dbgen.Queries) error {
 }
 
 func (f *File) readEnvironments(ctx context.Context, queries *dbgen.Queries) error {
-	rows, err := queries.ListEnvironments(ctx)
+	rows, err := queries.ListEnvironments(ctx, nil)
 	if err != nil {
 		return err
 	}

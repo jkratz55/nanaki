@@ -730,7 +730,7 @@ export const createVersion = <ThrowOnError extends boolean = false>(options: Opt
 });
 
 /**
- * Change everything about a version except what it runs
+ * Change a version. Its image only while nothing uses it.
  */
 export const updateVersion = <ThrowOnError extends boolean = false>(options: Options<UpdateVersionData, ThrowOnError>): RequestResult<UpdateVersionResponses, UpdateVersionErrors, ThrowOnError> => (options.client ?? client).patch<UpdateVersionResponses, UpdateVersionErrors, ThrowOnError>({
     security: [{

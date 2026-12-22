@@ -1,5 +1,5 @@
 -- name: ListTeams :many
--- All teams, or only those that the viewer belongs to.
+-- All teams, or only those that the viewer belongs to. With an ID, only that one.
 SELECT sqlc.embed(teams), cost_centers.code AS cost_center_code, cost_centers.name AS cost_center_name,
   (SELECT count(*) FROM team_members m WHERE m.team_id = teams.id) AS member_count,
   (SELECT count(*) FROM instances i WHERE i.team_id = teams.id AND i.status NOT IN ('deleted', 'rejected')) AS instance_count,
@@ -7,7 +7,7 @@ SELECT sqlc.embed(teams), cost_centers.code AS cost_center_code, cost_centers.na
 FROM teams
   LEFT JOIN cost_centers ON cost_centers.id = teams.default_cost_center_id
   LEFT JOIN team_members viewer ON viewer.team_id = teams.id AND viewer.user_id = @viewer_id
-WHERE @everything::boolean OR viewer.role IS NOT NULL
+WHERE (@everything::boolean OR viewer.role IS NOT NULL) AND (sqlc.narg(id)::uuid IS NULL OR teams.id = sqlc.narg(id))
 ORDER BY teams.name, teams.id;
 
 -- name: LockTeam :one

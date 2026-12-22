@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/httpapi"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
 	"github.com/jkratz55/nanaki/internal/portal/ops"
+	"github.com/jkratz55/nanaki/web"
 )
 
 // providerTimeout limits every request to the identity provider.
@@ -114,9 +116,7 @@ func run(
 	if err != nil {
 		return err
 	}
-	server, err := httpapi.NewServer(ctx, settings, httpapi.Dependencies{
-		Store: store, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator), Logger: logger,
-	})
+	server, err := newHTTPServer(ctx, settings, store, authenticator, registry, logger)
 	if err != nil {
 		return err
 	}
@@ -146,6 +146,35 @@ func run(
 	logger.Info("stopping")
 	background.Wait()
 	return <-served
+}
+
+func newHTTPServer(
+	ctx context.Context, settings config.Config, store *db.Store, authenticator *auth.Authenticator,
+	registry *prometheus.Registry, logger *zap.Logger,
+) (*httpapi.Server, error) {
+	files, err := webFiles()
+	if err != nil {
+		return nil, err
+	}
+	if files == nil {
+		logger.Info("this build contains no web application")
+	}
+	return httpapi.NewServer(ctx, settings, httpapi.Dependencies{
+		Store: store, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
+		Metrics: registry, Web: files, Logger: logger,
+	})
+}
+
+// webFiles returns the web application, or nil in builds without it.
+func webFiles() (fs.FS, error) {
+	files, err := fs.Sub(web.Dist, "dist")
+	if err != nil {
+		return nil, fmt.Errorf("web application: %w", err)
+	}
+	if _, err := fs.Stat(files, "index.html"); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil //nolint:nilnil // Documented above.
+	}
+	return files, nil
 }
 
 // newAuthenticator waits for the identity provider, without which nobody could sign in.

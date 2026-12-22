@@ -232,13 +232,14 @@ SELECT teams.id, teams.slug, teams.name, teams.default_cost_center_id, teams.act
 FROM teams
   LEFT JOIN cost_centers ON cost_centers.id = teams.default_cost_center_id
   LEFT JOIN team_members viewer ON viewer.team_id = teams.id AND viewer.user_id = $1
-WHERE $2::boolean OR viewer.role IS NOT NULL
+WHERE ($2::boolean OR viewer.role IS NOT NULL) AND ($3::uuid IS NULL OR teams.id = $3)
 ORDER BY teams.name, teams.id
 `
 
 type ListTeamsParams struct {
 	ViewerID   string
 	Everything bool
+	ID         *string
 }
 
 type ListTeamsRow struct {
@@ -250,9 +251,9 @@ type ListTeamsRow struct {
 	ViewerRole     *string
 }
 
-// All teams, or only those that the viewer belongs to.
+// All teams, or only those that the viewer belongs to. With an ID, only that one.
 func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]ListTeamsRow, error) {
-	rows, err := q.db.Query(ctx, listTeams, arg.ViewerID, arg.Everything)
+	rows, err := q.db.Query(ctx, listTeams, arg.ViewerID, arg.Everything, arg.ID)
 	if err != nil {
 		return nil, err
 	}

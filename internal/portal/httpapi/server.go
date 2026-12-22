@@ -4,28 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
+	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
 
-	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/logging/echolog"
-	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
-	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
 )
 
 const (
 	basePath          = "/api/v1"
 	readHeaderTimeout = 5 * time.Second
 	drainTimeout      = 30 * time.Second
+	maxBodyBytes      = 1 << 20
 )
 
 // Dependencies is what the Server works with.
@@ -33,10 +32,12 @@ type Dependencies struct {
 	Store         *db.Store
 	Authenticator *auth.Authenticator
 	Login         *auth.LoginHandler
+	Metrics       prometheus.Registerer
+	Web           fs.FS // the built web application; nil if there is none
 	Logger        *zap.Logger
 }
 
-// Server serves the API.
+// Server serves the API and the web application.
 type Server struct {
 	echo     *echo.Echo
 	listener net.Listener
@@ -55,14 +56,20 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 		Logger: echolog.New(logger), IPExtractor: extractIP,
 		HTTPErrorHandler: newErrorHandler(logger), //nolint:contextcheck // It uses the request's context.
 	})
-	router.Use(identifyRequest(logger), middleware.Recover()) //nolint:contextcheck // The same.
-	dependencies.Login.Register(router.Group("/auth"), dependencies.Authenticator.Middleware)
-
-	sessions := &sessionHandler{store: dependencies.Store, oidc: settings.Auth.OIDC}
-	routes := apigen.ServerInterfaceWrapper{Handler: apigen.NewStrictHandler(api{sessionHandler: sessions}, nil)}
-	// The only route of the API that needs no caller: the CLI asks it how to sign in.
-	router.GET(basePath+"/auth/config", routes.GetAuthConfig)
-	router.GET(basePath+"/me", routes.GetMe, dependencies.Authenticator.Middleware)
+	router.Use(
+		identifyRequest(logger), //nolint:contextcheck // It uses the request's context.
+		newRequestMetrics(dependencies.Metrics).observeRequests(logger), //nolint:contextcheck // It uses the request's context.
+		middleware.Recover(),
+		middleware.BodyLimit(maxBodyBytes),
+		setSecurityHeaders(settings.Auth.Session.SecureCookie),
+	)
+	if dependencies.Web != nil {
+		router.Use(serveWeb(dependencies.Web))
+	}
+	dependencies.Login.Register(router.Group("/auth", loginLimit.middleware(byAddress)), dependencies.Authenticator.Middleware)
+	if err := registerAPI(router, newAPI(settings, dependencies.Store), dependencies.Authenticator.Middleware); err != nil {
+		return nil, err
+	}
 
 	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", settings.HTTP.Address)
 	if err != nil {
@@ -114,40 +121,4 @@ func newIPExtractor(trustedProxies []string) (echo.IPExtractor, error) {
 		options = append(options, echo.TrustIPRange(network))
 	}
 	return echo.ExtractIPFromXFFHeader(options...), nil
-}
-
-// identifyRequest gives every request an ID and a logger that knows it. A client may
-// choose the ID if it is a UUID; anything else could forge log lines.
-func identifyRequest(logger *zap.Logger) echo.MiddlewareFunc {
-	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c *echo.Context) error {
-			request := c.Request()
-			id := naming.NewID()
-			if chosen, err := uuid.Parse(request.Header.Get(echo.HeaderXRequestID)); err == nil {
-				id = chosen.String()
-			}
-			c.Response().Header().Set(echo.HeaderXRequestID, id)
-			c.SetRequest(request.WithContext(logging.WithContext(request.Context(), logger.With(logging.RequestID(id)))))
-			return next(c)
-		}
-	}
-}
-
-// api collects the handlers of the API's operations. Those that do not exist yet have
-// no route (WP-23).
-type api struct {
-	apigen.StrictServerInterface
-	sessionHandler *sessionHandler
-}
-
-// GetMe returns the calling user.
-func (a api) GetMe(ctx context.Context, request apigen.GetMeRequestObject) (apigen.GetMeResponseObject, error) {
-	return a.sessionHandler.getMe(ctx, request)
-}
-
-// GetAuthConfig returns what a client needs to sign in.
-func (a api) GetAuthConfig(
-	ctx context.Context, request apigen.GetAuthConfigRequestObject,
-) (apigen.GetAuthConfigResponseObject, error) {
-	return a.sessionHandler.getAuthConfig(ctx, request)
 }

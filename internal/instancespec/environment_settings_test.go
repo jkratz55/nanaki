@@ -81,3 +81,10 @@ func TestEnvironmentSettings_ForEngine(t *testing.T) {
 	assert.Equal(t, "redis", settings.ForEngine(EngineRedis).Namespace)
 	assert.Equal(t, "dragonfly", settings.ForEngine(EngineDragonfly).Namespace)
 }
+
+func TestParseEnvironmentSettings_ListsAreNeverNull(t *testing.T) {
+	settings, err := ParseEnvironmentSettings([]byte(`{"networkPolicy": {"monitoringNamespaces": null}}`))
+	require.NoError(t, err)
+	assert.NotNil(t, settings.NetworkPolicy.MonitoringNamespaces)
+	assert.Empty(t, settings.NetworkPolicy.MonitoringNamespaces)
+}

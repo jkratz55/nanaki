@@ -1,0 +1,152 @@
+package httpapi
+
+import (
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jkratz55/nanaki/api/openapi"
+	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
+)
+
+// operations returns the IDs of all operations of the contract for which there are
+// generated routes.
+func operations(t *testing.T) []string {
+	t.Helper()
+	document, err := openapi.Document()
+	require.NoError(t, err)
+	var ids []string
+	for _, path := range document.Paths.Map() {
+		for _, operation := range path.Operations() {
+			if operation.OperationID != "streamEvents" {
+				ids = append(ids, operation.OperationID)
+			}
+		}
+	}
+	return ids
+}
+
+// object is a JSON object.
+type object = map[string]any
+
+// TestNewAPI_MatchesTheContract calls every operation. The method call compares the
+// answers with the contract.
+func TestNewAPI_MatchesTheContract(t *testing.T) {
+	r := start(t)
+	ok := func(method, path string, body any, status int) {
+		t.Helper()
+		assert.Equal(t, status, r.call(t, administrator, method, path, body, nil).status, "%s %s", method, path)
+	}
+	user := r.userID(t, "ada@example.com")
+	costCenter := r.create(t, "/admin/cost-centers", object{"code": "CC-1", "name": "Platform"})
+	cluster := r.create(t, "/admin/clusters", object{"name": "prod-1", "displayName": "Production"})
+	token := r.create(t, "/admin/clusters/"+cluster+"/tokens", object{"description": "first"})
+	environment := r.create(t, "/admin/environments", object{
+		"name": "production", "displayName": "Production", "clusterId": cluster, "settings": object{"production": true},
+	})
+	version := r.create(t, "/admin/versions", object{"engine": "redis", "version": "8.99.0", "image": "example.com/redis:8.99.0"})
+	key := r.create(t, "/admin/config-keys", object{"engine": "redis", "key": "made-up", "valueType": "int", "min": 1, "max": nil})
+	team := r.create(t, "/teams", object{"slug": "payments", "name": "Payments", "defaultCostCenterId": costCenter})
+
+	ok(http.MethodPost, "/teams/"+team+"/members", object{"email": "ada@example.com", "role": "member"}, http.StatusOK)
+	ok(http.MethodPatch, "/teams/"+team+"/members/"+user, object{"role": "owner"}, http.StatusOK)
+	ok(http.MethodPatch, "/teams/"+team, object{"name": "Money"}, http.StatusOK)
+	ok(http.MethodPatch, "/admin/clusters/"+cluster, object{"description": "Frankfurt"}, http.StatusOK)
+	ok(http.MethodPut, "/admin/environments/"+environment, object{"sortOrder": 5}, http.StatusOK)
+	ok(http.MethodPatch, "/admin/versions/"+version, object{"notes": "New"}, http.StatusOK)
+	ok(http.MethodPatch, "/admin/cost-centers/"+costCenter, object{"name": "Shared"}, http.StatusOK)
+	ok(http.MethodPatch, "/admin/config-keys/"+key, object{"description": "Nothing"}, http.StatusOK)
+	ok(http.MethodPatch, "/admin/users/"+user, object{"isAdmin": true}, http.StatusOK)
+	for _, path := range []string{
+		"/auth/config", "/me", "/capabilities", "/catalog/environments", "/catalog/versions", "/catalog/cost-centers",
+		"/catalog/config-keys", "/teams", "/teams/" + team, "/admin/clusters", "/admin/clusters/" + cluster,
+		"/admin/clusters/" + cluster + "/tokens", "/admin/environments", "/admin/environments/" + environment,
+		"/admin/versions", "/admin/cost-centers", "/admin/config-keys?pageSize=100", "/admin/users",
+	} {
+		ok(http.MethodGet, path, nil, http.StatusOK)
+	}
+	ok(http.MethodDelete, "/teams/"+team+"/members/"+user, nil, http.StatusNoContent)
+	ok(http.MethodDelete, "/admin/clusters/"+cluster+"/tokens/"+token, nil, http.StatusNoContent)
+	unused := r.create(t, "/admin/clusters", object{"name": "prod-2", "displayName": "Unused"})
+	ok(http.MethodDelete, "/admin/clusters/"+unused, nil, http.StatusNoContent)
+
+	for _, id := range operations(t) {
+		assert.Equal(t, !slices.Contains(laterOperations, id), r.answered[id], id)
+	}
+}
+
+func TestRegisterAPI_ProtectsEverythingButTheAuthConfig(t *testing.T) {
+	r := start(t)
+	document, err := openapi.Document()
+	require.NoError(t, err)
+	for path, item := range document.Paths.Map() {
+		for method, operation := range item.Operations() {
+			if operation.OperationID == publicOperation || operation.OperationID == "streamEvents" {
+				continue
+			}
+			request, err := http.NewRequestWithContext(t.Context(), method, r.url+"/api/v1"+path, nil)
+			require.NoError(t, err)
+			response, err := http.DefaultClient.Do(request)
+			require.NoError(t, err)
+			_ = response.Body.Close()
+			assert.Equal(t, http.StatusUnauthorized, response.StatusCode, "%s %s", method, path)
+		}
+	}
+}
+
+func TestRegisterAPI_LaterOperationsDoNotExist(t *testing.T) {
+	r := start(t)
+	for _, path := range []string{"/instances", "/instances/" + uuid.NewString(), "/events", "/admin/audit"} {
+		r.refused(t, administrator, http.MethodGet, path, nil, http.StatusNotFound)
+	}
+}
+
+// TestRegisterAPI_AdministrationIsForAdministrators calls everything below /admin as
+// somebody who is not one.
+func TestRegisterAPI_AdministrationIsForAdministrators(t *testing.T) {
+	r := start(t)
+	id := uuid.NewString()
+	for _, test := range []struct {
+		method, path string
+		body         any
+		action       string // in the audit log
+	}{
+		{http.MethodGet, "/admin/clusters", nil, ""},
+		{http.MethodGet, "/admin/clusters/" + id, nil, ""},
+		{http.MethodGet, "/admin/clusters/" + id + "/tokens", nil, ""},
+		{http.MethodGet, "/admin/environments", nil, ""},
+		{http.MethodGet, "/admin/environments/" + id, nil, ""},
+		{http.MethodGet, "/admin/versions", nil, ""},
+		{http.MethodGet, "/admin/cost-centers", nil, ""},
+		{http.MethodGet, "/admin/config-keys", nil, ""},
+		{http.MethodGet, "/admin/users", nil, ""},
+		{http.MethodPost, "/teams", object{"slug": "a", "name": "A"}, "team.create"},
+		{http.MethodPost, "/admin/clusters", object{"name": "a", "displayName": "A"}, "cluster.create"},
+		{http.MethodPatch, "/admin/clusters/" + id, object{}, "cluster.update"},
+		{http.MethodDelete, "/admin/clusters/" + id, nil, "cluster.delete"},
+		{http.MethodPost, "/admin/clusters/" + id + "/tokens", object{"description": "a"}, "cluster_token.create"},
+		{http.MethodDelete, "/admin/clusters/" + id + "/tokens/" + id, nil, "cluster_token.revoke"},
+		{
+			http.MethodPost, "/admin/environments",
+			object{"name": "a", "displayName": "A", "clusterId": id, "settings": object{}}, "environment.create",
+		},
+		{http.MethodPut, "/admin/environments/" + id, object{}, "environment.update"},
+		{http.MethodPost, "/admin/versions", object{"engine": "redis", "version": "8.0.0", "image": "a:1"}, "version.create"},
+		{http.MethodPatch, "/admin/versions/" + id, object{}, "version.update"},
+		{http.MethodPost, "/admin/cost-centers", object{"code": "a", "name": "A"}, "cost_center.create"},
+		{http.MethodPatch, "/admin/cost-centers/" + id, object{}, "cost_center.update"},
+		{http.MethodPost, "/admin/config-keys", object{"engine": "redis", "key": "a", "valueType": "int"}, "config_key.create"},
+		{http.MethodPatch, "/admin/config-keys/" + id, object{}, "config_key.update"},
+		{http.MethodPatch, "/admin/users/" + id, object{"isAdmin": true}, "user.update"},
+	} {
+		refusal := r.refused(t, "ada@example.com", test.method, test.path, test.body, http.StatusForbidden)
+		assert.Equal(t, apigen.ErrorCodeForbidden, refusal.Code)
+		if test.action != "" {
+			assert.Equal(t, []string{"denied"}, r.outcomes(t, test.action), test.action)
+		}
+	}
+}

@@ -200,6 +200,9 @@ func ParseEnvironmentSettings(document []byte) (EnvironmentSettings, error) {
 	if err := decoder.Decode(&settings); err != nil {
 		return EnvironmentSettings{}, fmt.Errorf("parse environment settings: %w", err)
 	}
+	if settings.NetworkPolicy.MonitoringNamespaces == nil { // written as null
+		settings.NetworkPolicy.MonitoringNamespaces = []string{}
+	}
 	return settings, nil
 }
 

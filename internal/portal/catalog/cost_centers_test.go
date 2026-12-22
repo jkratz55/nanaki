@@ -20,12 +20,7 @@ var by = audit.Source{Actor: audit.System}
 // commit runs a change in a transaction of its own.
 func commit[T any](t *testing.T, store *db.Store, change func(tx *db.Tx) (T, error)) (T, error) {
 	t.Helper()
-	var result T
-	err := store.WithTx(t.Context(), func(tx *db.Tx) (err error) {
-		result, err = change(tx)
-		return err
-	})
-	return result, err
+	return db.InTx(t.Context(), store, change)
 }
 
 func mustCommit[T any](t *testing.T, store *db.Store, change func(tx *db.Tx) (T, error)) T {

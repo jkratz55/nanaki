@@ -5,6 +5,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jkratz55/nanaki/internal/engine"
+	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
@@ -17,7 +19,8 @@ type sessionHandler struct {
 	oidc  config.OIDCConfig
 }
 
-func (h *sessionHandler) getAuthConfig(
+// GetAuthConfig returns what a client needs to sign in.
+func (h *sessionHandler) GetAuthConfig(
 	context.Context, apigen.GetAuthConfigRequestObject,
 ) (apigen.GetAuthConfigResponseObject, error) {
 	return apigen.GetAuthConfig200JSONResponse{
@@ -25,7 +28,8 @@ func (h *sessionHandler) getAuthConfig(
 	}, nil
 }
 
-func (h *sessionHandler) getMe(ctx context.Context, _ apigen.GetMeRequestObject) (apigen.GetMeResponseObject, error) {
+// GetMe returns the calling user.
+func (h *sessionHandler) GetMe(ctx context.Context, _ apigen.GetMeRequestObject) (apigen.GetMeResponseObject, error) {
 	caller, ok := auth.CallerFrom(ctx)
 	if !ok {
 		return nil, auth.ErrUnauthenticated
@@ -56,4 +60,33 @@ func (h *sessionHandler) getMe(ctx context.Context, _ apigen.GetMeRequestObject)
 		me.Teams[i].Name, me.Teams[i].Slug, me.Teams[i].Role = team.Name, team.Slug, apigen.TeamRole(team.Role)
 	}
 	return apigen.GetMe200JSONResponse(me), nil
+}
+
+// GetCapabilities returns what can be done to which instances (SPEC §6.11).
+func (h *sessionHandler) GetCapabilities(
+	context.Context, apigen.GetCapabilitiesRequestObject,
+) (apigen.GetCapabilitiesResponseObject, error) {
+	capabilities := apigen.GetCapabilities200JSONResponse{
+		Engines: map[string]struct {
+			Diagnostics []apigen.DiagnosticKind `json:"diagnostics"`
+		}{},
+		ResourceKinds: map[string]struct {
+			Operations []apigen.OperationKind `json:"operations"`
+		}{},
+	}
+	for _, name := range []instancespec.Engine{instancespec.EngineRedis, instancespec.EngineDragonfly} {
+		entry := capabilities.Engines[string(name)]
+		entry.Diagnostics = convert(engine.Diagnostics(name), func(d engine.Diagnostic) apigen.DiagnosticKind {
+			return apigen.DiagnosticKind(d)
+		})
+		capabilities.Engines[string(name)] = entry
+	}
+	for _, kind := range []engine.ResourceKind{engine.KindRedisInstance, engine.KindRedisHARelease, engine.KindDragonfly} {
+		entry := capabilities.ResourceKinds[string(kind)]
+		entry.Operations = convert(engine.Operations(kind), func(o engine.Operation) apigen.OperationKind {
+			return apigen.OperationKind(o)
+		})
+		capabilities.ResourceKinds[string(kind)] = entry
+	}
+	return capabilities, nil
 }

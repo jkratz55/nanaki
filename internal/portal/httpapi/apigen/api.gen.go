@@ -3518,7 +3518,7 @@ type ServerInterface interface {
 	// CreateVersion Offer a version
 	// (POST /admin/versions)
 	CreateVersion(ctx *echo.Context) error
-	// UpdateVersion Change everything about a version except what it runs
+	// UpdateVersion Change a version. Its image only while nothing uses it.
 	// (PATCH /admin/versions/{id})
 	UpdateVersion(ctx *echo.Context, id ID) error
 	// GetAuthConfig What a client needs to sign in. The only unauthenticated route.
@@ -7584,7 +7584,7 @@ type StrictServerInterface interface {
 	// CreateVersion Offer a version
 	// (POST /admin/versions)
 	CreateVersion(ctx context.Context, request CreateVersionRequestObject) (CreateVersionResponseObject, error)
-	// UpdateVersion Change everything about a version except what it runs
+	// UpdateVersion Change a version. Its image only while nothing uses it.
 	// (PATCH /admin/versions/{id})
 	UpdateVersion(ctx context.Context, request UpdateVersionRequestObject) (UpdateVersionResponseObject, error)
 	// GetAuthConfig What a client needs to sign in. The only unauthenticated route.

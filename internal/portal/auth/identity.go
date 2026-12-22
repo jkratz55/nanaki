@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/hex"
 
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 )
@@ -50,6 +51,14 @@ type Caller struct {
 	Identity
 	CSRFToken string // empty for bearer tokens
 	session   []byte // key of the session; nil for bearer tokens
+}
+
+// Key identifies the session, or the user if there is none.
+func (c Caller) Key() string {
+	if c.session != nil {
+		return "session " + hex.EncodeToString(c.session)
+	}
+	return "user " + c.UserID
 }
 
 // callerKey is the private key under which a Caller is stored in a context.

@@ -85,13 +85,13 @@ WHERE id = @id RETURNING *;
 -- Clusters ---------------------------------------------------------------
 
 -- name: ListClusters :many
-SELECT sqlc.embed(clusters), environments.id AS environment_id, environments.name AS environment_name,
-  environments.display_name AS environment_display_name,
+-- With an ID, only that one.
+SELECT sqlc.embed(clusters),
   (SELECT count(*) FROM instances i WHERE i.cluster_id = clusters.id AND i.managed
     AND i.status NOT IN ('deleted', 'rejected')) AS managed_instances,
   (SELECT count(*) FROM instances i WHERE i.cluster_id = clusters.id AND NOT i.managed
     AND i.status NOT IN ('deleted', 'rejected')) AS unmanaged_instances
-FROM clusters LEFT JOIN environments ON environments.cluster_id = clusters.id
+FROM clusters WHERE sqlc.narg(id)::uuid IS NULL OR id = sqlc.narg(id)
 ORDER BY clusters.name;
 
 -- name: LockCluster :one
@@ -140,9 +140,11 @@ SELECT EXISTS (SELECT 1 FROM cluster_tokens WHERE id = @id AND cluster_id = @clu
 -- Environments -----------------------------------------------------------
 
 -- name: ListEnvironments :many
+-- With an ID, only that one.
 SELECT sqlc.embed(environments), clusters.name AS cluster_name, clusters.display_name AS cluster_display_name,
   clusters.connected AS cluster_connected
 FROM environments JOIN clusters ON clusters.id = environments.cluster_id
+WHERE sqlc.narg(id)::uuid IS NULL OR environments.id = sqlc.narg(id)
 ORDER BY environments.sort_order, environments.name;
 
 -- name: LockEnvironment :one

@@ -85,6 +85,16 @@ func (s *Store) WithTx(ctx context.Context, change func(tx *Tx) error) error {
 	})
 }
 
+// InTx is WithTx for a function that has a result.
+func InTx[T any](ctx context.Context, store *Store, run func(tx *Tx) (T, error)) (T, error) {
+	var result T
+	err := store.WithTx(ctx, func(tx *Tx) (err error) {
+		result, err = run(tx)
+		return err
+	})
+	return result, err
+}
+
 // WithSnapshot runs read in a transaction that cannot write, and that sees the database
 // as it was at one moment, however many queries it makes.
 func (s *Store) WithSnapshot(ctx context.Context, read func(queries *dbgen.Queries) error) error {

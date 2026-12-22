@@ -7,10 +7,12 @@ import (
 	"github.com/labstack/echo/v5"
 	"go.uber.org/zap"
 
+	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/authz"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
+	"github.com/jkratz55/nanaki/internal/portal/problem"
 )
 
 // refusal is how the API reports an error (SPEC §14.1).
@@ -18,27 +20,61 @@ type refusal struct {
 	status  int
 	code    apigen.ErrorCode
 	message string // for the user
+	fields  []instancespec.FieldError
+}
+
+// statusOf returns the HTTP status for each kind of problem.
+var statusOf = map[problem.Code]int{
+	problem.CodeNotFound:     http.StatusNotFound,
+	problem.CodeNameTaken:    http.StatusConflict,
+	problem.CodeInvalidState: http.StatusConflict,
+	problem.CodeInvalid:      http.StatusUnprocessableEntity,
 }
 
 // refusalOf finds the refusal for an error. What it does not know is internal, and the
 // user learns nothing about it.
 func refusalOf(err error) refusal {
+	var found *problem.Error
+	var malformed *malformedError
 	switch {
+	case errors.As(err, &found):
+		return refusal{status: statusOf[found.Code], code: apigen.ErrorCode(found.Code), message: found.Message, fields: found.Fields}
+	case errors.Is(err, echo.ErrStatusRequestEntityTooLarge):
+		return newRefusal(http.StatusRequestEntityTooLarge, apigen.ErrorCodeBadRequest, "The request is too large.")
+	case errors.As(err, &malformed):
+		return newRefusal(http.StatusBadRequest, apigen.ErrorCodeBadRequest, "The request is malformed: "+malformed.reason)
+	case errors.Is(err, errRateLimited):
+		return newRefusal(http.StatusTooManyRequests, apigen.ErrorCodeRateLimited, "Too many requests. Wait a moment.")
 	case errors.Is(err, auth.ErrUnauthenticated):
-		return refusal{http.StatusUnauthorized, apigen.ErrorCodeUnauthenticated, "Sign in to continue."}
+		return newRefusal(http.StatusUnauthorized, apigen.ErrorCodeUnauthenticated, "Sign in to continue.")
 	case errors.Is(err, auth.ErrCSRF):
-		return refusal{http.StatusForbidden, apigen.ErrorCodeCsrfFailed, "Reload the page and try again."}
+		return newRefusal(http.StatusForbidden, apigen.ErrorCodeCsrfFailed, "Reload the page and try again.")
 	case errors.Is(err, authz.ErrForbidden):
-		return refusal{http.StatusForbidden, apigen.ErrorCodeForbidden, "You are not allowed to do this."}
+		return newRefusal(http.StatusForbidden, apigen.ErrorCodeForbidden, "You are not allowed to do this.")
 	}
 	switch status := echo.StatusCode(err); status {
 	case http.StatusNotFound:
-		return refusal{status, apigen.ErrorCodeNotFound, "This does not exist."}
+		return newRefusal(status, apigen.ErrorCodeNotFound, "This does not exist.")
 	case http.StatusBadRequest, http.StatusMethodNotAllowed:
-		return refusal{status, apigen.ErrorCodeBadRequest, "The request is malformed."}
+		return newRefusal(status, apigen.ErrorCodeBadRequest, "The request is malformed.")
 	default:
-		return refusal{http.StatusInternalServerError, apigen.ErrorCodeInternal, "Something went wrong. Try again in a moment."}
+		return newRefusal(http.StatusInternalServerError, apigen.ErrorCodeInternal, "Something went wrong. Try again in a moment.")
 	}
+}
+
+func newRefusal(status int, code apigen.ErrorCode, message string) refusal {
+	return refusal{status: status, code: code, message: message}
+}
+
+// body returns the envelope of SPEC §14.1.
+func (r refusal) body(requestID string) apigen.ErrorResponse {
+	detail := apigen.ErrorDetail{Code: r.code, Message: r.message, RequestID: requestID}
+	if len(r.fields) > 0 {
+		detail.Fields = new(convert(r.fields, func(field instancespec.FieldError) apigen.FieldError {
+			return apigen.FieldError{Field: field.Field, Code: string(field.Code), Message: field.Message}
+		}))
+	}
+	return apigen.ErrorResponse{Error: detail}
 }
 
 // newErrorHandler returns the one place that turns errors into responses.
@@ -52,10 +88,7 @@ func newErrorHandler(logger *zap.Logger) echo.HTTPErrorHandler {
 		if response, _ := echo.UnwrapResponse(c.Response()); response != nil && response.Committed {
 			return
 		}
-		body := apigen.ErrorResponse{Error: apigen.ErrorDetail{
-			Code: answer.code, Message: answer.message, RequestID: c.Response().Header().Get(echo.HeaderXRequestID),
-		}}
-		if err := c.JSON(answer.status, body); err != nil {
+		if err := c.JSON(answer.status, answer.body(c.Response().Header().Get(echo.HeaderXRequestID))); err != nil {
 			logger.Info("response not delivered", zap.Error(err))
 		}
 	}

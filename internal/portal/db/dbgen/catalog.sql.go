@@ -559,28 +559,25 @@ func (q *Queries) ListClusterTokens(ctx context.Context, clusterID string) ([]Li
 
 const listClusters = `-- name: ListClusters :many
 
-SELECT clusters.id, clusters.name, clusters.display_name, clusters.description, clusters.connected, clusters.session_id, clusters.connected_replica, clusters.connected_at, clusters.disconnected_at, clusters.last_heartbeat_at, clusters.last_snapshot_at, clusters.agent_version, clusters.kubernetes_version, clusters.capabilities, clusters.created_at, clusters.updated_at, environments.id AS environment_id, environments.name AS environment_name,
-  environments.display_name AS environment_display_name,
+SELECT clusters.id, clusters.name, clusters.display_name, clusters.description, clusters.connected, clusters.session_id, clusters.connected_replica, clusters.connected_at, clusters.disconnected_at, clusters.last_heartbeat_at, clusters.last_snapshot_at, clusters.agent_version, clusters.kubernetes_version, clusters.capabilities, clusters.created_at, clusters.updated_at,
   (SELECT count(*) FROM instances i WHERE i.cluster_id = clusters.id AND i.managed
     AND i.status NOT IN ('deleted', 'rejected')) AS managed_instances,
   (SELECT count(*) FROM instances i WHERE i.cluster_id = clusters.id AND NOT i.managed
     AND i.status NOT IN ('deleted', 'rejected')) AS unmanaged_instances
-FROM clusters LEFT JOIN environments ON environments.cluster_id = clusters.id
+FROM clusters WHERE $1::uuid IS NULL OR id = $1
 ORDER BY clusters.name
 `
 
 type ListClustersRow struct {
-	Cluster                Cluster
-	EnvironmentID          *string
-	EnvironmentName        *string
-	EnvironmentDisplayName *string
-	ManagedInstances       int64
-	UnmanagedInstances     int64
+	Cluster            Cluster
+	ManagedInstances   int64
+	UnmanagedInstances int64
 }
 
 // Clusters ---------------------------------------------------------------
-func (q *Queries) ListClusters(ctx context.Context) ([]ListClustersRow, error) {
-	rows, err := q.db.Query(ctx, listClusters)
+// With an ID, only that one.
+func (q *Queries) ListClusters(ctx context.Context, id *string) ([]ListClustersRow, error) {
+	rows, err := q.db.Query(ctx, listClusters, id)
 	if err != nil {
 		return nil, err
 	}
@@ -605,9 +602,6 @@ func (q *Queries) ListClusters(ctx context.Context) ([]ListClustersRow, error) {
 			&i.Cluster.Capabilities,
 			&i.Cluster.CreatedAt,
 			&i.Cluster.UpdatedAt,
-			&i.EnvironmentID,
-			&i.EnvironmentName,
-			&i.EnvironmentDisplayName,
 			&i.ManagedInstances,
 			&i.UnmanagedInstances,
 		); err != nil {
@@ -700,6 +694,7 @@ const listEnvironments = `-- name: ListEnvironments :many
 SELECT environments.id, environments.name, environments.display_name, environments.cluster_id, environments.settings, environments.active, environments.sort_order, environments.created_at, environments.updated_at, clusters.name AS cluster_name, clusters.display_name AS cluster_display_name,
   clusters.connected AS cluster_connected
 FROM environments JOIN clusters ON clusters.id = environments.cluster_id
+WHERE $1::uuid IS NULL OR environments.id = $1
 ORDER BY environments.sort_order, environments.name
 `
 
@@ -711,8 +706,9 @@ type ListEnvironmentsRow struct {
 }
 
 // Environments -----------------------------------------------------------
-func (q *Queries) ListEnvironments(ctx context.Context) ([]ListEnvironmentsRow, error) {
-	rows, err := q.db.Query(ctx, listEnvironments)
+// With an ID, only that one.
+func (q *Queries) ListEnvironments(ctx context.Context, id *string) ([]ListEnvironmentsRow, error) {
+	rows, err := q.db.Query(ctx, listEnvironments, id)
 	if err != nil {
 		return nil, err
 	}

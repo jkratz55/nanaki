@@ -1,0 +1,77 @@
+package httpapi
+
+import (
+	"context"
+
+	"github.com/labstack/echo/v5"
+
+	"github.com/jkratz55/nanaki/internal/portal/audit"
+	"github.com/jkratz55/nanaki/internal/portal/auth"
+	"github.com/jkratz55/nanaki/internal/portal/authz"
+	"github.com/jkratz55/nanaki/internal/portal/db"
+	"github.com/jkratz55/nanaki/internal/portal/problem"
+)
+
+// originKey is the private key under which the origin of a request is stored.
+type originKey struct{}
+
+// withOrigin remembers where the request of c comes from, for the audit log.
+func withOrigin(ctx context.Context, c *echo.Context) context.Context {
+	origin := audit.NewOrigin(c.Response().Header().Get(echo.HeaderXRequestID), c.RealIP(), c.Request().UserAgent())
+	return context.WithValue(ctx, originKey{}, origin)
+}
+
+// access decides what the caller of a request may do.
+type access struct {
+	policy authz.Policy
+	store  *db.Store
+}
+
+// intent is a change that a caller asks for.
+type intent struct {
+	permission authz.Action
+	resource   authz.Resource
+	action     string       // as the audit log calls it
+	target     audit.Target // as far as it is known
+}
+
+// toRead returns an error unless the caller has the permission.
+func (a *access) toRead(ctx context.Context, permission authz.Action, resource authz.Resource) error {
+	caller, ok := auth.CallerFrom(ctx)
+	if !ok {
+		return auth.ErrUnauthenticated
+	}
+	if err := a.policy.Authorize(caller.Identity, permission, resource); err != nil {
+		return a.conceal(caller, resource, err)
+	}
+	return nil
+}
+
+// toChange returns whom the audit log should name for the change. A refusal is
+// written to it.
+func (a *access) toChange(ctx context.Context, wanted intent) (audit.Source, error) {
+	caller, ok := auth.CallerFrom(ctx)
+	if !ok {
+		return audit.Source{}, auth.ErrUnauthenticated
+	}
+	origin, _ := ctx.Value(originKey{}).(audit.Origin)
+	by := audit.Source{Actor: audit.Actor{UserID: caller.UserID, Email: caller.Email}, Origin: origin}
+	refused := a.policy.Authorize(caller.Identity, wanted.permission, wanted.resource)
+	if refused == nil {
+		return by, nil
+	}
+	entry := by.Entry(wanted.action, wanted.target)
+	entry.TeamID = wanted.resource.TeamID
+	if err := audit.RecordFailure(ctx, a.store, entry, audit.Denied); err != nil {
+		return by, err
+	}
+	return by, a.conceal(caller, wanted.resource, refused)
+}
+
+// conceal does not tell callers that a team exists which they may not see.
+func (a *access) conceal(caller auth.Caller, resource authz.Resource, refused error) error {
+	if resource.TeamID != "" && a.policy.Authorize(caller.Identity, authz.TeamRead, resource) != nil {
+		return problem.NotFound("team")
+	}
+	return refused
+}
