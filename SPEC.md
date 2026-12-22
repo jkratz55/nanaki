@@ -391,7 +391,8 @@ nanaki/
 │   │   ├── db/                     Migrations, sqlc queries, generated code, tx helper
 │   │   │   ├── migrations/         Goose SQL migrations (embedded)
 │   │   │   ├── queries/            *.sql inputs for sqlc
-│   │   │   └── dbgen/              (generated)
+│   │   │   ├── dbgen/              (generated)
+│   │   │   └── dbtest/             A database with the schema, for tests
 │   │   ├── auth/                   OIDC login, sessions, bearer validation, CSRF
 │   │   ├── authz/                  Permission checks
 │   │   ├── catalog/                Versions, environments, cost centers, config keys
@@ -407,11 +408,13 @@ nanaki/
 │   │   ├── events/                 Postgres LISTEN fan-out + SSE broker
 │   │   ├── audit/
 │   │   ├── jobs/                   Background job runner (advisory-lock singletons)
+│   │   ├── ops/                    Listener for health checks, metrics and the log level
 │   │   └── httpapi/                Echo server, routes, handlers, DTOs, error mapping
 │   │
 │   ├── cli/                        CLI commands (§16)
 │   └── testutil/                   Shared test helpers (regular packages, §4.2.3)
 │       ├── kubetest/               Runs a real API server for tests (envtest)
+│       ├── postgrestest/           Runs a real PostgreSQL server for tests (container)
 │       ├── enginetest/             Runs real Redis, Sentinel and Dragonfly servers for tests (containers)
 │       └── redistest/              RedisInstances for tests
 │
@@ -431,7 +434,7 @@ nanaki/
 ├── deploy/
 │   ├── argocd/                     Example Application, AppProject and health checks (§10.5, §17.6)
 │   ├── postgres/                   Example CloudNativePG Cluster (§19.4)
-│   └── dev/                        kind config, Keycloak realm export, dev stack scripts (§19.6)
+│   └── dev/                        Development services, the Portal's config for them, kind config (§19.6)
 │
 ├── docs/                           install.md, runbooks.md (§19.5)
 │
@@ -591,6 +594,7 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 | `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`: `nanaki-portal`, `nanaki-controller`, `nanaki-agent` and `nanaki` (the CLI). The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
 | `make docker` | Builds images `nanaki-portal`, `nanaki-controller`, `nanaki-agent` (multi-stage, distroless, non-root). The Portal image embeds `web/dist`. |
 | `make vendor-chart` | Fetches and verifies the pinned redis-ha chart (§8.3). |
+| `make dev-services` / `make dev-services-down` | PostgreSQL and Keycloak only, in containers (§19.6). |
 | `make dev-up` / `make dev-down` | Local stack: kind cluster, Postgres, Keycloak with a seeded realm (§19.6). |
 
 ### 4.6 Continuous integration
@@ -649,7 +653,7 @@ Versions were verified against upstream registries on 2026-12-21. Implementers *
 | Metrics | `github.com/prometheus/client_golang` | v1.25.0 | |
 | Tracing (optional) | `go.opentelemetry.io/otel` | v1.48.0 | Off by default. |
 | Tests | `github.com/stretchr/testify` | v1.12.1 | `require` and `assert` only; no suites. |
-| Tests | `github.com/testcontainers/testcontainers-go` (+ `modules/postgres`) | v0.45.0 | Portal database tests. |
+| Tests | `github.com/testcontainers/testcontainers-go` | v0.45.0 | Portal database tests, engine tests. |
 | Azure | `github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets` | v1.5.1 | Controller only. |
 | Azure | `github.com/Azure/azure-sdk-for-go/sdk/azidentity` | v1.15.0 | `NewWorkloadIdentityCredential`. |
 
@@ -3441,11 +3445,11 @@ admins:                            # key: email; sets users.is_admin
 
 Import validates the whole file first (including every `settings` document and every cross-reference) and applies it in one transaction, in the order shown; any error aborts with nothing changed. A member listed in the file is added or has their role updated; members absent from the file are left alone.
 
-**Startup order.** Load and validate config → open the database pool → apply migrations under advisory lock `nanaki:migrate` (when `db.autoMigrate`) → OIDC discovery → start the `LISTEN` connection → start background jobs → start gRPC, HTTP and ops listeners → report ready.
+**Startup order.** Load and validate config → start the ops listener (`/healthz` answers, `/readyz` says `starting`) → open the database pool → apply migrations under advisory lock `nanaki:migrate` (when `db.autoMigrate`; otherwise stop with an error if there are pending ones) → OIDC discovery → start the `LISTEN` connection → start background jobs → start the gRPC and HTTP listeners → report ready. The ops listener comes first because a migration can take longer than the liveness probe waits. Migrations of a newer Portal that the database already has are no error: during an upgrade and after a rollback the database is ahead.
 
-**Shutdown** on SIGTERM: report not ready; send `Goodbye{SHUTTING_DOWN}` on every agent stream and close them; stop accepting HTTP; drain in-flight HTTP for up to 30 seconds (SSE connections are closed immediately); stop jobs; close the pool.
+**Shutdown** on SIGTERM: report not ready; send `Goodbye{SHUTTING_DOWN}` on every agent stream and close them; stop accepting HTTP; drain in-flight HTTP for up to 30 seconds (SSE connections are closed immediately); stop jobs; close the pool; stop the ops listener.
 
-**Replica identity.** Each process generates `replicaID = <hostname>-<8 random hex>` at start. It appears in `clusters.connected_replica`, `operations.dispatched_by` and `change_requests.locked_by`.
+**Replica identity.** Each process generates `replicaID = <hostname>-<8 random hex>` at start. It appears in `clusters.connected_replica`, `operations.dispatched_by` and `change_requests.locked_by`, and as `application_name` of the replica's database connections.
 
 ### 13.2 Configuration
 
@@ -3461,9 +3465,10 @@ Import validates the whole file first (including every `settings` document and e
 The Helm charts mount secrets as files and set the `xFile` keys. Defaults shown.
 
 ```yaml
+devMode: false                     # development only: allows the local Git provider, http:// URLs and an insecure cookie
 http:
   address: ":8080"
-  publicUrl: ""                    # required, e.g. https://nanaki.example.com (redirect URIs, PR links)
+  publicUrl: ""                    # required, e.g. https://nanaki.example.com (redirect URIs, PR links); no path, no slash at the end
   trustedProxyCidrs: []            # peers allowed to set X-Forwarded-For
 grpc:
   address: ":9090"
@@ -3472,7 +3477,7 @@ ops:
   address: ":8081"
 db:
   url: ""                          # required (or urlFile)
-  maxConns: 20
+  maxConns: 20                     # at least 10, see below
   autoMigrate: true
 auth:
   oidc:
@@ -3489,7 +3494,7 @@ auth:
     secureCookie: true
   bootstrapAdmins: []              # e-mail addresses granted platform admin at login
 gitops:
-  provider: bitbucket-datacenter
+  provider: bitbucket-datacenter   # or local, with devMode (§19.6)
   bitbucket:
     baseUrl: ""                    # required, e.g. https://bitbucket.example.com
     projectKey: ""                 # required
@@ -3500,6 +3505,7 @@ gitops:
     webhookSecret: ""              # optional (or webhookSecretFile); empty disables the webhook endpoint
     mergeStrategyId: ""            # empty = repository default
     requestsPerSecond: 4
+  local: {repository: ""}          # path of a bare repository, for the local provider
   branch: ""                       # empty = repository default branch
   basePath: clusters
   author: {name: Nanaki, email: ""}  # e-mail required; must be the service user's e-mail
@@ -3525,6 +3531,8 @@ tls:
   extraCaFile: ""                  # PEM bundle added to the system roots for every outbound HTTPS call
 log: {level: info, format: json}
 ```
+
+**Validation.** All problems are reported together, by key and never with the value. Outside `devMode`, `http.publicUrl`, `auth.oidc.issuerUrl` and `gitops.bitbucket.baseUrl` must use `https`, and `auth.session.secureCookie` must be true. `portal migrate` only needs the sections `db` and `log`, so that a migration Job does not have to mount the other secrets. `db.maxConns` must be at least 10: a running singleton job holds one connection for its lock and needs another to work with (§13.12), so a pool no larger than the number of such jobs could block itself.
 
 **Private certificate authorities and proxies.** Self-hosted Keycloak and Bitbucket are normally served with certificates from an internal CA, and the Portal image contains only public roots. `tls.extraCaFile` is appended to the system pool, and the resulting pool is used by **every** outbound TLS client the Portal creates: OIDC discovery and token exchange (through the `http.Client` passed in `oidc.ClientContext`), the Bitbucket REST client, and go-git's HTTPS transport (installed once at startup with a client built on the same pool). PostgreSQL uses its own setting: add `sslmode=verify-full&sslrootcert=<path>` to `db.url`. All HTTP clients honour `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. Startup fails with a clear message if `extraCaFile` is set but unreadable or contains no certificate.
 
@@ -3624,8 +3632,9 @@ PostgreSQL through `pgx/v5` (`pgxpool`). Queries are written in SQL under `inter
 
 Rules:
 
-- All timestamps are `timestamptz`, written as UTC.
-- Multi-statement changes use `db.WithTx(ctx, pool, func(q *dbgen.Queries) error)`.
+- All timestamps are `timestamptz`, written and read as UTC (pgx returns local time unless told otherwise).
+- UUIDs are Go strings, like everywhere else in Nanaki. Rows seeded by a migration use `gen_random_uuid()`, because `uuidv7()` needs PostgreSQL 18.
+- `db.Store` holds the pool and every query. Multi-statement changes use `store.WithTx(ctx, func(tx *db.Tx) error)`. `Tx` is a type of its own so that a function can demand to be part of the caller's transaction (`audit.Record`, `events.Publish`).
 - JSON columns hold documents whose Go types are defined once (`instancespec.InstanceSpec`, `instancespec.EnvironmentSettings`, protojson of `agentpb.Instance`).
 - Enumerations are `text` with `CHECK` constraints (cheaper to evolve than PostgreSQL enum types).
 - Free-text columns are bounded by the API (§14.1 "Input limits"), not by column types; the schema uses `text` throughout.
@@ -4388,6 +4397,8 @@ Package `internal/portal/jobs`. `jobs.Runner` runs each job on its schedule. **S
 3. Always, including after a panic, run `SELECT pg_advisory_unlock(...)` on the same connection and check that it returned true.
 4. If the unlock fails or returns false, **destroy the connection** (close the underlying `pgx.Conn` before releasing it) instead of returning it to the pool. A pooled connection that still holds the lock would block that job on every replica until the connection happened to be closed.
 
+`db.Locker` implements this, and migrations use it too. A job's interval is the time between the end of one run and the start of the next, and the first run starts at once. A job woken while it runs, runs once more. A panic in a job is logged and counted as a failure; the job stays on its schedule.
+
 | Job | Every | Singleton | Does |
 |---|---|---|---|
 | `gitops-worker` | wake-up + 5 s | no (row claims) | §13.6.5 |
@@ -4399,13 +4410,13 @@ Package `internal/portal/jobs`. `jobs.Runner` runs each job on its schedule. **S
 | `cluster-liveness-sweeper` | 15 s | yes | §13.7.2 |
 | `metric-partitions` | 1 h | yes | §13.9 |
 | `session-cleanup` | 5 min | yes | Delete expired `sessions` and `login_states` |
-| `retention` | 24 h | yes | Delete terminal `operations` older than `retention.operations` and `audit_log` rows older than `retention.audit`. Delete `deleted` and `rejected` instances older than `retention.audit`; their change requests and operations go with them through `ON DELETE CASCADE` (§13.5), so the job cannot fail on a foreign key whichever retention period is longer |
+| `retention` | 24 h | yes | (in `portal/jobs`; every other job lives in the package it belongs to) Delete terminal `operations` older than `retention.operations` and `audit_log` rows older than `retention.audit`. Delete `deleted` and `rejected` instances older than `retention.audit`; their change requests and operations go with them through `ON DELETE CASCADE` (§13.5), so the job cannot fail on a foreign key whichever retention period is longer |
 
 ### 13.13 Events and server-sent events
 
 Package `internal/portal/events`.
 
-**Publishing.** `events.Publish(ctx, tx, Event)` issues `pg_notify('nanaki_events', <json>)` inside the caller's transaction, so an event is delivered only if the change commits. Payload (well under PostgreSQL's 8000-byte limit):
+**Publishing.** `events.Publish(ctx, tx, Event)` takes a `*db.Tx` and issues `pg_notify('nanaki_events', <json>)` inside the caller's transaction, so an event is delivered only if the change commits. Payload (well under PostgreSQL's 8000-byte limit):
 
 ```json
 {"type": "instance.updated", "id": "<uuid>", "teamId": "<uuid or empty>", "clusterId": "<uuid or empty>"}
@@ -4413,7 +4424,7 @@ Package `internal/portal/events`.
 
 Event types: `instance.updated`, `change_request.updated`, `operation.updated`, `cluster.updated`.
 
-**Listening.** Each replica holds one dedicated connection (not from the pool) that `LISTEN`s on `nanaki_events`, `nanaki_changes`, `nanaki_ops` and `nanaki_hub` and reads with `conn.WaitForNotification`. If the connection drops it reconnects with backoff and, once back, emits a synthetic `resync` event to all subscribers (notifications may have been missed) and wakes every local worker once.
+**Listening.** Each replica holds one dedicated connection (not from the pool) that `LISTEN`s on `nanaki_events`, `nanaki_changes`, `nanaki_ops` and `nanaki_hub` and reads with `conn.WaitForNotification`. If the connection drops it reconnects with backoff and, once back, emits a synthetic `resync` event to all subscribers (notifications may have been missed) and wakes every local worker once, by calling its handler with an empty payload. A connection can also die without either end noticing (a firewall that forgets it), and one that only waits would then wait forever. After 30 seconds of silence the listener therefore sends a query over it, and reconnects if there is no answer within 10 seconds.
 
 **Broker.** `events.Broker` fans events out to in-process subscribers (SSE connections, the reveal handler). Each subscriber has a buffered channel of 64. A subscriber that falls behind is disconnected rather than blocking the broker.
 
@@ -4421,15 +4432,17 @@ Event types: `instance.updated`, `change_request.updated`, `operation.updated`, 
 
 ### 13.14 Audit
 
-Package `internal/portal/audit`. `audit.Record(ctx, db, Entry)` writes one row. **Which connection it uses depends on the outcome:**
+Package `internal/portal/audit`. **How a row is written depends on the outcome**, and the types enforce it:
 
-- `success`: in the same transaction as the change it describes, so the record exists exactly when the change does.
-- `denied` and `error`: on the connection pool, **outside** the request's transaction. That transaction is about to be rolled back, and an audit row written inside it would vanish with it.
-- Attempts that are recorded before the outcome is known (a credentials reveal): written on the pool first, then updated with the outcome.
+- `success`: `audit.Record(ctx, tx, Entry)` takes a `*db.Tx`: the row is written in the same transaction as the change it describes, so the record exists exactly when the change does.
+- `denied` and `error`: `audit.RecordFailure(ctx, store, Entry, Outcome)` takes the `*db.Store` and writes **outside** the request's transaction. That transaction is about to be rolled back, and an audit row written inside it would vanish with it. The write does not depend on the request's context either: a client that hangs up must not be able to prevent it.
+- Attempts that are recorded before the outcome is known (a credentials reveal): `audit.Begin(ctx, store, Entry)` writes the row with outcome `error` and the detail `pending: true`; `audit.Finish(ctx, store, id, Outcome)` sets the outcome and removes `pending`.
+
+PostgreSQL refuses NUL and invalid UTF-8 in text. Both are replaced before writing, because a client could otherwise keep its actions out of the log, for instance with a crafted `User-Agent`. The `User-Agent` is cut at 512 bytes.
 
 Audited: every successful or denied state-changing API call; every credentials reveal; every change request transition; every operation creation and completion; login; cluster token creation and revocation; catalog changes; team membership changes.
 
-`details` holds request parameters and before/after values with secrets removed. The `Entry` builder takes typed arguments; there is deliberately no way to pass an arbitrary request body.
+`details` holds request parameters and before/after values with secrets removed. Details are built one by one with `audit.Value(key, value)` and `audit.Change(key, before, after)`, which accept only plain types (strings, numbers, booleans, lists of strings); there is deliberately no way to pass a struct, a map, a `secret.Value` or an arbitrary request body.
 
 ### 13.15 HTTP server
 
@@ -5338,7 +5351,7 @@ All components expose Prometheus metrics. Controller and Agent metrics are liste
 | `nanaki_portal_indexer_last_success_timestamp_seconds` | gauge | |
 | `nanaki_portal_metric_samples_ingested_total` | counter | |
 | `nanaki_portal_sse_subscribers` | gauge | |
-| `nanaki_portal_job_runs_total`, `nanaki_portal_job_duration_seconds` | counter, histogram | `job`, `result` |
+| `nanaki_portal_job_runs_total`, `nanaki_portal_job_duration_seconds` | counter, histogram | `job`, `result` (`succeeded`, `failed`, `skipped`; skipped runs have no duration) |
 | `nanaki_portal_dragonfly_vcpus` | gauge | `kind` (`used`, `limit`) |
 
 Label cardinality rule: no label may carry an instance name, user, or free-form string. Per-instance engine metrics belong to the existing Prometheus stack (redis_exporter, Dragonfly's `/metrics`), not to Nanaki's own metrics.
@@ -5347,7 +5360,7 @@ Label cardinality rule: no label may carry an instance name, user, or free-form 
 
 | Component | `/healthz` (liveness) | `/readyz` (readiness) |
 |---|---|---|
-| Portal | Process is running | Database reachable, migrations applied, `LISTEN` connection up, OIDC discovery done |
+| Portal | Process is running | Startup complete (which includes migrations and OIDC discovery) and not shutting down, database reachable within 2 s, `LISTEN` connection up. The response names what is missing |
 | Controller | controller-runtime `healthz.Ping` | Caches synced |
 | Agent | Process is running | Informers synced (independent of the Portal connection) |
 
@@ -5409,12 +5422,12 @@ Installed in every target cluster, normally through Argo CD.
 
 ### 19.4 PostgreSQL
 
-Any PostgreSQL ≥ 15 works; the reference deployment is a CloudNativePG `Cluster` (as in `img.png`) with three instances, the `citext` extension available, a database `nanaki` owned by role `nanaki`, and scheduled base backups plus WAL archiving to object storage. `deploy/postgres/cluster.example.yaml` is provided as documentation. The Portal needs only a connection URL. Sizing guide: metric samples dominate; 200 instances at a 30-second interval for 7 days is about 4 million rows, roughly 1 GB including indexes.
+Any PostgreSQL ≥ 15 works; the reference deployment is a CloudNativePG `Cluster` (as in `img.png`) with three instances, the `citext` extension available, a database `nanaki` owned by role `nanaki`, and scheduled base backups plus WAL archiving to object storage. `deploy/postgres/cluster.example.yaml` is provided as documentation. The Portal needs only a connection URL. It must lead to the server itself or to a pooler in session mode: `LISTEN` and advisory locks belong to a connection and do not work through PgBouncer in transaction mode. Sizing guide: metric samples dominate; 200 instances at a 30-second interval for 7 days is about 4 million rows, roughly 1 GB including indexes.
 
 ### 19.5 External prerequisites (documentation deliverable: `docs/install.md`)
 
 **Keycloak**
-1. Confidential client `nanaki-portal`: standard flow on, redirect URI `<publicUrl>/auth/callback`, post-logout redirect `<publicUrl>`, PKCE S256 required.
+1. Confidential client `nanaki-portal`: standard flow on, redirect URI `<publicUrl>/auth/callback`, post-logout redirect `<publicUrl>/signed-out` (§13.3.1), PKCE S256 required.
 2. Public client `nanaki-cli`: OAuth 2.0 device authorization grant on; an audience mapper adding `nanaki-portal` to access tokens; the `email` and `profile` scopes as defaults.
 3. No group or role mappers are needed (D-08).
 
@@ -5448,9 +5461,9 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 
 - **`gitops.provider: local`** (`internal/portal/gitops/localprovider`): `Repo` runs against a bare Git repository on the local filesystem; `PullRequests` is an in-memory implementation whose `Merge` fast-forwards the target branch in that repository. It supports approve, decline and "merged externally" through a small dev-only endpoint (`POST /dev/pull-requests/{id}/{action}`) so that every change request path can be exercised.
 - **`tools/devsync`**: a small Go program that stands in for Argo CD. It watches the bare repository's target branch and, for one cluster directory, applies every manifest with server-side apply and prunes what has disappeared, against the current kube context. It does **not** shell out to `kubectl apply --prune`: that mode needs different flags in different `kubectl` versions and cannot prune across the two engine namespaces in one invocation. Instead it reuses the Controller's `internal/controller/apply` package (server-side apply plus an inventory), keeping its inventory in a ConfigMap `devsync-inventory` in `nanaki-system`. Like Argo CD with the recommended settings, it never touches fields owned by another field manager.
-- **`make dev-services`**: starts only PostgreSQL and Keycloak in containers (`deploy/dev/compose.yaml`) with the seeded realm described below. It needs no Kubernetes cluster, so the Portal can be developed and its login tested from the first Portal work package (WP-20).
-- **`make dev-up`**: runs `dev-services`, then creates a kind cluster (three workers, so anti-affinity is satisfiable). kind's built-in `kindnet` enforces NetworkPolicy (checked with kind 0.33), so the policies of §8.11 and §9.4 are exercised without another CNI. It installs cert-manager with a self-signed CA `ClusterIssuer`, the Dragonfly operator and the Nanaki CRDs (from `api/crds/`). It then initialises the bare fleet repository and writes ready-to-use config files for all three binaries under `.dev/`. The seeded Keycloak realm has `admin@example.com` as bootstrap admin and `dev@example.com` as a regular user, both with verified e-mail addresses (a bootstrap admin needs `email_verified: true`, §13.3.3); passwords are in `deploy/dev/README.md`.
-- Then `go run ./cmd/portal serve --config .dev/portal.yaml`, `go run ./cmd/controller --config .dev/controller.yaml`, `go run ./cmd/agent --config .dev/agent.yaml`, `go run ./tools/devsync`, and `npm run dev` in `web/`. Key Vault is disabled in development (`keyVault.enabled: false`).
+- **`make dev-services`**: starts only PostgreSQL and Keycloak in containers (`deploy/dev/compose.yaml`, on `127.0.0.1:15432` and `127.0.0.1:18080`) with the seeded realm described below, and returns when both are ready. It needs no Kubernetes cluster, so the Portal can be developed and its login tested from the first Portal work package (WP-20). `make dev-services-down` stops them and keeps the database. The Portal's configuration for these services is `deploy/dev/portal.yaml`; it is in the repository because nothing in it differs between machines.
+- **`make dev-up`**: runs `dev-services`, then creates a kind cluster (three workers, so anti-affinity is satisfiable). kind's built-in `kindnet` enforces NetworkPolicy (checked with kind 0.33), so the policies of §8.11 and §9.4 are exercised without another CNI. It installs cert-manager with a self-signed CA `ClusterIssuer`, the Dragonfly operator and the Nanaki CRDs (from `api/crds/`). It then initialises the bare fleet repository and writes ready-to-use config files for the Controller and the Agent under `.dev/`. The seeded Keycloak realm has `admin@example.com` as bootstrap admin and `dev@example.com` as a regular user, both with verified e-mail addresses (a bootstrap admin needs `email_verified: true`, §13.3.3); passwords are in `deploy/dev/README.md`. Their user IDs are fixed in the realm file: Keycloak would otherwise invent new ones each time its container is created, and a returning user would no longer match the `users` row of the database, which is kept.
+- Then `go run ./cmd/portal serve --config deploy/dev/portal.yaml`, `go run ./cmd/controller --config .dev/controller.yaml`, `go run ./cmd/agent --config .dev/agent.yaml`, `go run ./tools/devsync`, and `npm run dev` in `web/`. Key Vault is disabled in development (`keyVault.enabled: false`).
 
 ### 19.7 Versioning and upgrades
 
@@ -5624,9 +5637,9 @@ Packages are sized for one implementer (or agent) each. "Depends on" lists hard 
 
 | ID | Package | Scope | Depends on | Acceptance |
 |---|---|---|---|---|
-| WP-20 | Portal skeleton | `portal/config`, `portal/db` (migrations, sqlc), `portal/jobs`, `portal/events`, `portal/audit` (`Record`, which every later Portal package calls), ops listener, `cmd/portal` subcommands, and `make dev-services` with the seeded Keycloak realm (§19.6) | WP-00 | Migrations apply; `LISTEN/NOTIFY` integration test; health endpoints; `dev-services` starts PostgreSQL and Keycloak; the `portal/audit`, `portal/jobs` and `portal/db` regression cases of §20.2 |
+| WP-20 | Portal skeleton | `portal/config`, `portal/db` (migrations, sqlc), `portal/jobs`, `portal/events`, `portal/audit` (`Record`, which every later Portal package calls), ops listener, `cmd/portal` with the subcommands `serve` and `migrate`, and `make dev-services` with the seeded Keycloak realm (§19.6) | WP-00 | Migrations apply; `LISTEN/NOTIFY` integration test; health endpoints; `dev-services` starts PostgreSQL and Keycloak; the `portal/audit`, `portal/jobs` and `portal/db` regression cases of §20.2 |
 | WP-21 | Auth | `portal/auth`, `portal/authz` | WP-20 | Browser login against the dev Keycloak; bearer verification; authz matrix test |
-| WP-22 | Catalog and teams | `portal/catalog`, `portal/teams`, catalog import/export | WP-20, WP-01 | CRUD with validation; export → import round trip on an empty database |
+| WP-22 | Catalog and teams | `portal/catalog`, `portal/teams`, catalog import/export (`portal catalog`) | WP-20, WP-01 | CRUD with validation; export → import round trip on an empty database |
 | WP-23 | HTTP API | `portal/httpapi`: server wiring, middleware, error mapping, static assets; handlers for §14.2, §14.3, §14.8, §14.9 (catalog, teams, users, clusters, tokens, environments) | WP-04, WP-21, WP-22 | Contract tests: every implemented endpoint returns responses valid against the OpenAPI document |
 
 ### M3: Agent and hub

@@ -1,0 +1,31 @@
+# Compiles the SQL in internal/portal/db/queries into Go (SPEC §13.5). Run it with
+# "make generate". The migrations are the schema, so the two cannot disagree.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: internal/portal/db/migrations
+    queries: internal/portal/db/queries
+    gen:
+      go:
+        package: dbgen
+        out: internal/portal/db/dbgen
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        initialisms: [id, ip, pr, uid, url]
+        overrides:
+          # Identifiers are strings everywhere else in Nanaki.
+          - {db_type: uuid, go_type: string}
+          - {db_type: uuid, nullable: true, go_type: {type: string, pointer: true}}
+          - {db_type: citext, go_type: string}
+          - {db_type: timestamptz, go_type: time.Time}
+          - {db_type: timestamptz, nullable: true, go_type: {import: time, type: Time, pointer: true}}
+          # Documents whose Go types are defined once, in internal/instancespec.
+          - column: environments.settings
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: EnvironmentSettings}
+          - column: instances.desired_spec
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: InstanceSpec, pointer: true}
+          - column: change_requests.spec_before
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: InstanceSpec, pointer: true}
+          - column: change_requests.spec_after
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: InstanceSpec, pointer: true}

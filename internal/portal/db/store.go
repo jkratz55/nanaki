@@ -1,0 +1,102 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
+	"github.com/jkratz55/nanaki/internal/secret"
+)
+
+// openTimeout limits how long Open waits for the first connection.
+const openTimeout = 15 * time.Second
+
+// Options says how to connect.
+type Options struct {
+	URL      secret.Value
+	MaxConns int32
+	// ApplicationName is how the connections are called in pg_stat_activity.
+	ApplicationName string
+}
+
+// Store runs queries on a pool of connections. Its embedded Queries each use any
+// free connection and take effect at once.
+type Store struct {
+	*dbgen.Queries
+	pool *pgxpool.Pool
+}
+
+// Tx runs queries in one transaction. It is a type of its own so that functions can
+// demand to be part of the caller's transaction.
+type Tx struct {
+	*dbgen.Queries
+}
+
+// Open connects to the database and checks that it answers.
+func Open(ctx context.Context, options Options) (*Store, error) {
+	config, err := pgxpool.ParseConfig(options.URL.Reveal())
+	if err != nil {
+		// The driver hides a password only where it recognises one.
+		return nil, errors.New("db.url is not a valid PostgreSQL connection URL")
+	}
+	config.MaxConns = options.MaxConns
+	if options.ApplicationName != "" {
+		config.ConnConfig.RuntimeParams["application_name"] = options.ApplicationName
+	}
+	config.AfterConnect = readTimesAsUTC
+
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("open the database pool: %w", err)
+	}
+	store := &Store{Queries: dbgen.New(pool), pool: pool}
+
+	ctx, cancel := context.WithTimeout(ctx, openTimeout)
+	defer cancel()
+	if err := store.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect to the database: %w", err)
+	}
+	return store, nil
+}
+
+// readTimesAsUTC makes timestamps independent of the time zone of the process. The
+// driver otherwise returns them in local time.
+func readTimesAsUTC(_ context.Context, conn *pgx.Conn) error {
+	conn.TypeMap().RegisterType(&pgtype.Type{
+		Name:  "timestamptz",
+		OID:   pgtype.TimestamptzOID,
+		Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
+	})
+	return nil
+}
+
+// WithTx runs change in a transaction, which is committed if change returns nil and
+// rolled back otherwise, also after a panic.
+func (s *Store) WithTx(ctx context.Context, change func(tx *Tx) error) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return change(&Tx{Queries: s.Queries.WithTx(tx)})
+	})
+}
+
+// Ping checks that the database answers.
+func (s *Store) Ping(ctx context.Context) error {
+	return s.pool.Ping(ctx)
+}
+
+// Connect opens a connection outside the pool, for uses that keep one for as long as
+// the process runs. The caller closes it.
+func (s *Store) Connect(ctx context.Context) (*pgx.Conn, error) {
+	return pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig)
+}
+
+// Close closes the pool. It waits until every connection has been returned.
+func (s *Store) Close() {
+	s.pool.Close()
+}

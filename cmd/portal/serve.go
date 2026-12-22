@@ -1,0 +1,140 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"sync"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/spf13/cobra"
+	"go.uber.org/zap"
+
+	"github.com/jkratz55/nanaki/internal/buildinfo"
+	"github.com/jkratz55/nanaki/internal/clock"
+	"github.com/jkratz55/nanaki/internal/logging"
+	"github.com/jkratz55/nanaki/internal/naming"
+	"github.com/jkratz55/nanaki/internal/portal/config"
+	"github.com/jkratz55/nanaki/internal/portal/db"
+	"github.com/jkratz55/nanaki/internal/portal/events"
+	"github.com/jkratz55/nanaki/internal/portal/jobs"
+	"github.com/jkratz55/nanaki/internal/portal/ops"
+)
+
+func newServeCommand(configFile *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "serve",
+		Short: "Run the servers and background jobs (the default)",
+		Args:  cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			settings, err := config.Load(*configFile, os.Environ())
+			if err != nil {
+				return err
+			}
+			if err := settings.Validate(); err != nil {
+				return err
+			}
+			logger, level, err := newLogger(settings.Log)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = logger.Sync() }() // Standard error cannot be synced everywhere.
+			defer zap.RedirectStdLog(logger)()
+			return serve(command.Context(), settings, level, logger)
+		},
+	}
+}
+
+func newLogger(settings config.LogConfig) (*zap.Logger, zap.AtomicLevel, error) {
+	return logging.New(logging.Config{
+		Level: settings.Level, Format: settings.Format, Component: "portal", Version: buildinfo.Get().Version,
+	})
+}
+
+// serve runs the Portal until the context is over (SPEC §13.1). The ops listener is
+// the first to start and the last to stop, so that Kubernetes always gets an answer.
+func serve(ctx context.Context, settings config.Config, level http.Handler, logger *zap.Logger) error {
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	health := ops.NewHealth()
+	opsServer, err := ops.NewServer(ctx, settings.Ops.Address, health, registry, level, logger)
+	if err != nil {
+		return err
+	}
+	// If the ops listener fails, the Portal stops too.
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	opsContext, stopOps := context.WithCancel(context.WithoutCancel(ctx))
+	opsStopped := make(chan error, 1)
+	go func() {
+		defer stop()
+		opsStopped <- opsServer.Run(opsContext)
+	}()
+
+	err = run(ctx, settings, health, registry, logger)
+	stopOps()
+	return errors.Join(err, <-opsStopped)
+}
+
+// run does everything that needs the database.
+func run(
+	ctx context.Context, settings config.Config, health *ops.Health, registry *prometheus.Registry, logger *zap.Logger,
+) error {
+	hostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("find out the host name: %w", err)
+	}
+	replicaID := naming.NewReplicaID(hostname)
+	logger.Info("starting", zap.String("replica", replicaID))
+	store, err := db.Open(ctx, db.Options{URL: settings.DB.URL, MaxConns: settings.DB.MaxConns, ApplicationName: replicaID})
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if err := prepareSchema(ctx, settings.DB, store, logger); err != nil {
+		return err
+	}
+	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
+	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger,
+		jobs.NewRetention(store, settings.Retention, clock.System{}, logger))
+	if err != nil {
+		return err
+	}
+
+	var background sync.WaitGroup
+	background.Go(func() { listener.Run(ctx) })
+	background.Go(func() { runner.Run(ctx) })
+	health.Started(
+		ops.Check{Name: "database", Run: store.Ping},
+		ops.Check{Name: "notifications", Run: func(context.Context) error {
+			if !listener.Connected() {
+				return errors.New("not listening")
+			}
+			return nil
+		}},
+	)
+	<-ctx.Done()
+	health.Stopping()
+	logger.Info("stopping")
+	background.Wait()
+	return nil
+}
+
+// prepareSchema applies migrations, or checks that somebody else has.
+func prepareSchema(ctx context.Context, settings config.DBConfig, store *db.Store, logger *zap.Logger) error {
+	migrator := db.NewMigrator(store, logger.Named("db"))
+	if settings.AutoMigrate {
+		return migrator.Apply(ctx)
+	}
+	pending, err := migrator.Pending(ctx)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return errors.New(`the database schema is out of date: run "portal migrate", or set db.autoMigrate`)
+	}
+	return nil
+}

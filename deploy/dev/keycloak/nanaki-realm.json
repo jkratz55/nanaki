@@ -1,0 +1,65 @@
+{
+  "realm": "nanaki",
+  "displayName": "Nanaki development",
+  "enabled": true,
+  "sslRequired": "none",
+  "clients": [
+    {
+      "clientId": "nanaki-portal",
+      "name": "Nanaki Portal",
+      "secret": "nanaki-portal-dev",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:5173/auth/callback", "http://localhost:8080/auth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:5173/signed-out##http://localhost:8080/signed-out"
+      }
+    },
+    {
+      "clientId": "nanaki-cli",
+      "name": "Nanaki CLI",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience of the Portal",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "nanaki-portal",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "username": "admin@example.com",
+      "email": "admin@example.com",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Ada",
+      "lastName": "Admin",
+      "credentials": [{"type": "password", "value": "admin", "temporary": false}]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "username": "dev@example.com",
+      "email": "dev@example.com",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Devin",
+      "lastName": "Developer",
+      "credentials": [{"type": "password", "value": "dev", "temporary": false}]
+    }
+  ]
+}

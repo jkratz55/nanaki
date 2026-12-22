@@ -5,12 +5,13 @@ provision and operate their own Redis (Sentinel HA) and DragonflyDB instances on
 Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md)
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
-**Status:** early implementation. Work packages WP-00 to WP-04 and WP-10 to WP-18 of
-SPEC §21 are done: the foundations, the API contracts, and a Controller that
+**Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18 and
+WP-20 of SPEC §21 are done: the foundations, the API contracts, and a Controller that
 creates, upgrades, resizes, restarts, scales and deletes Redis instances, with TLS
 and network policies, and grows their volumes. It also rotates the passwords of
-Redis and Dragonfly instances and publishes them to Azure Key Vault. The other three
-binaries only answer `--version`.
+Redis and Dragonfly instances and publishes them to Azure Key Vault. The Portal has
+its database, background jobs and health checks, but no web UI or API yet. The Agent
+and the CLI only answer `--version`.
 
 ## Layout
 
@@ -24,6 +25,7 @@ binaries only answer `--version`.
 | `charts/` | Helm charts (so far only the CRD templates) |
 | `tools/` | Developer tools: `filelint`, `lintcheck`, `crdwrap` and `vendor-chart` |
 | `build/` | Dockerfiles |
+| `deploy/` | Development services and their configuration |
 | `test/` | Fixtures and end-to-end suites |
 
 SPEC §4.1 shows the complete planned tree.
@@ -35,7 +37,7 @@ You need Go 1.27.5, Node.js 26, Docker and `make`. Other tools are installed int
 
 ```bash
 make help      # list the targets
-make generate  # after changing api/ or proto/
+make generate  # after changing api/, proto/ or the SQL in internal/portal/db
 make -j4 lint  # style, structure, import rules, protocol compatibility
 make test      # unit and integration tests
 make build     # all four binaries, into bin/
@@ -44,7 +46,15 @@ make docker    # container images
 
 Tests that need a Kubernetes API server download one into `bin/envtest` the first
 time they run. The tests under `internal/engine` start Redis and Dragonfly
-containers, so Docker has to be running.
+containers, and those of the Portal start PostgreSQL, so Docker has to be running.
+
+To run the Portal, start PostgreSQL and Keycloak first
+([deploy/dev/README.md](deploy/dev/README.md)):
+
+```bash
+make dev-services
+go run ./cmd/portal serve --config deploy/dev/portal.yaml
+```
 
 Two conventions surprise people, and `make lint` enforces both (SPEC §4.2):
 

@@ -1,0 +1,26 @@
+# Configuration of a Portal on a developer's machine, for the services of
+# "make dev-services" (SPEC §19.6). Every secret here is only good for those.
+#
+#   go run ./cmd/portal serve --config deploy/dev/portal.yaml
+
+devMode: true
+http:
+  publicUrl: http://localhost:5173  # Vite, which passes /api and /auth on to the Portal
+db:
+  url: postgres://nanaki:nanaki@localhost:15432/nanaki?sslmode=disable
+auth:
+  oidc:
+    issuerUrl: http://localhost:18080/realms/nanaki
+    clientSecret: nanaki-portal-dev
+  session:
+    secureCookie: false
+  bootstrapAdmins: [admin@example.com]
+gitops:
+  provider: local
+  local:
+    repository: .dev/fleet.git
+  author:
+    email: nanaki@example.com
+  workDir: .dev/portal-git
+log:
+  format: console

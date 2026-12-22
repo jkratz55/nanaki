@@ -1,0 +1,38 @@
+-- The settings users may change from the first day (SPEC §6.8). Administrators can
+-- edit them afterwards.
+
+-- +goose Up
+INSERT INTO config_keys (id, engine, key, value_type, enum_values, min_value, max_value, pattern, description) VALUES
+  (gen_random_uuid(), 'redis', 'maxmemory-policy', 'enum',
+   '{noeviction,allkeys-lru,allkeys-lfu,allkeys-random,volatile-lru,volatile-lfu,volatile-random,volatile-ttl}',
+   NULL, NULL, NULL, 'What Redis removes when its memory is full. With noeviction, writes fail instead.'),
+  (gen_random_uuid(), 'redis', 'timeout', 'int', '{}', 0, 86400, NULL,
+   'Seconds after which an idle client is disconnected. 0 means never.'),
+  (gen_random_uuid(), 'redis', 'tcp-keepalive', 'int', '{}', 0, 3600, NULL,
+   'Seconds between probes that detect dead client connections. 0 turns them off.'),
+  (gen_random_uuid(), 'redis', 'maxclients', 'int', '{}', 100, 100000, NULL,
+   'How many clients can be connected at the same time.'),
+  (gen_random_uuid(), 'redis', 'notify-keyspace-events', 'string', '{}', NULL, NULL, '^[KEg$lshzxetdmnA]{0,16}$',
+   'Which changes to keys are published to subscribers. Empty means none.'),
+  (gen_random_uuid(), 'redis', 'slowlog-log-slower-than', 'int', '{}', -1, 60000000, NULL,
+   'Commands that take longer than this many microseconds are written to the slow log. -1 turns it off.'),
+  (gen_random_uuid(), 'redis', 'slowlog-max-len', 'int', '{}', 16, 10000, NULL,
+   'How many entries the slow log keeps.'),
+  (gen_random_uuid(), 'redis', 'latency-monitor-threshold', 'int', '{}', 0, 60000, NULL,
+   'Events that take longer than this many milliseconds are recorded by the latency monitor. 0 turns it off.'),
+  (gen_random_uuid(), 'redis', 'appendonly', 'enum', '{yes,no}', NULL, NULL, NULL,
+   'Whether every write is also logged to disk, which loses less data in a crash than snapshots alone.'),
+  (gen_random_uuid(), 'redis', 'appendfsync', 'enum', '{always,everysec,no}', NULL, NULL, NULL,
+   'How often the append-only file is forced to disk.'),
+  (gen_random_uuid(), 'redis', 'activedefrag', 'enum', '{yes,no}', NULL, NULL, NULL,
+   'Whether Redis reduces memory fragmentation while it runs, at the cost of some CPU time.'),
+  (gen_random_uuid(), 'redis', 'lazyfree-lazy-eviction', 'enum', '{yes,no}', NULL, NULL, NULL,
+   'Whether memory of evicted keys is released in the background.'),
+  (gen_random_uuid(), 'dragonfly', 'cache_mode', 'bool', '{}', NULL, NULL, NULL,
+   'Whether Dragonfly removes keys when its memory is full. Without it, writes fail instead.'),
+  (gen_random_uuid(), 'dragonfly', 'slowlog_log_slower_than', 'int', '{}', 0, 60000000, NULL,
+   'Commands that take longer than this many microseconds are written to the slow log.'),
+  (gen_random_uuid(), 'dragonfly', 'slowlog_max_len', 'int', '{}', 16, 10000, NULL,
+   'How many entries the slow log keeps.'),
+  (gen_random_uuid(), 'dragonfly', 'latency_tracking', 'bool', '{}', NULL, NULL, NULL,
+   'Whether latency statistics are collected for each command.');

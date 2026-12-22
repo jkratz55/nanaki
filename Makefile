@@ -27,10 +27,13 @@ CONTROLLER_GEN := $(TOOLS)/controller-gen-$(CONTROLLER_GEN_VERSION)
 BUF_VERSION := v1.76.0
 BUF := $(TOOLS)/buf-$(BUF_VERSION)
 
+SQLC_VERSION := v1.31.1
+SQLC := $(TOOLS)/sqlc-$(SQLC_VERSION)
+
 # Everything "make generate" writes.
 CHART_CRDS := charts/nanaki-cluster/templates/crds
 GENERATED  := api/crds api/v1alpha1/zz_generated.deepcopy.go $(CHART_CRDS) internal/agentpb \
-	internal/portal/httpapi/apigen internal/cli/apiclient web/src/api/generated
+	internal/portal/db/dbgen internal/portal/httpapi/apigen internal/cli/apiclient web/src/api/generated
 
 # Written by npm, so it is newer than the lock file once that is installed.
 WEB_MODULES := web/node_modules/.package-lock.json
@@ -43,10 +46,11 @@ help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 .PHONY: generate
-generate: $(CONTROLLER_GEN) $(BUF) $(WEB_MODULES) ## Regenerate all generated code
+generate: $(CONTROLLER_GEN) $(BUF) $(SQLC) $(WEB_MODULES) ## Regenerate all generated code
 	$(CONTROLLER_GEN) object crd paths=./api/... output:crd:artifacts:config=api/crds
 	go run ./tools/crdwrap -in api/crds -out $(CHART_CRDS)
 	$(BUF) generate
+	$(SQLC) generate
 	go tool oapi-codegen -config api/openapi/server.cfg.yaml api/openapi/portal.yaml
 	go tool oapi-codegen -config api/openapi/client.cfg.yaml api/openapi/portal.yaml
 	npm --prefix web run generate
@@ -112,6 +116,13 @@ docker-portal docker-controller docker-agent: docker-%:
 	docker build --file build/$*.Dockerfile --tag $(IMAGE_REPOSITORY)-$*:$(IMAGE_TAG) \
 		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) .
 
+# Returns when both services are ready. See deploy/dev/README.md.
+.PHONY: dev-services dev-services-down
+dev-services: ## Start PostgreSQL and Keycloak for development
+	docker compose --file deploy/dev/compose.yaml up --detach --wait
+dev-services-down: ## Stop them, but keep the database
+	docker compose --file deploy/dev/compose.yaml down
+
 .PHONY: clean
 clean: ## Remove build output
 	rm -rf $(BIN)
@@ -130,6 +141,11 @@ $(BUF):
 	@mkdir -p $(TOOLS)
 	GOBIN=$(abspath $(TOOLS)) go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 	mv $(TOOLS)/buf $@
+
+$(SQLC):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(abspath $(TOOLS)) go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
+	mv $(TOOLS)/sqlc $@
 
 $(WEB_MODULES): web/package-lock.json
 	npm --prefix web ci --no-fund --no-audit

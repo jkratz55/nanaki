@@ -1,0 +1,42 @@
+# PostgreSQL and Keycloak for developing the Portal (SPEC §19.6). Start them with
+# "make dev-services". They listen on this machine only, on ports that are unlikely to
+# be taken.
+name: nanaki-dev
+
+services:
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: nanaki
+      POSTGRES_PASSWORD: nanaki
+    ports: ["127.0.0.1:15432:5432"]
+    volumes: ["postgres:/var/lib/postgresql"]
+    healthcheck:
+      # Over TCP: while the image sets the server up, it only listens on a socket.
+      test: [CMD, pg_isready, --host=127.0.0.1, --username=nanaki]
+      interval: 1s
+      retries: 60
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    # Without a volume, the realm is imported afresh whenever the container is created.
+    command: [start-dev, --import-realm, --http-port=18080]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HEALTH_ENABLED: "true"
+    ports: ["127.0.0.1:18080:18080"]
+    volumes: ["./keycloak:/opt/keycloak/data/import:ro"]
+    healthcheck:
+      # The image has no curl.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && grep -q '"status": "UP"' <&3
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+volumes:
+  postgres:
