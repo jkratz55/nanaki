@@ -7,14 +7,13 @@ import (
 	"time"
 
 	"go.uber.org/zap"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/version"
 
 	"github.com/jkratz55/nanaki/internal/foreignapi"
 )
 
-const serviceMonitorAPIVersion = "monitoring.coreos.com/v1"
+var serviceMonitorGVK = schema.GroupVersionKind{Group: "monitoring.coreos.com", Version: "v1", Kind: "ServiceMonitor"}
 
 // Capabilities is what the Controller needs to know about its cluster.
 type Capabilities struct {
@@ -25,8 +24,8 @@ type Capabilities struct {
 
 // discoveryClient is the part of client-go's discovery client used here.
 type discoveryClient interface {
+	foreignapi.ResourceLister
 	ServerVersion() (*version.Info, error)
-	ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error)
 }
 
 // DiscoverCapabilities asks the API server.
@@ -35,31 +34,15 @@ func DiscoverCapabilities(client discoveryClient) (Capabilities, error) {
 	if err != nil {
 		return Capabilities{}, fmt.Errorf("get the Kubernetes version: %w", err)
 	}
-	certificates, err := hasKind(client, foreignapi.CertificateGVK.GroupVersion().String(), foreignapi.CertificateGVK.Kind)
+	certificates, err := foreignapi.HasKind(client, foreignapi.CertificateGVK)
 	if err != nil {
 		return Capabilities{}, err
 	}
-	serviceMonitors, err := hasKind(client, serviceMonitorAPIVersion, "ServiceMonitor")
+	serviceMonitors, err := foreignapi.HasKind(client, serviceMonitorGVK)
 	if err != nil {
 		return Capabilities{}, err
 	}
 	return Capabilities{KubeVersion: server.GitVersion, Certificates: certificates, ServiceMonitors: serviceMonitors}, nil
-}
-
-func hasKind(client discoveryClient, groupVersion, kind string) (bool, error) {
-	resources, err := client.ServerResourcesForGroupVersion(groupVersion)
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("look for %s in %s: %w", kind, groupVersion, err)
-	}
-	for _, resource := range resources.APIResources {
-		if resource.Kind == kind {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // ErrCapabilitiesChanged is returned by CapabilityMonitor.Start.

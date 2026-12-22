@@ -48,9 +48,10 @@ linters:
               desc: log through the injected *zap.Logger (SPEC §4.2.7)
         # Each binary's internals are private to it (SPEC §4.1). Shared code
         # lives in the top-level internal packages. tools/ is exempt: devsync
-        # reuses the Controller's apply package.
+        # reuses the Controller's apply package. So is test/integration, which
+        # runs the Portal and the Agent together.
         portal-internals:
-          files: ["$all", "!**/internal/portal/**", "!**/cmd/portal/**", "!**/tools/**"]
+          files: ["$all", "!**/internal/portal/**", "!**/cmd/portal/**", "!**/tools/**", "!**/test/integration/**"]
           deny:
             - pkg: github.com/jkratz55/nanaki/internal/portal
               desc: Portal internals are private to the Portal (SPEC §4.1)
@@ -60,7 +61,7 @@ linters:
             - pkg: github.com/jkratz55/nanaki/internal/controller
               desc: Controller internals are private to the Controller (SPEC §4.1)
         agent-internals:
-          files: ["$all", "!**/internal/agent/**", "!**/cmd/agent/**", "!**/tools/**"]
+          files: ["$all", "!**/internal/agent/**", "!**/cmd/agent/**", "!**/tools/**", "!**/test/integration/**"]
           deny:
             - pkg: github.com/jkratz55/nanaki/internal/agent/
               desc: Agent internals are private to the Agent (SPEC §4.1)

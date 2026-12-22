@@ -88,6 +88,7 @@ type Cluster struct {
 	Capabilities      []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	ConnectionID      *string
 }
 
 type ClusterToken struct {

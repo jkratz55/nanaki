@@ -60,7 +60,7 @@ func (q *Queries) DeleteInstancesOfCluster(ctx context.Context, clusterID string
 }
 
 const findCluster = `-- name: FindCluster :one
-SELECT id, name, display_name, description, connected, session_id, connected_replica, connected_at, disconnected_at, last_heartbeat_at, last_snapshot_at, agent_version, kubernetes_version, capabilities, created_at, updated_at FROM clusters WHERE name = $1
+SELECT id, name, display_name, description, connected, session_id, connected_replica, connected_at, disconnected_at, last_heartbeat_at, last_snapshot_at, agent_version, kubernetes_version, capabilities, created_at, updated_at, connection_id FROM clusters WHERE name = $1
 `
 
 func (q *Queries) FindCluster(ctx context.Context, name string) (Cluster, error) {
@@ -83,6 +83,7 @@ func (q *Queries) FindCluster(ctx context.Context, name string) (Cluster, error)
 		&i.Capabilities,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
@@ -227,7 +228,7 @@ func (q *Queries) HasManagedInstances(ctx context.Context, arg HasManagedInstanc
 
 const insertCluster = `-- name: InsertCluster :one
 INSERT INTO clusters (id, name, display_name, description) VALUES ($1, $2, $3, $4)
-ON CONFLICT DO NOTHING RETURNING id, name, display_name, description, connected, session_id, connected_replica, connected_at, disconnected_at, last_heartbeat_at, last_snapshot_at, agent_version, kubernetes_version, capabilities, created_at, updated_at
+ON CONFLICT DO NOTHING RETURNING id, name, display_name, description, connected, session_id, connected_replica, connected_at, disconnected_at, last_heartbeat_at, last_snapshot_at, agent_version, kubernetes_version, capabilities, created_at, updated_at, connection_id
 `
 
 type InsertClusterParams struct {
@@ -263,6 +264,7 @@ func (q *Queries) InsertCluster(ctx context.Context, arg InsertClusterParams) (C
 		&i.Capabilities,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
@@ -559,7 +561,7 @@ func (q *Queries) ListClusterTokens(ctx context.Context, clusterID string) ([]Li
 
 const listClusters = `-- name: ListClusters :many
 
-SELECT clusters.id, clusters.name, clusters.display_name, clusters.description, clusters.connected, clusters.session_id, clusters.connected_replica, clusters.connected_at, clusters.disconnected_at, clusters.last_heartbeat_at, clusters.last_snapshot_at, clusters.agent_version, clusters.kubernetes_version, clusters.capabilities, clusters.created_at, clusters.updated_at,
+SELECT clusters.id, clusters.name, clusters.display_name, clusters.description, clusters.connected, clusters.session_id, clusters.connected_replica, clusters.connected_at, clusters.disconnected_at, clusters.last_heartbeat_at, clusters.last_snapshot_at, clusters.agent_version, clusters.kubernetes_version, clusters.capabilities, clusters.created_at, clusters.updated_at, clusters.connection_id,
   (SELECT count(*) FROM instances i WHERE i.cluster_id = clusters.id AND i.managed
     AND i.status NOT IN ('deleted', 'rejected')) AS managed_instances,
   (SELECT count(*) FROM instances i WHERE i.cluster_id = clusters.id AND NOT i.managed
@@ -602,6 +604,7 @@ func (q *Queries) ListClusters(ctx context.Context, id *string) ([]ListClustersR
 			&i.Cluster.Capabilities,
 			&i.Cluster.CreatedAt,
 			&i.Cluster.UpdatedAt,
+			&i.Cluster.ConnectionID,
 			&i.ManagedInstances,
 			&i.UnmanagedInstances,
 		); err != nil {
@@ -777,7 +780,7 @@ func (q *Queries) ListVersions(ctx context.Context) ([]Version, error) {
 }
 
 const lockCluster = `-- name: LockCluster :one
-SELECT id, name, display_name, description, connected, session_id, connected_replica, connected_at, disconnected_at, last_heartbeat_at, last_snapshot_at, agent_version, kubernetes_version, capabilities, created_at, updated_at FROM clusters WHERE id = $1 FOR UPDATE
+SELECT id, name, display_name, description, connected, session_id, connected_replica, connected_at, disconnected_at, last_heartbeat_at, last_snapshot_at, agent_version, kubernetes_version, capabilities, created_at, updated_at, connection_id FROM clusters WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockCluster(ctx context.Context, id string) (Cluster, error) {
@@ -800,6 +803,7 @@ func (q *Queries) LockCluster(ctx context.Context, id string) (Cluster, error) {
 		&i.Capabilities,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }
@@ -907,7 +911,7 @@ func (q *Queries) RevokeClusterToken(ctx context.Context, arg RevokeClusterToken
 
 const updateCluster = `-- name: UpdateCluster :one
 UPDATE clusters SET display_name = $1, description = $2, updated_at = now()
-WHERE id = $3 RETURNING id, name, display_name, description, connected, session_id, connected_replica, connected_at, disconnected_at, last_heartbeat_at, last_snapshot_at, agent_version, kubernetes_version, capabilities, created_at, updated_at
+WHERE id = $3 RETURNING id, name, display_name, description, connected, session_id, connected_replica, connected_at, disconnected_at, last_heartbeat_at, last_snapshot_at, agent_version, kubernetes_version, capabilities, created_at, updated_at, connection_id
 `
 
 type UpdateClusterParams struct {
@@ -936,6 +940,7 @@ func (q *Queries) UpdateCluster(ctx context.Context, arg UpdateClusterParams) (C
 		&i.Capabilities,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ConnectionID,
 	)
 	return i, err
 }

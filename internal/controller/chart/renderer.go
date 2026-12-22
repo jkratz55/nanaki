@@ -84,7 +84,7 @@ func toHelm(capabilities Capabilities) (*common.Capabilities, error) {
 	result.KubeVersion = *kubeVersion
 	result.APIVersions = common.VersionSet{"v1", "apps/v1", "policy/v1", "networking.k8s.io/v1"}
 	if capabilities.ServiceMonitors {
-		result.APIVersions = append(result.APIVersions, serviceMonitorAPIVersion)
+		result.APIVersions = append(result.APIVersions, serviceMonitorGVK.GroupVersion().String())
 	}
 	return result, nil
 }

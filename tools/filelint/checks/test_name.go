@@ -29,7 +29,7 @@ var TestName = &analysis.Analyzer{
 
 func runTestName(pass *analysis.Pass) (any, error) {
 	for _, file := range handWrittenFiles(pass) {
-		if !file.isTest() || file.isEndToEnd() {
+		if !file.isTest() || file.isSuite() {
 			continue
 		}
 		declared, err := topLevelIdentifiers(file.testedPath())

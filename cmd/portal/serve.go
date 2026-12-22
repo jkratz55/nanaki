@@ -18,15 +18,17 @@ import (
 	"github.com/jkratz55/nanaki/internal/buildinfo"
 	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/logging"
+	"github.com/jkratz55/nanaki/internal/logging/grpclog"
 	"github.com/jkratz55/nanaki/internal/naming"
+	"github.com/jkratz55/nanaki/internal/ops"
 	"github.com/jkratz55/nanaki/internal/outbound"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/events"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi"
+	"github.com/jkratz55/nanaki/internal/portal/hub"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
-	"github.com/jkratz55/nanaki/internal/portal/ops"
 	"github.com/jkratz55/nanaki/web"
 )
 
@@ -52,6 +54,7 @@ func newServeCommand(configFile *string) *cobra.Command {
 			}
 			defer func() { _ = logger.Sync() }() // Standard error cannot be synced everywhere.
 			defer zap.RedirectStdLog(logger)()
+			grpclog.Install(logger)
 			return serve(command.Context(), settings, level, logger)
 		},
 	}
@@ -110,9 +113,14 @@ func run(
 	if err != nil {
 		return err
 	}
+	agents, err := hub.New(ctx, settings, hub.Dependencies{Store: store, ReplicaID: replicaID, Metrics: registry, Logger: logger})
+	if err != nil {
+		return err
+	}
 	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
+	listener.Handle(events.ChannelEvents, agents.HandleEvent)
 	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger,
-		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob())
+		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob(), agents.LivenessJob())
 	if err != nil {
 		return err
 	}
@@ -121,31 +129,39 @@ func run(
 		return err
 	}
 
-	// If the HTTP server fails, everything else stops too.
+	// If one of the servers fails, everything else stops too.
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var background sync.WaitGroup
 	background.Go(func() { listener.Run(ctx) })
 	background.Go(func() { runner.Run(ctx) })
-	served := make(chan error, 1)
+	var agentsError, serverError error
 	background.Go(func() {
 		defer stop()
-		served <- server.Run(ctx)
+		agentsError = agents.Run(ctx)
 	})
-	health.Started(
-		ops.Check{Name: "database", Run: store.Ping},
-		ops.Check{Name: "notifications", Run: func(context.Context) error {
+	background.Go(func() {
+		defer stop()
+		serverError = server.Run(ctx)
+	})
+	health.Started(readinessChecks(store, listener)...)
+	<-ctx.Done()
+	health.Stopping()
+	logger.Info("stopping")
+	background.Wait()
+	return errors.Join(agentsError, serverError)
+}
+
+func readinessChecks(store *db.Store, listener *events.Listener) []ops.Check {
+	return []ops.Check{
+		{Name: "database", Run: store.Ping},
+		{Name: "notifications", Run: func(context.Context) error {
 			if !listener.Connected() {
 				return errors.New("not listening")
 			}
 			return nil
 		}},
-	)
-	<-ctx.Done()
-	health.Stopping()
-	logger.Info("stopping")
-	background.Wait()
-	return <-served
+	}
 }
 
 func newHTTPServer(

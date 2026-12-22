@@ -3,6 +3,7 @@ package checks
 import (
 	"go/ast"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -11,9 +12,9 @@ import (
 // testSuffix ends the name of every Go test file.
 const testSuffix = "_test.go"
 
-// endToEndDir holds suites that exercise the running system. Their files have
-// no source file to correspond to.
-const endToEndDir = "/test/e2e/"
+// suiteDirs hold tests of several components together. Their files have no source file
+// to correspond to.
+var suiteDirs = []string{"/test/e2e/", "/test/integration/"}
 
 // sourceFile is one hand-written file of the analysed package.
 type sourceFile struct {
@@ -41,9 +42,10 @@ func (f sourceFile) isTest() bool {
 	return strings.HasSuffix(f.name, testSuffix)
 }
 
-// isEndToEnd reports whether the file belongs to the end-to-end suites.
-func (f sourceFile) isEndToEnd() bool {
-	return strings.Contains(filepath.ToSlash(f.path), endToEndDir)
+// isSuite reports whether the file tests several components together.
+func (f sourceFile) isSuite() bool {
+	path := filepath.ToSlash(f.path)
+	return slices.ContainsFunc(suiteDirs, func(directory string) bool { return strings.Contains(path, directory) })
 }
 
 // testedPath returns the path of the file that a test file corresponds to:

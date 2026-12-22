@@ -29,7 +29,7 @@ const (
 	phaseStopping
 )
 
-// Health decides whether the Portal is ready for requests. It is not until Started is
+// Health decides whether the process is ready. It is not until Started is
 // called, and never again after Stopping.
 type Health struct {
 	phase  atomic.Int32
@@ -52,7 +52,7 @@ func (h *Health) Stopping() {
 	h.phase.Store(int32(phaseStopping))
 }
 
-// problems returns what keeps the Portal from being ready.
+// problems returns what keeps the process from being ready.
 func (h *Health) problems(ctx context.Context) []string {
 	switch phase(h.phase.Load()) {
 	case phaseStarting:
@@ -93,7 +93,7 @@ func (h *Health) serveReady(response http.ResponseWriter, request *http.Request)
 }
 
 // serveAlive answers whether the process runs. It checks nothing else, because
-// restarting the Portal does not repair its database.
+// a restart does not repair what the process depends on.
 func serveAlive(response http.ResponseWriter, _ *http.Request) {
 	_, _ = response.Write([]byte("ok\n")) // The client has gone away.
 }

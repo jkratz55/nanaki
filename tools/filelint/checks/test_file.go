@@ -25,7 +25,7 @@ var TestFile = &analysis.Analyzer{
 
 func runTestFile(pass *analysis.Pass) (any, error) {
 	for _, file := range handWrittenFiles(pass) {
-		if !file.isTest() || file.isEndToEnd() {
+		if !file.isTest() || file.isSuite() {
 			continue
 		}
 		tested := file.testedPath()

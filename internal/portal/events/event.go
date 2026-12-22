@@ -40,10 +40,9 @@ const (
 	ChannelEvents  Channel = "nanaki_events"  // Events, sent by Publish
 	ChannelChanges Channel = "nanaki_changes" // there is work for the GitOps worker
 	ChannelOps     Channel = "nanaki_ops"     // there are operations to send; the payload is the cluster ID
-	ChannelHub     Channel = "nanaki_hub"     // an Agent has opened a session
 )
 
-var channels = []Channel{ChannelEvents, ChannelChanges, ChannelOps, ChannelHub}
+var channels = []Channel{ChannelEvents, ChannelChanges, ChannelOps}
 
 // Publish announces a change made in tx. The event is sent when tx commits, and not
 // at all if it does not.

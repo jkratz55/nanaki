@@ -23,7 +23,7 @@ func newSettings(t *testing.T) config.Config {
 	t.Helper()
 	settings := config.Default()
 	settings.DB.URL = secret.New(postgrestest.NewDatabase(t))
-	settings.Ops.Address, settings.HTTP.Address = freeAddress(t), freeAddress(t)
+	settings.Ops.Address, settings.HTTP.Address, settings.GRPC.Address = freeAddress(t), freeAddress(t), "127.0.0.1:0"
 	settings.HTTP.PublicURL = "http://" + settings.HTTP.Address
 	settings.Auth.OIDC.IssuerURL = authtest.NewProvider(t).IssuerURL()
 	settings.Auth.OIDC.ClientSecret = secret.New(authtest.ClientSecret)

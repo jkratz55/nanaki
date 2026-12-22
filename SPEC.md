@@ -352,7 +352,7 @@ nanaki/
 │   ├── agentpb/                    Generated Go for agent.proto (generated)
 │   ├── buildinfo/                  Version, commit, date injected via -ldflags
 │   ├── clock/                      Clock interface with real and fake implementations
-│   ├── foreignapi/                 Minimal typed mirrors of Dragonfly, Certificate, ServiceMonitor (§5.2)
+│   ├── foreignapi/                 Minimal typed mirrors of Dragonfly, Certificate, ServiceMonitor (§5.2); finding out which are installed
 │   ├── configload/                 Shared config loader: YAML file, environment overrides, *File secrets (§13.2)
 │   ├── logging/                    zap logger construction, field helpers, context helpers (§4.2.7)
 │   │   ├── kubelog/                Bridge: controller-runtime, client-go and klog into zap (Controller and Agent only)
@@ -360,6 +360,7 @@ nanaki/
 │   │   ├── grpclog/                Bridge: grpc-go's logger into zap
 │   │   └── redislog/               Bridge: go-redis's logger into zap
 │   ├── secret/                     Value: a string that redacts itself when formatted or encoded (§4.2.7 rule 9)
+│   ├── ops/                        Listener for health checks, metrics and the log level (Portal and Agent)
 │   ├── outbound/                   HTTP client for other systems: extra CAs, proxies, no redirects (§13.2)
 │   ├── naming/                     Instance name rules, derived resource names, label/annotation keys
 │   ├── instancespec/               InstanceSpec type, validation, sizing formulas (§6)
@@ -381,7 +382,7 @@ nanaki/
 │   │
 │   ├── agent/                      Agent binary internals (§11)
 │   │   ├── config/
-│   │   ├── stream/                 gRPC client, reconnect, send queue
+│   │   ├── stream/                 gRPC client, reconnect, outbox
 │   │   ├── inventory/              Informers, discovery, Instance message builder
 │   │   ├── sampler/                Metrics sampling loop
 │   │   ├── commands/               One file per command executor
@@ -413,7 +414,6 @@ nanaki/
 │   │   ├── events/                 Postgres LISTEN fan-out + SSE broker
 │   │   ├── audit/
 │   │   ├── jobs/                   Background job runner (advisory-lock singletons)
-│   │   ├── ops/                    Listener for health checks, metrics and the log level
 │   │   └── httpapi/                Echo server, routes, handlers, DTOs, error mapping
 │   │
 │   ├── cli/                        CLI commands (§16)
@@ -447,6 +447,7 @@ nanaki/
 │
 └── test/
     ├── e2e/                        kind-based end-to-end suites (§20.4)
+    ├── integration/                The Portal and the Agent together, in one process (§20.3)
     └── fixtures/                   Golden manifests, INFO samples, webhook payloads
 ```
 
@@ -472,7 +473,7 @@ These rules implement style items 5 and 6 of PROJECT.md. They are enforced in CI
 #### 4.2.2 Tests mirror the file under test
 
 1. All tests for code in `x.go` **MUST** be in `x_test.go` in the same directory. `controller.go` is tested only by `controller_test.go`.
-2. A `_test.go` file **MUST** have a sibling source file with the same base name. There are two exceptions: `main_test.go` containing nothing but `TestMain`, and files under `test/e2e/`, which test the running system rather than one source file.
+2. A `_test.go` file **MUST** have a sibling source file with the same base name. There are two exceptions: `main_test.go` containing nothing but `TestMain`, and files under `test/e2e/` and `test/integration/`, which test several components together rather than one source file.
 3. Test function names start with the identifier under test: `TestRolloutManager_NextStep_SkipsReadyPods`, `TestComputeStorageGb`. The first letter is compared case-insensitively, so the test of an unexported `parseLine` is `TestParseLine`.
 4. Tests use the same package name as the code (white-box) unless the package's public API is what is being verified, in which case `package foo_test` in the same `x_test.go` file is allowed.
 5. Table-driven tests are the default for pure functions. Each case has a `name` field and runs under `t.Run`.
@@ -568,8 +569,8 @@ All Go code in all four binaries produces structured logs through **zap** (`go.u
 | Check | Rule |
 |---|---|
 | `methodfile` | A method's receiver type is declared in a different file of the same package. Methods in generated files are exempt; a hand-written method on a generated type is reported (wrap the type instead). §4.2.1 rule 1. |
-| `testfile` | A `_test.go` file has no sibling source file with the same base name (except `main_test.go` and files under `test/e2e/`). §4.2.2 rule 2. |
-| `testname` | A `Test*` function in `x_test.go` exercises no identifier declared in `x.go` (heuristic: the test name's first segment must match a top-level identifier in `x.go`, comparing the first letter case-insensitively). Not applied under `test/e2e/`. §4.2.2 rule 3. |
+| `testfile` | A `_test.go` file has no sibling source file with the same base name (except `main_test.go` and files under `test/e2e/` and `test/integration/`). §4.2.2 rule 2. |
+| `testname` | A `Test*` function in `x_test.go` exercises no identifier declared in `x.go` (heuristic: the test name's first segment must match a top-level identifier in `x.go`, comparing the first letter case-insensitively). Not applied under `test/e2e/` and `test/integration/`. §4.2.2 rule 3. |
 | `bannedfile` | A file is named `util.go`, `utils.go`, `helpers.go`, `common.go` or `misc.go`. §4.2.1 rule 5. |
 | `pkgdoc` | A non-`main` package lacks `doc.go` with a package comment, or a `main` package has no package comment in `main.go`. Packages consisting only of generated files or only of tests are exempt. §4.2.4 rule 1. |
 
@@ -2669,7 +2670,7 @@ One Agent runs in each target cluster. It is the Portal's eyes and hands there. 
 | Leader election | None. The Portal accepts the newest session per cluster and closes the older one (§13.7.2). |
 | Kubernetes access | Shared informers via `sigs.k8s.io/controller-runtime/pkg/cache` (no reconcilers) and a typed/dynamic client |
 | Stateless | No disk state. Everything is rebuilt from the API server on start. |
-| Ports | `:8080` Prometheus metrics, `:8081` `/healthz`, `/readyz` and `/loglevel` (§4.2.7 rule 8). No inbound application ports. |
+| Ports | `:8081` `/healthz`, `/readyz`, `/metrics` and `/loglevel` (§4.2.7 rule 8), served by the same `internal/ops` as the Portal's. No inbound application ports. |
 
 Configuration file (`--config`), defaults shown:
 
@@ -2680,8 +2681,10 @@ portal:
   tokenFile: /var/run/secrets/nanaki/agent-token
   tls:
     enabled: true
-    caFile: ""                        # empty = system roots
+    caFile: ""                        # PEM bundle trusted instead of the system roots; empty = system roots
     serverName: ""                    # empty = derived from address
+ops:
+  address: ":8081"
 watchNamespaces: []                   # empty = all namespaces
 clusterDomain: cluster.local
 discovery:
@@ -2707,27 +2710,29 @@ Intervals (heartbeat, metric sampling) are not local configuration; the Portal s
 
 ### 11.2 Stream lifecycle
 
-Package `internal/agent/stream`, type `Session`.
+Package `internal/agent/stream`. A `Client` stays connected for as long as the process runs; each stream it opens is a `session`.
 
-1. **Dial** with TLS, per-RPC bearer token read from `tokenFile` on every (re)connect, and keepalive `ClientParameters{Time: 30s, Timeout: 10s, PermitWithoutStream: true}`.
-2. Send `Hello`. Wait up to 10 seconds for `Welcome`; on `Goodbye` or timeout, close and retry.
+1. **Dial** with TLS, bearer token and `caFile` read again on every (re)connect, and keepalive `ClientParameters{Time: 30s, Timeout: 10s, PermitWithoutStream: true}`.
+2. Give up if there is no connection within 20 seconds. Send `Hello`. Wait up to 10 seconds for `Welcome`; on `Goodbye` or timeout, close and retry.
 3. Send a full snapshot: `SnapshotBegin`, one `InstanceUpdate` per instance, `SnapshotEnd`.
 4. Enter the steady state: send deltas, metric batches, heartbeats and command traffic; receive commands.
-5. On any stream error: close, wait, reconnect from step 1. Backoff starts at 1 second, doubles to a maximum of 60 seconds, with ±20 % jitter, and resets after the stream has been healthy for 60 seconds.
+5. On any stream error: close, wait, reconnect from step 1. Backoff starts at 1 second, doubles to a maximum of 60 seconds, with ±20 % jitter, and resets after a session has lasted for 60 seconds, and after `Goodbye{SHUTTING_DOWN}`, because another replica is waiting. After `Goodbye{SUPERSEDED}` it does not: two Agents configured for the same cluster replace each other, and the growing pauses are what keeps them from doing so every second.
 
 **Outbox.** A single writer goroutine owns `stream.Send`. Everything else enqueues into the outbox. The outbox belongs to the Agent **process**, not to one `Session`, so what is queued survives a reconnect. It has three lanes drained in priority order:
 
 | Lane | Content | Bound and overflow policy |
 |---|---|---|
-| Control | `CommandAck`, `CommandProgress`, `CommandResult`, `Heartbeat` | FIFO, 1024 entries; when full, the producer blocks (back-pressure on command execution) |
-| State | `InstanceUpdate`, `InstanceRemoved` | Coalescing map keyed by instance: only the latest pending message per instance is kept. Cannot overflow. |
+| Control | `CommandAck`, `CommandProgress`, `CommandResult` | FIFO, 1024 entries; when full, the producer blocks (back-pressure on command execution) |
+| State | `InstanceUpdate`, `InstanceRemoved` | Coalescing, keyed by kind, namespace, name and UID: only the latest pending message per instance is kept, in the place of the one it replaces. The UID keeps the removal of an instance and the creation of its successor apart. Cannot overflow. |
 | Metrics | `MetricsBatch` | Ring buffer of 64 batches; when full the **oldest** batch is dropped and `nanaki_agent_metrics_dropped_total` is incremented |
 
-**Heartbeat.** The Agent sends `Heartbeat` every `Welcome.heartbeat_interval` (default 15 s). The Portal answers each with `HeartbeatAck`. If the Agent receives nothing for three intervals it closes the stream and reconnects. HTTP/2 keepalive pings are hop-by-hop and do not reset a proxy's idle-stream timer; the application heartbeat does.
+A message leaves the outbox once `stream.Send` has taken it. If the stream breaks first, it is sent again on the next one. What gRPC had taken but not delivered is lost, though, and nobody can tell. That does not matter for state (the snapshot tells all), metrics, or a `CommandAck` (the Portal redelivers, §13.8). A lost `CommandResult` would leave its operation running until the deadline. The command dispatcher (WP-50) therefore queues the results of the last minute before a reconnect again; the Portal ignores a result for an operation that is already finished.
 
-**Snapshot framing.** A snapshot is written by the writer goroutine as one uninterrupted sequence: `SnapshotBegin`, then one `InstanceUpdate` for every instance in a point-in-time copy of the inventory, then `SnapshotEnd` with the count. While it is being written the State and Metrics lanes are **not drained**, and of the Control lane only `Heartbeat` is sent. Changes that occur meanwhile stay queued in the State lane and are sent as ordinary deltas after `SnapshotEnd`. This is what makes §12.2 rule 5 hold; sending the frame markers through one lane and the updates through another would let `SnapshotEnd` overtake them.
+**Heartbeat.** The writer makes heartbeats itself. They do not go through the outbox, where they would pile up while there is no connection. The Agent sends `Heartbeat` every `Welcome.heartbeat_interval` (default 15 s). The Portal answers each with `HeartbeatAck`. If the Agent receives nothing for three intervals it closes the stream and reconnects. HTTP/2 keepalive pings are hop-by-hop and do not reset a proxy's idle-stream timer; the application heartbeat does.
 
-**Reconnects.** After a reconnect the order is: `Hello`, `Welcome`, the snapshot, then the Control lane. A `CommandResult` produced while the stream was down is therefore delivered on the next session (§13.8 accepts it from whichever replica the Agent reaches). Pending State-lane entries are discarded when a snapshot starts, since the snapshot supersedes them.
+**Snapshot framing.** A snapshot is written by the writer goroutine as one uninterrupted sequence: `SnapshotBegin`, then one `InstanceUpdate` for every instance in a point-in-time copy of the inventory, then `SnapshotEnd` with the count. While it is being written the State and Metrics lanes are **not drained**, and neither is the Control lane. Only heartbeats are sent in between. Changes that occur meanwhile stay queued in the State lane and are sent as ordinary deltas after `SnapshotEnd`. This is what makes §12.2 rule 5 hold; sending the frame markers through one lane and the updates through another would let `SnapshotEnd` overtake them.
+
+**Reconnects.** After a reconnect the order is: `Hello`, `Welcome`, the snapshot, then the Control lane. A `CommandResult` produced while the stream was down is therefore delivered on the next session (§13.8 accepts it from whichever replica the Agent reaches). Pending State-lane entries are discarded when a snapshot starts, since the snapshot supersedes them. They are discarded *before* the inventory is copied, and the inventory shows a change before it queues it, so a change in between is sent twice rather than not at all.
 
 **Resync.** On `ResyncRequest` the Agent sends a fresh full snapshot on the existing stream, framed the same way.
 
@@ -3461,7 +3466,7 @@ Both commands need only the sections `db` and `log` of the configuration, and re
 
 **Startup order.** Load and validate config → start the ops listener (`/healthz` answers, `/readyz` says `starting`) → open the database pool → apply migrations under advisory lock `nanaki:migrate` (when `db.autoMigrate`; otherwise stop with an error if there are pending ones) → OIDC discovery → start the `LISTEN` connection → start background jobs → start the gRPC and HTTP listeners → report ready. The ops listener comes first because a migration can take longer than the liveness probe waits. Migrations of a newer Portal that the database already has are no error: during an upgrade and after a rollback the database is ahead.
 
-**Shutdown** on SIGTERM: report not ready; send `Goodbye{SHUTTING_DOWN}` on every agent stream and close them; stop accepting HTTP; drain in-flight HTTP for up to 30 seconds (SSE connections are closed immediately); stop jobs; close the pool; stop the ops listener.
+**Shutdown** on SIGTERM: report not ready; then, side by side, send `Goodbye{SHUTTING_DOWN}` on every agent stream and close them (cut off after 10 seconds), stop accepting HTTP and drain in-flight HTTP for up to 30 seconds (SSE connections are closed immediately), and stop the jobs; close the pool; stop the ops listener.
 
 **Replica identity.** Each process generates `replicaID = <hostname>-<8 random hex>` at start. It appears in `clusters.connected_replica`, `operations.dispatched_by` and `change_requests.locked_by`, and as `application_name` of the replica's database connections.
 
@@ -3734,7 +3739,8 @@ CREATE TABLE clusters (
   description        text NOT NULL DEFAULT '',
   -- connection state, written only by the agent hub
   connected          boolean NOT NULL DEFAULT false,
-  session_id         text,
+  session_id         text,                      -- Hello.session_id: the Agent process
+  connection_id      uuid,                      -- the current stream (§13.7.2)
   connected_replica  text,
   connected_at       timestamptz,
   disconnected_at    timestamptz,
@@ -4010,6 +4016,8 @@ Migration `0002_seed_config_keys.sql` inserts the seed rows of §6.8.
 
 Migration `0003_seed_versions.sql` inserts the initial version catalog. Redis is seeded with 8.x only (§22.1 item 3); admins can add, deprecate or disable versions afterwards.
 
+Migration `0004_cluster_connection.sql` adds `clusters.connection_id`.
+
 | Engine | Version | Image | Default | Counts toward vCPU limit |
 |---|---|---|---|---|
 | redis | 8.12.2 | `public.ecr.aws/docker/library/redis:8.12.2-alpine` | yes | no |
@@ -4251,17 +4259,25 @@ Package `internal/portal/hub`. Implements `AgentHub.Connect`.
 
 An admin registers a cluster (`POST /api/v1/admin/clusters`) and creates a token (`POST .../tokens`). The token is generated as `nnk_` + base64url(32 random bytes), returned **once** in the response, and stored only as `SHA-256(token)`. A cluster may have several active tokens so they can be rotated without downtime; revoking sets `revoked_at` and, if a live session was authenticated with that token, closes it with `Goodbye{TOKEN_REVOKED}`.
 
-A gRPC stream interceptor reads the `authorization` metadata, hashes the token, loads the non-revoked `cluster_tokens` row and its cluster, and attaches the cluster to the stream context. Failure → `Unauthenticated`. `last_used_at` is updated at most once per minute.
+`Connect` begins by reading the `authorization` metadata, hashing the token, and loading the non-revoked `cluster_tokens` row and its cluster. Failure → `Unauthenticated`, without saying what is wrong with the token. If the database does not answer → `Unavailable`. `last_used_at` is updated at most once per minute, also while a session lasts.
 
 #### 13.7.2 Session registry
 
-Each replica keeps `map[clusterID]*Session` for the streams it holds.
+Each replica keeps a registry of the sessions whose streams it holds. The database, not the registry, says which session is a cluster's current one.
 
-- **Accept.** After validating `Hello` (§12.2): `UPDATE clusters SET connected = true, session_id, connected_replica = replicaID, connected_at = now(), last_heartbeat_at = now(), agent_version, kubernetes_version, capabilities`. Then `NOTIFY nanaki_hub` with `{"clusterId", "sessionId", "replica"}`. Any replica (including this one) holding a different session for that cluster sends `Goodbye{SUPERSEDED}` and closes it. Send `Welcome`.
-- **Heartbeat.** On each `Heartbeat`: reply `HeartbeatAck`, and at most every 10 seconds run `UPDATE clusters SET last_heartbeat_at = now() WHERE id = $1 AND session_id = $2`. **If that update affects no row, this session is no longer the cluster's current one**: send `Goodbye{SUPERSEDED}` and close the stream. This is the backstop for a missed `nanaki_hub` notification; without the `session_id` guard a superseded session would keep refreshing the heartbeat, and two replicas could each believe they hold the cluster.
-- **After a `LISTEN` reconnect** (§13.13), the replica re-checks every session it holds against `clusters.session_id` and closes those that have been superseded, since the notification that would have told it may have been lost.
-- **Close.** `UPDATE clusters SET connected = false, disconnected_at = now() WHERE id = $1 AND session_id = $2`. The `session_id` guard stops a late close from clobbering a newer session.
-- **Liveness sweeper** (singleton job, every 15 seconds): clusters with `connected = true` and `last_heartbeat_at < now() - disconnectAfter` are set to `connected = false`. This covers a replica that died without closing its streams.
+**Sessions are told apart by `clusters.connection_id`**, a UUID that the hub makes up for every stream. `Hello.session_id` is not enough: an Agent keeps it when it reconnects, and often does so before the Portal has noticed that the old stream is dead. The late end of the old stream would then mark the cluster as disconnected although the new one is up.
+
+- **Accept.** After validating `Hello` (§12.2), in one transaction: `UPDATE clusters SET connected = true, connection_id, session_id, connected_replica = replicaID, connected_at = now(), last_heartbeat_at = now(), agent_version, kubernetes_version, capabilities`, and publish `cluster.updated`. Send `Welcome`.
+- **Check.** A session asks the database whether it is still the current one and whether its token is still good. If there is a newer one, it sends `Goodbye{SUPERSEDED}` and closes the stream; if the token was revoked or the cluster deleted, `Goodbye{TOKEN_REVOKED}`. Otherwise it sets `last_heartbeat_at = now()` and `connected = true`, guarded by `connection_id`. A session checks:
+  - when it has just been accepted, since its token may have been revoked meanwhile;
+  - on every `cluster.updated` event about its cluster. Accepting a session on any replica publishes one, and so does revoking a token, so no notification channel of its own is needed;
+  - after a `LISTEN` reconnect (§13.13), since such an event may have been lost;
+  - on a `Heartbeat`, at most every 10 seconds. This is the backstop: without it, a superseded session that missed the event would keep refreshing the heartbeat, and two replicas could each believe they hold the cluster.
+
+  If the database does not answer, the session goes on: ending it would not help anybody.
+- **Heartbeat.** Reply `HeartbeatAck`, then check as above. An Agent that sends nothing at all for `disconnectAfter`, or no `Hello` within 10 seconds, is cut off with `DeadlineExceeded`.
+- **Close.** `UPDATE clusters SET connected = false, disconnected_at = now() WHERE id = $1 AND connection_id = $2`. The guard stops a late close from clobbering a newer session.
+- **Liveness sweeper** (singleton job, every 15 seconds): clusters with `connected = true` and `last_heartbeat_at < now() - disconnectAfter` are set to `connected = false`. This covers a replica that died without closing its streams. If the session is alive after all, for instance because only the database was away, its next check sets `connected = true` again.
 - **Agent restarts.** `Hello.session_id` identifies an Agent *process*. When a cluster's new session carries a different `session_id` from the one recorded on in-flight operations, that Agent process has restarted and lost whatever it was executing; §13.8 describes what happens to those operations.
 - **Watched namespaces.** `capabilities.watch_namespaces` is stored with the cluster. If it is not empty and does not include an environment's engine namespace, the cluster and environment admin pages show a warning: instances provisioned there would never be reported.
 
@@ -4442,7 +4458,7 @@ Package `internal/portal/events`.
 
 Event types: `instance.updated`, `change_request.updated`, `operation.updated`, `cluster.updated`.
 
-**Listening.** Each replica holds one dedicated connection (not from the pool) that `LISTEN`s on `nanaki_events`, `nanaki_changes`, `nanaki_ops` and `nanaki_hub` and reads with `conn.WaitForNotification`. If the connection drops it reconnects with backoff and, once back, emits a synthetic `resync` event to all subscribers (notifications may have been missed) and wakes every local worker once, by calling its handler with an empty payload. A connection can also die without either end noticing (a firewall that forgets it), and one that only waits would then wait forever. After 30 seconds of silence the listener therefore sends a query over it, and reconnects if there is no answer within 10 seconds.
+**Listening.** Each replica holds one dedicated connection (not from the pool) that `LISTEN`s on `nanaki_events`, `nanaki_changes` and `nanaki_ops` and reads with `conn.WaitForNotification`. If the connection drops it reconnects with backoff and, once back, emits a synthetic `resync` event to all subscribers (notifications may have been missed) and wakes every local worker once, by calling its handler with an empty payload. A connection can also die without either end noticing (a firewall that forgets it), and one that only waits would then wait forever. After 30 seconds of silence the listener therefore sends a query over it, and reconnects if there is no answer within 10 seconds.
 
 **Broker.** `events.Broker` fans events out to in-process subscribers (SSE connections, the reveal handler). Each subscriber has a buffered channel of 64. A subscriber that falls behind is disconnected rather than blocking the broker.
 
@@ -5349,7 +5365,7 @@ Example line:
 ```
 
 - HTTP: one line per request with method, route template (not the raw path), status, duration, bytes, user ID. Bodies and credential headers are never logged.
-- gRPC hub: session accept, supersede, close (with reason and duration), snapshot summaries. Individual instance updates are logged at `debug`.
+- gRPC hub: session refusal, accept and close (with the reason, such as superseded, and the duration), snapshot summaries. Individual instance updates are logged at `debug`.
 - State machines: every change request and operation transition at `info` with `from` and `to`.
 - Errors are logged once, at the boundary where they are handled, with the wrapped chain.
 
@@ -5593,7 +5609,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 Run by `make test`; they need Docker.
 
 - **Portal + PostgreSQL** (testcontainers): migrations apply cleanly and are idempotent; every sqlc query is exercised; partial unique indexes behave as specified (one unmerged change request per instance, one mutating operation per instance, name uniqueness excluding `deleted` and `rejected`); metric partition creation and bucketed queries; `LISTEN/NOTIFY` fan-out across two in-process "replicas" sharing one database.
-- **Hub + Agent stream** (`bufconn`, in-process): authentication failures; `Hello` validation; snapshot then delta ingest; supersede; heartbeat timeout; command dispatch through to result, including when the result arrives on a different "replica" than the one that dispatched.
+- **Hub + Agent stream.** The Agent's side is tested against a scripted Portal over `bufconn` in a `testing/synctest` bubble, so that backoff and timeouts take no time. The hub is tested against a scripted Agent and PostgreSQL. `test/integration` runs both real sides over loopback TCP. To cover: authentication failures; `Hello` validation; snapshot then delta ingest; supersede; heartbeat timeout; token revocation; command dispatch through to result, including when the result arrives on a different "replica" than the one that dispatched.
 - **API server tests** use `internal/testutil/kubetest`, which starts envtest with the CRDs a test names. It downloads the pinned `kube-apiserver` and `etcd` binaries into `bin/envtest` on first use, so `go test ./...` needs no preparation, and its client refuses unknown fields.
 - **Controller** (envtest): CRD validation rules accept and reject the right objects (including the CEL rules for odd replicas, non-shrinking storage and immutable fields); a `RedisInstance` produces the expected owned objects with owner references and inventory; toggling TLS and service monitors prunes correctly; announce Services are not pruned for live ordinals. envtest runs no workload controllers and no garbage collector, so pods never appear and deletions do not cascade: these tests assert on applied objects and owner references, and rollout behaviour is covered by the pure tests in 20.2 and by e2e.
 - **Engines** (testcontainers with real `redis:8.12` and Dragonfly images): `INFO`, `SLOWLOG`, `CLIENT LIST`, `CONFIG GET/SET`, `FLUSHALL`, `ACL SETUSER default >pw` dual-password behaviour on Redis, `CONFIG SET requirepass` on Dragonfly, and the unsupported-command mapping for `LATENCY` on Dragonfly.
