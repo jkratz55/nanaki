@@ -34,6 +34,7 @@ func TestServeWeb(t *testing.T) {
 		{"/api", "", "no-store", http.StatusNotFound},
 		{"/auth/nothing", "", "no-store", http.StatusNotFound},
 		{"/webhooks/nothing", "", "no-store", http.StatusNotFound},
+		{"/dev/pull-requests", "", "no-store", http.StatusNotFound},
 	} {
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, r.url+test.path, nil)
 		require.NoError(t, err)

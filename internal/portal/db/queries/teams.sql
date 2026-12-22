@@ -15,6 +15,9 @@ ORDER BY teams.name, teams.id;
 -- each.
 SELECT * FROM teams WHERE id = @id FOR UPDATE;
 
+-- name: GetTeam :one
+SELECT * FROM teams WHERE id = @id;
+
 -- name: FindTeam :one
 SELECT * FROM teams WHERE slug = @slug;
 

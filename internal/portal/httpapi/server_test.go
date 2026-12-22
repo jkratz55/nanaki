@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -108,6 +109,12 @@ func (r running) token(email string) string {
 // the answer into target. Every answer has to match the contract.
 func (r running) call(t *testing.T, email, method, path string, body, target any) answer {
 	t.Helper()
+	return r.callWith(t, email, method, path, nil, body, target)
+}
+
+// callWith is call with additional headers.
+func (r running) callWith(t *testing.T, email, method, path string, header http.Header, body, target any) answer {
+	t.Helper()
 	content, isText := body.(string)
 	if body != nil && !isText {
 		encoded, err := json.Marshal(body)
@@ -116,6 +123,7 @@ func (r running) call(t *testing.T, email, method, path string, body, target any
 	}
 	request, err := http.NewRequestWithContext(t.Context(), method, r.url+"/api/v1"+path, strings.NewReader(content))
 	require.NoError(t, err)
+	maps.Copy(request.Header, header)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -215,6 +223,17 @@ func (r running) instance(t *testing.T, name string) apigen.InstanceDetail {
 	path := "/instances/" + list.Items[0].ID.String()
 	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodGet, path, nil, &detail).status)
 	return detail
+}
+
+// provision requests an instance.
+func (r running) provision(t *testing.T, email string, body object) apigen.InstanceChange {
+	t.Helper()
+	var change apigen.InstanceChange
+	var received json.RawMessage
+	require.Equal(t, http.StatusAccepted, r.call(t, email, http.MethodPost, "/instances", body, &received).status, string(received))
+	require.NoError(t, json.Unmarshal(received, &change))
+	require.NotNil(t, change.ChangeRequest)
+	return change
 }
 
 // answer is a response whose body has been read.

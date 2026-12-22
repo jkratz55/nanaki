@@ -16,6 +16,14 @@ const (
 	CodeNameTaken    Code = "name_taken"
 	CodeInvalidState Code = "invalid_state"
 	CodeInvalid      Code = "validation_failed"
+
+	CodeChangeInProgress     Code = "change_in_progress"
+	CodeManifestDrift        Code = "manifest_drift"
+	CodeNotManaged           Code = "not_managed"
+	CodeConfirmationMismatch Code = "confirmation_mismatch"
+	CodeLicenceExceeded      Code = "dragonfly_vcpu_limit_exceeded"
+	CodePreconditionRequired Code = "precondition_required"
+	CodePreconditionFailed   Code = "precondition_failed"
 )
 
 // Codes of field errors, in addition to those of package instancespec.
@@ -41,6 +49,11 @@ func (e *Error) Error() string {
 		lines = append(lines, "  "+field.Error())
 	}
 	return strings.Join(lines, "\n")
+}
+
+// New returns an Error without fields.
+func New(code Code, message string) *Error {
+	return &Error{Code: code, Message: message}
 }
 
 // NotFound returns the Error for something that does not exist, such as "team".

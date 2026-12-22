@@ -54,7 +54,7 @@ func TestSampler_ReachesThePortal(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	createToken(t, store, createCluster(t, store), tokenFile)
 	portal, _ := startPortal(t, store, "portal", "127.0.0.1:0")
-	startInventory(t, restConfig, portal, tokenFile, address)
+	startInventory(t, restConfig, portal, tokenFile, address, false)
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		// One hit and one miss.

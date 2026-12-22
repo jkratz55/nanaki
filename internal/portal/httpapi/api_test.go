@@ -74,6 +74,8 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	} {
 		ok(http.MethodGet, path, nil, http.StatusOK)
 	}
+	ok(http.MethodPut, instance+"/assignment", object{"teamId": team, "costCenterId": nil}, http.StatusOK)
+	callProvisioning(t, r, environment, team, costCenter)
 	ok(http.MethodDelete, "/teams/"+team+"/members/"+user, nil, http.StatusNoContent)
 	ok(http.MethodDelete, "/admin/clusters/"+cluster+"/tokens/"+token, nil, http.StatusNoContent)
 	unused := r.create(t, "/admin/clusters", object{"name": "prod-2", "displayName": "Unused"})
@@ -82,6 +84,36 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	for _, id := range operations(t) {
 		assert.Equal(t, !slices.Contains(laterOperations, id), r.answered[id], id)
 	}
+}
+
+// callProvisioning calls every operation about change requests, and those that lead to one.
+func callProvisioning(t *testing.T, r running, environment, team, costCenter string) {
+	t.Helper()
+	body := redisBody(environment, team, costCenter)
+	created := r.provision(t, administrator, body)
+	instance, change := "/instances/"+created.Instance.ID.String(), "/change-requests/"+created.ChangeRequest.ID.String()
+	r.execute(t, `UPDATE change_requests SET status = 'failed'`)
+	r.execute(t, `UPDATE instances SET status = 'rejected' WHERE managed`)
+	var again, pending apigen.ChangeRequest
+	require.Equal(t, http.StatusAccepted, r.call(t, administrator, http.MethodPost, change+"/retry", nil, &again).status)
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodPost, "/change-requests/"+again.ID.String()+"/cancel", nil, nil).status)
+	r.execute(t, `UPDATE instances SET status = 'ready' WHERE id = '`+created.Instance.ID.String()+`'`)
+	header := http.Header{"If-Match": {*created.Instance.DesiredSpecEtag}}
+	require.Equal(t, http.StatusAccepted, r.callWith(t, administrator, http.MethodPut, instance, header, object{"memoryMb": 8192}, nil).status)
+	r.execute(t, `UPDATE change_requests SET status = 'applied'`)
+	var deletion apigen.InstanceDeletion
+	require.Equal(t, http.StatusAccepted, r.call(t, administrator, http.MethodPost, instance+"/delete", object{"confirmName": body["name"]}, &deletion).status)
+	pending = deletion.ChangeRequest
+	path := "/change-requests/" + pending.ID.String()
+	r.execute(t, `UPDATE change_requests SET status = 'awaiting_approval', requested_by = NULL WHERE id = '`+pending.ID.String()+`'`)
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodPost, path+"/approve", object{}, nil).status)
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodPost, path+"/reject", object{"comment": "no"}, nil).status)
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodGet, path, nil, nil).status)
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodGet, "/change-requests", nil, nil).status)
+	r.execute(t, `UPDATE change_requests SET status = 'applied'`)
+	body["name"] = "another"
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodPost, "/instances/validate", body, nil).status)
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodPost, instance+"/validate", object{"replicas": 5}, nil).status)
 }
 
 func TestRegisterAPI_ProtectsEverythingButTheAuthConfig(t *testing.T) {
@@ -105,7 +137,7 @@ func TestRegisterAPI_ProtectsEverythingButTheAuthConfig(t *testing.T) {
 
 func TestRegisterAPI_LaterOperationsDoNotExist(t *testing.T) {
 	r := start(t)
-	for _, path := range []string{"/change-requests", "/instances/" + uuid.NewString() + "/metrics", "/events", "/admin/audit"} {
+	for _, path := range []string{"/instances/" + uuid.NewString() + "/activity", "/events", "/admin/audit"} {
 		r.refused(t, administrator, http.MethodGet, path, nil, http.StatusNotFound)
 	}
 }

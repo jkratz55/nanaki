@@ -119,3 +119,64 @@ ORDER BY instance_id, (status = 'merged'), merged_at DESC, created_at DESC, id;
 SELECT id, kind, status, created_at FROM operations
 WHERE instance_id = @instance_id AND status IN ('queued', 'dispatched', 'running')
   AND kind IN ('restart', 'flush', 'rotate_credentials');
+
+-- Provisioning -------------------------------------------------------------
+
+-- name: LockInstance :one
+SELECT * FROM instances WHERE id = @id FOR UPDATE;
+
+-- name: LockEnvironmentForUse :exec
+-- Until the transaction ends, the environment stays as it is. The cluster is locked too,
+-- like the foreign key will do it, but before an Agent's report can be waiting for the
+-- same name.
+SELECT 1 FROM environments JOIN clusters ON clusters.id = environments.cluster_id
+WHERE environments.id = @id FOR SHARE OF environments FOR KEY SHARE OF clusters;
+
+-- name: LockTeamForUse :exec
+SELECT 1 FROM teams WHERE id = @id FOR SHARE;
+
+-- name: LockVersionsForUse :exec
+-- Lets others use versions as well, but nobody change one (SPEC §14.9.1).
+SELECT pg_advisory_xact_lock_shared(hashtextextended('nanaki:versions', 0));
+
+-- name: LockDragonflyLicence :exec
+SELECT pg_advisory_xact_lock(hashtextextended('nanaki:dragonfly-vcpus', 0));
+
+-- name: IsInstanceNameTaken :one
+-- By a managed instance of the cluster, or by any in the namespace (SPEC §6.2 rule 3).
+SELECT EXISTS (
+  SELECT 1 FROM instances
+  WHERE cluster_id = @cluster_id AND name = @name AND (managed OR namespace = @namespace)
+    AND status NOT IN ('deleted', 'rejected')
+);
+
+-- name: InsertManagedInstance :one
+-- Returns no row if the name is taken.
+INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source,
+  cost_center_id, status, desired_spec, version, memory_mb, replicas, vcpus, created_by)
+VALUES (@id, @cluster_id, @environment_id, @namespace, @name, @engine, @resource_kind, true, @team_id, 'spec',
+  @cost_center_id, 'requested', @desired_spec, @version, @memory_mb, @replicas, @vcpus, @created_by)
+ON CONFLICT DO NOTHING RETURNING *;
+
+-- name: UpdateDesiredInstance :exec
+UPDATE instances SET status = @status, desired_spec = @desired_spec, render_inputs = @render_inputs, git_path = @git_path,
+  git_commit = @git_commit, git_present = @git_present, manifest_drift = @manifest_drift, version = @version,
+  memory_mb = @memory_mb, replicas = @replicas, vcpus = @vcpus, team_id = @team_id, team_source = @team_source,
+  cost_center_id = @cost_center_id, deleted_at = @deleted_at, updated_at = now()
+WHERE id = @id;
+
+-- name: ListDragonflyUsage :many
+-- What live Dragonfly instances take of the licence. One that is only requested is left
+-- out, because ListPendingDragonflyChanges has it.
+SELECT instances.id, instances.version, instances.vcpus FROM instances
+WHERE instances.engine = 'dragonfly' AND instances.vcpus IS NOT NULL AND instances.status NOT IN ('deleted', 'rejected')
+  AND NOT EXISTS (SELECT 1 FROM change_requests c
+    WHERE c.instance_id = instances.id AND c.type = 'create' AND c.status IN ('pending', 'pr_open', 'awaiting_approval'));
+
+-- name: ListPendingDragonflyChanges :many
+SELECT c.spec_before, c.spec_after FROM change_requests c JOIN instances i ON i.id = c.instance_id
+WHERE i.engine = 'dragonfly' AND c.type IN ('create', 'update') AND c.status IN ('pending', 'pr_open', 'awaiting_approval');
+
+-- name: AssignInstance :exec
+UPDATE instances SET team_id = @team_id, team_source = @team_source, cost_center_id = @cost_center_id, updated_at = now()
+WHERE id = @id;

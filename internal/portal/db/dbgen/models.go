@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jkratz55/nanaki/internal/instancespec"
+	"github.com/jkratz55/nanaki/internal/manifest"
 )
 
 type AuditLog struct {
@@ -39,7 +40,7 @@ type ChangeRequest struct {
 	MergePolicy          string
 	SpecBefore           *instancespec.InstanceSpec
 	SpecAfter            *instancespec.InstanceSpec
-	RenderInputs         []byte
+	RenderInputs         *manifest.RenderInputs
 	OverwriteManualEdits bool
 	Reason               string
 	RequestedBy          *string
@@ -69,6 +70,7 @@ type ChangeRequest struct {
 	MergedAt             *time.Time
 	AppliedAt            *time.Time
 	ClosedAt             *time.Time
+	Conflicts            int32
 }
 
 type Cluster struct {
@@ -172,7 +174,7 @@ type Instance struct {
 	CostCenterID     *string
 	Status           string
 	DesiredSpec      *instancespec.InstanceSpec
-	RenderInputs     []byte
+	RenderInputs     *manifest.RenderInputs
 	GitPath          *string
 	GitCommit        *string
 	GitPresent       bool

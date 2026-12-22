@@ -49,13 +49,14 @@ func (r redirect) Resolve(ctx context.Context, instance *agentpb.Instance) (acce
 }
 
 // startInventory runs an Agent that watches a cluster. It finds the servers of all
-// instances at engine, which may be empty.
-func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engine string) (stop func()) {
+// instances at engine, which may be empty. dragonflies says whether the cluster has the
+// Dragonfly operator.
+func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engine string, dragonflies bool) (stop func()) {
 	t.Helper()
 	registry, settings, logger := prometheus.NewRegistry(), agentconfig.Default(), zaptest.NewLogger(t).Named("agent")
 	outbox := stream.NewOutbox(registry)
 	instances, err := inventory.New(settings, inventory.Dependencies{
-		Kubernetes: cluster, Capabilities: inventory.Capabilities{RedisInstances: true}, Outbox: outbox, Metrics: registry, Logger: logger,
+		Kubernetes: cluster, Capabilities: inventory.Capabilities{RedisInstances: true, Dragonflies: dragonflies}, Outbox: outbox, Metrics: registry, Logger: logger,
 	})
 	require.NoError(t, err)
 	live, err := client.New(cluster, client.Options{})
@@ -139,7 +140,7 @@ func TestInventory_ReachesThePortal(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	createToken(t, store, createCluster(t, store), tokenFile)
 	address, _ := startPortal(t, store, "portal", "127.0.0.1:0")
-	stopAgent := startInventory(t, restConfig, address, tokenFile, "")
+	stopAgent := startInventory(t, restConfig, address, tokenFile, "", false)
 	expect := func(want map[string]string) {
 		t.Helper()
 		require.EventuallyWithT(t, func(c *assert.CollectT) { assert.Equal(c, want, statuses(c, t.Context(), store)) }, patience, patience/200)
@@ -155,6 +156,6 @@ func TestInventory_ReachesThePortal(t *testing.T) {
 	stopAgent()
 	require.NoError(t, kube.Delete(t.Context(), first))
 	require.NoError(t, kube.Create(t.Context(), instance("b")))
-	startInventory(t, restConfig, address, tokenFile, "")
+	startInventory(t, restConfig, address, tokenFile, "", false)
 	expect(map[string]string{"legacy/old-redis-ha": "deleted", "redis/a": "deleted", "redis/b": "provisioning"})
 }

@@ -33,7 +33,8 @@ type Dependencies struct {
 	Authenticator *auth.Authenticator
 	Login         *auth.LoginHandler
 	Metrics       prometheus.Registerer
-	Web           fs.FS // the built web application; nil if there is none
+	Web           fs.FS        // the built web application; nil if there is none
+	Development   http.Handler // of everything below /dev, where nobody has to sign in; nil except in devMode
 	Logger        *zap.Logger
 }
 
@@ -67,6 +68,9 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 		router.Use(serveWeb(dependencies.Web))
 	}
 	dependencies.Login.Register(router.Group("/auth", loginLimit.middleware(byAddress)), dependencies.Authenticator.Middleware)
+	if dependencies.Development != nil {
+		router.Any("/dev/*", echo.WrapHandler(dependencies.Development))
+	}
 	(&webhookHandler{settings: settings.GitOps, store: dependencies.Store, logger: logger}).register(router)
 	if err := registerAPI(router, newAPI(settings, dependencies.Store), dependencies.Authenticator.Middleware); err != nil {
 		return nil, err

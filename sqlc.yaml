@@ -20,7 +20,7 @@ sql:
           - {db_type: citext, go_type: string}
           - {db_type: timestamptz, go_type: time.Time}
           - {db_type: timestamptz, nullable: true, go_type: {import: time, type: Time, pointer: true}}
-          # Types that are defined once, in internal/instancespec.
+          # Types that are defined once, in internal/instancespec and internal/manifest.
           - column: versions.engine
             go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: Engine}
           - column: versions.status
@@ -37,6 +37,10 @@ sql:
             go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: EnvironmentSettings}
           - column: instances.desired_spec
             go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: InstanceSpec, pointer: true}
+          - column: instances.render_inputs
+            go_type: {import: github.com/jkratz55/nanaki/internal/manifest, type: RenderInputs, pointer: true}
+          - column: change_requests.render_inputs
+            go_type: {import: github.com/jkratz55/nanaki/internal/manifest, type: RenderInputs, pointer: true}
           - column: change_requests.spec_before
             go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: InstanceSpec, pointer: true}
           - column: change_requests.spec_after

@@ -61,6 +61,18 @@ Argo CD a small program that applies what is in it. Keep it running next to the 
 go run ./tools/devsync
 ```
 
+Pull requests are merged at once unless the environment's `mergePolicy` is `approval`.
+Then `admin@example.com` approves in Nanaki, or on the Git host, for which there is this
+stand-in without sign-in (the other actions are `needs-work`, `merge` and `decline`):
+
+```bash
+curl http://localhost:8080/dev/pull-requests
+```
+
+```bash
+curl -X POST 'http://localhost:8080/dev/pull-requests/1/approve?user=admin@example.com'
+```
+
 Your own kubeconfig is neither used nor changed. To look into the cluster:
 
 ```bash

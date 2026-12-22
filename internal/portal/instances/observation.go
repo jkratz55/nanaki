@@ -16,8 +16,11 @@ type kind struct {
 	engine instancespec.Engine
 }
 
+// KindRedisInstance is the resource kind of a managed Redis instance.
+const KindRedisInstance = "redis_instance"
+
 var kinds = map[agentpb.ResourceKind]kind{
-	agentpb.ResourceKind_RESOURCE_KIND_REDIS_INSTANCE:   {"redis_instance", instancespec.EngineRedis},
+	agentpb.ResourceKind_RESOURCE_KIND_REDIS_INSTANCE:   {KindRedisInstance, instancespec.EngineRedis},
 	agentpb.ResourceKind_RESOURCE_KIND_REDIS_HA_RELEASE: {"redis_ha_release", instancespec.EngineRedis},
 	agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY:        {"dragonfly", instancespec.EngineDragonfly},
 }

@@ -270,22 +270,17 @@ func assignTeam(ctx context.Context, tx *db.Tx, row *dbgen.Instance, slug string
 // store derives the status and writes and announces the row if it differs from before.
 // observed is what next.Observed holds.
 func (r *Recorder) store(ctx context.Context, tx *db.Tx, before, next dbgen.Instance, observed *agentpb.Instance) error {
-	state := State{Deleted: next.DeletedAt != nil, Managed: next.Managed, EverObserved: true, Observed: observed}
-	mergedChange := false
-	if next.Managed {
-		changes, err := tx.SummarizeChanges(ctx, next.ID)
-		if err != nil {
-			return err
-		}
-		state.CreateRequest, state.DeleteMerged, mergedChange = changes.CreateStatus, changes.DeleteMerged, changes.AnyMerged
+	status, hasMerged, err := currentStatus(ctx, tx, next, true, observed)
+	if err != nil {
+		return err
 	}
-	next.Status = string(DeriveStatus(state))
+	next.Status = string(status)
 	if reflect.DeepEqual(before, next) {
 		return nil
 	}
 	now := time.Now()
 	next.ObservedAt = &now
-	err := tx.UpdateObservedInstance(ctx, dbgen.UpdateObservedInstanceParams{
+	err = tx.UpdateObservedInstance(ctx, dbgen.UpdateObservedInstanceParams{
 		ID: next.ID, Status: next.Status, Observed: next.Observed, ObservedUID: next.ObservedUID, ObservedAt: next.ObservedAt,
 		ObservedChangeID: next.ObservedChangeID, FirstReadyAt: next.FirstReadyAt, Version: next.Version, MemoryMb: next.MemoryMb,
 		Replicas: next.Replicas, Vcpus: next.Vcpus, TeamID: next.TeamID, TeamSource: next.TeamSource, DeletedAt: next.DeletedAt,
@@ -297,26 +292,14 @@ func (r *Recorder) store(ctx context.Context, tx *db.Tx, before, next dbgen.Inst
 		r.logger.Info("instance status changed", logging.InstanceID(next.ID), logging.Instance(next.Namespace, next.Name),
 			zap.String("from", before.Status), zap.String("to", next.Status))
 	}
-	if err := r.announce(ctx, tx, before, next); err != nil || !mergedChange {
+	if err := announce(ctx, tx, before, next); err != nil || !hasMerged {
 		return err
 	}
 	// This may be what the GitOps worker is waiting for.
+	if _, err := tx.HastenMergedChanges(ctx, next.ID); err != nil {
+		return err
+	}
 	return events.Notify(ctx, tx.Queries, events.ChannelChanges, "")
-}
-
-// announce tells the instance's team, and the one that has just lost it.
-func (r *Recorder) announce(ctx context.Context, tx *db.Tx, before, next dbgen.Instance) error {
-	teams := []string{value(next.TeamID)}
-	if old := value(before.TeamID); old != "" && old != teams[0] {
-		teams = append(teams, old)
-	}
-	for _, team := range teams {
-		event := events.Event{Type: events.InstanceUpdated, ID: next.ID, TeamID: team, ClusterID: r.clusterID}
-		if err := events.Publish(ctx, tx, event); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // optional returns nil for a text that is empty.

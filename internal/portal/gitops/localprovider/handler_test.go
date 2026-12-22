@@ -54,6 +54,11 @@ func TestHandler(t *testing.T) {
 	assert.Equal(t, "1", remote.Git("show", "main:b"))
 	assert.Equal(t, http.StatusNoContent, send(http.MethodPost, "/dev/pull-requests/2/decline").Code)
 
+	single := send(http.MethodGet, "/dev/pull-requests/2")
+	assert.Equal(t, http.StatusOK, single.Code)
+	assert.Contains(t, single.Body.String(), `"State":"DECLINED"`)
+	assert.Equal(t, http.StatusNotFound, send(http.MethodGet, "/dev/pull-requests/9").Code)
+
 	list := send(http.MethodGet, "/dev/pull-requests")
 	assert.Equal(t, http.StatusOK, list.Code)
 	assert.Contains(t, list.Body.String(), `"State":"DECLINED"`)

@@ -7,7 +7,358 @@ package dbgen
 
 import (
 	"context"
+
+	"github.com/jkratz55/nanaki/internal/instancespec"
+	"github.com/jkratz55/nanaki/internal/manifest"
 )
+
+const approveChangeRequest = `-- name: ApproveChangeRequest :one
+
+UPDATE change_requests SET approved_by = $1::uuid, approved_at = now(), approval_source = 'portal',
+  decision_comment = $2, next_attempt_at = now(), updated_at = now()
+WHERE id = $3 AND status = 'awaiting_approval' AND approved_at IS NULL AND requested_action IS NULL RETURNING id
+`
+
+type ApproveChangeRequestParams struct {
+	ApprovedBy string
+	Comment    *string
+	ID         string
+}
+
+// Decisions ----------------------------------------------------------------
+// Each returns no row if it is too late.
+func (q *Queries) ApproveChangeRequest(ctx context.Context, arg ApproveChangeRequestParams) (string, error) {
+	row := q.db.QueryRow(ctx, approveChangeRequest, arg.ApprovedBy, arg.Comment, arg.ID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const cancelChangeRequest = `-- name: CancelChangeRequest :one
+UPDATE change_requests SET requested_action = 'cancel', requested_action_at = now(), decided_by = $1::uuid,
+  next_attempt_at = now(), updated_at = now()
+WHERE id = $2 AND status IN ('pending', 'pr_open', 'awaiting_approval') AND requested_action IS NULL RETURNING id
+`
+
+type CancelChangeRequestParams struct {
+	DecidedBy string
+	ID        string
+}
+
+func (q *Queries) CancelChangeRequest(ctx context.Context, arg CancelChangeRequestParams) (string, error) {
+	row := q.db.QueryRow(ctx, cancelChangeRequest, arg.DecidedBy, arg.ID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const cancelUntouchedChangeRequest = `-- name: CancelUntouchedChangeRequest :one
+UPDATE change_requests SET status = 'cancelled', decided_by = $1::uuid, closed_at = now(), updated_at = now()
+WHERE id = $2 AND status = 'pending' AND branch IS NULL AND requested_action IS NULL
+  AND (locked_until IS NULL OR locked_until < now()) RETURNING id
+`
+
+type CancelUntouchedChangeRequestParams struct {
+	DecidedBy string
+	ID        string
+}
+
+// For one that the worker has not started with, so that there is nothing in Git yet.
+func (q *Queries) CancelUntouchedChangeRequest(ctx context.Context, arg CancelUntouchedChangeRequestParams) (string, error) {
+	row := q.db.QueryRow(ctx, cancelUntouchedChangeRequest, arg.DecidedBy, arg.ID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const claimChangeRequest = `-- name: ClaimChangeRequest :one
+
+UPDATE change_requests SET locked_by = $1::text, locked_until = now() + make_interval(secs => $2::float8),
+  next_attempt_at = now() + interval '1 day'
+WHERE id = (
+  SELECT id FROM change_requests
+  WHERE status IN ('pending', 'pr_open', 'awaiting_approval', 'merged')
+    AND ((locked_until IS NULL AND next_attempt_at <= now()) OR locked_until < now())
+  ORDER BY (requested_action IS NULL), next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+) RETURNING id, instance_id, type, source, status, merge_policy, spec_before, spec_after, render_inputs, overwrite_manual_edits, reason, requested_by, branch, base_commit, commit_sha, merge_commit, pr_id, pr_url, pr_version, merge_blocked_reason, approved_by, approved_at, approval_source, bitbucket_approver, decided_by, decision_comment, requested_action, requested_action_at, attempts, next_attempt_at, locked_by, locked_until, error, created_at, updated_at, merged_at, applied_at, closed_at, conflicts
+`
+
+type ClaimChangeRequestParams struct {
+	LockedBy     string
+	LeaseSeconds float64
+}
+
+// The GitOps worker --------------------------------------------------------
+// Takes the change request that has waited for longest, but those first that somebody wants
+// to be withdrawn. While it is claimed, next_attempt_at is far away. Whoever brings it
+// forward in the meantime is thus not overlooked when it is released.
+func (q *Queries) ClaimChangeRequest(ctx context.Context, arg ClaimChangeRequestParams) (ChangeRequest, error) {
+	row := q.db.QueryRow(ctx, claimChangeRequest, arg.LockedBy, arg.LeaseSeconds)
+	var i ChangeRequest
+	err := row.Scan(
+		&i.ID,
+		&i.InstanceID,
+		&i.Type,
+		&i.Source,
+		&i.Status,
+		&i.MergePolicy,
+		&i.SpecBefore,
+		&i.SpecAfter,
+		&i.RenderInputs,
+		&i.OverwriteManualEdits,
+		&i.Reason,
+		&i.RequestedBy,
+		&i.Branch,
+		&i.BaseCommit,
+		&i.CommitSha,
+		&i.MergeCommit,
+		&i.PRID,
+		&i.PRURL,
+		&i.PRVersion,
+		&i.MergeBlockedReason,
+		&i.ApprovedBy,
+		&i.ApprovedAt,
+		&i.ApprovalSource,
+		&i.BitbucketApprover,
+		&i.DecidedBy,
+		&i.DecisionComment,
+		&i.RequestedAction,
+		&i.RequestedActionAt,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LockedBy,
+		&i.LockedUntil,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.MergedAt,
+		&i.AppliedAt,
+		&i.ClosedAt,
+		&i.Conflicts,
+	)
+	return i, err
+}
+
+const countChangeRequests = `-- name: CountChangeRequests :one
+SELECT count(*)
+FROM change_requests JOIN instances ON instances.id = change_requests.instance_id
+WHERE ($1::boolean OR instances.team_id = ANY($2::uuid[]))
+  AND ($3::text[] IS NULL OR change_requests.status = ANY($3))
+  AND ($4::uuid IS NULL OR change_requests.instance_id = $4)
+  AND ($5::uuid IS NULL OR instances.team_id = $5)
+  AND ($6::uuid IS NULL OR instances.environment_id = $6)
+  AND ($7::uuid IS NULL OR change_requests.requested_by = $7)
+  AND (NOT $8::boolean OR (change_requests.status = 'awaiting_approval' AND change_requests.approved_at IS NULL
+    AND change_requests.requested_action IS NULL
+    AND ($9::uuid IS NULL OR change_requests.requested_by IS DISTINCT FROM $9)))
+`
+
+type CountChangeRequestsParams struct {
+	Everything     bool
+	ViewerTeams    []string
+	Statuses       []string
+	InstanceID     *string
+	TeamID         *string
+	EnvironmentID  *string
+	RequestedBy    *string
+	Approvable     bool
+	NotRequestedBy *string
+}
+
+// The filters are those of ListChangeRequests.
+func (q *Queries) CountChangeRequests(ctx context.Context, arg CountChangeRequestsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countChangeRequests,
+		arg.Everything,
+		arg.ViewerTeams,
+		arg.Statuses,
+		arg.InstanceID,
+		arg.TeamID,
+		arg.EnvironmentID,
+		arg.RequestedBy,
+		arg.Approvable,
+		arg.NotRequestedBy,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countChangesInProgress = `-- name: CountChangesInProgress :many
+SELECT status, count(*) FROM change_requests
+WHERE status IN ('pending', 'pr_open', 'awaiting_approval', 'merged') GROUP BY status
+`
+
+type CountChangesInProgressRow struct {
+	Status string
+	Count  int64
+}
+
+func (q *Queries) CountChangesInProgress(ctx context.Context) ([]CountChangesInProgressRow, error) {
+	rows, err := q.db.Query(ctx, countChangesInProgress)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountChangesInProgressRow{}
+	for rows.Next() {
+		var i CountChangesInProgressRow
+		if err := rows.Scan(&i.Status, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findChangeStatus = `-- name: FindChangeStatus :one
+SELECT status FROM change_requests WHERE id = $1
+`
+
+func (q *Queries) FindChangeStatus(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, findChangeStatus, id)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
+const getChangeRequest = `-- name: GetChangeRequest :one
+
+SELECT change_requests.id, change_requests.instance_id, change_requests.type, change_requests.source, change_requests.status, change_requests.merge_policy, change_requests.spec_before, change_requests.spec_after, change_requests.render_inputs, change_requests.overwrite_manual_edits, change_requests.reason, change_requests.requested_by, change_requests.branch, change_requests.base_commit, change_requests.commit_sha, change_requests.merge_commit, change_requests.pr_id, change_requests.pr_url, change_requests.pr_version, change_requests.merge_blocked_reason, change_requests.approved_by, change_requests.approved_at, change_requests.approval_source, change_requests.bitbucket_approver, change_requests.decided_by, change_requests.decision_comment, change_requests.requested_action, change_requests.requested_action_at, change_requests.attempts, change_requests.next_attempt_at, change_requests.locked_by, change_requests.locked_until, change_requests.error, change_requests.created_at, change_requests.updated_at, change_requests.merged_at, change_requests.applied_at, change_requests.closed_at, change_requests.conflicts, instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at,
+  requester.email AS requester_email, requester.display_name AS requester_name, approver.email AS approver_email
+FROM change_requests
+  JOIN instances ON instances.id = change_requests.instance_id
+  LEFT JOIN users requester ON requester.id = change_requests.requested_by
+  LEFT JOIN users approver ON approver.id = change_requests.approved_by
+WHERE change_requests.id = $1
+`
+
+type GetChangeRequestRow struct {
+	ChangeRequest  ChangeRequest
+	Instance       Instance
+	RequesterEmail *string
+	RequesterName  *string
+	ApproverEmail  *string
+}
+
+// Reading ------------------------------------------------------------------
+func (q *Queries) GetChangeRequest(ctx context.Context, id string) (GetChangeRequestRow, error) {
+	row := q.db.QueryRow(ctx, getChangeRequest, id)
+	var i GetChangeRequestRow
+	err := row.Scan(
+		&i.ChangeRequest.ID,
+		&i.ChangeRequest.InstanceID,
+		&i.ChangeRequest.Type,
+		&i.ChangeRequest.Source,
+		&i.ChangeRequest.Status,
+		&i.ChangeRequest.MergePolicy,
+		&i.ChangeRequest.SpecBefore,
+		&i.ChangeRequest.SpecAfter,
+		&i.ChangeRequest.RenderInputs,
+		&i.ChangeRequest.OverwriteManualEdits,
+		&i.ChangeRequest.Reason,
+		&i.ChangeRequest.RequestedBy,
+		&i.ChangeRequest.Branch,
+		&i.ChangeRequest.BaseCommit,
+		&i.ChangeRequest.CommitSha,
+		&i.ChangeRequest.MergeCommit,
+		&i.ChangeRequest.PRID,
+		&i.ChangeRequest.PRURL,
+		&i.ChangeRequest.PRVersion,
+		&i.ChangeRequest.MergeBlockedReason,
+		&i.ChangeRequest.ApprovedBy,
+		&i.ChangeRequest.ApprovedAt,
+		&i.ChangeRequest.ApprovalSource,
+		&i.ChangeRequest.BitbucketApprover,
+		&i.ChangeRequest.DecidedBy,
+		&i.ChangeRequest.DecisionComment,
+		&i.ChangeRequest.RequestedAction,
+		&i.ChangeRequest.RequestedActionAt,
+		&i.ChangeRequest.Attempts,
+		&i.ChangeRequest.NextAttemptAt,
+		&i.ChangeRequest.LockedBy,
+		&i.ChangeRequest.LockedUntil,
+		&i.ChangeRequest.Error,
+		&i.ChangeRequest.CreatedAt,
+		&i.ChangeRequest.UpdatedAt,
+		&i.ChangeRequest.MergedAt,
+		&i.ChangeRequest.AppliedAt,
+		&i.ChangeRequest.ClosedAt,
+		&i.ChangeRequest.Conflicts,
+		&i.Instance.ID,
+		&i.Instance.ClusterID,
+		&i.Instance.EnvironmentID,
+		&i.Instance.Namespace,
+		&i.Instance.Name,
+		&i.Instance.Engine,
+		&i.Instance.ResourceKind,
+		&i.Instance.Managed,
+		&i.Instance.TeamID,
+		&i.Instance.TeamSource,
+		&i.Instance.CostCenterID,
+		&i.Instance.Status,
+		&i.Instance.DesiredSpec,
+		&i.Instance.RenderInputs,
+		&i.Instance.GitPath,
+		&i.Instance.GitCommit,
+		&i.Instance.GitPresent,
+		&i.Instance.ManifestDrift,
+		&i.Instance.Observed,
+		&i.Instance.ObservedUID,
+		&i.Instance.ObservedAt,
+		&i.Instance.ObservedChangeID,
+		&i.Instance.FirstReadyAt,
+		&i.Instance.Version,
+		&i.Instance.MemoryMb,
+		&i.Instance.Replicas,
+		&i.Instance.Vcpus,
+		&i.Instance.CreatedBy,
+		&i.Instance.CreatedAt,
+		&i.Instance.UpdatedAt,
+		&i.Instance.DeletedAt,
+		&i.RequesterEmail,
+		&i.RequesterName,
+		&i.ApproverEmail,
+	)
+	return i, err
+}
+
+const getClusterName = `-- name: GetClusterName :one
+SELECT name FROM clusters WHERE id = $1
+`
+
+func (q *Queries) GetClusterName(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, getClusterName, id)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
+const getUserEmail = `-- name: GetUserEmail :one
+SELECT email FROM users WHERE id = $1
+`
+
+func (q *Queries) GetUserEmail(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, getUserEmail, id)
+	var email string
+	err := row.Scan(&email)
+	return email, err
+}
+
+const hasOpenChange = `-- name: HasOpenChange :one
+SELECT EXISTS (
+  SELECT 1 FROM change_requests WHERE instance_id = $1 AND status IN ('pending', 'pr_open', 'awaiting_approval')
+)
+`
+
+func (q *Queries) HasOpenChange(ctx context.Context, instanceID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOpenChange, instanceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
 
 const hastenChangeRequest = `-- name: HastenChangeRequest :execrows
 UPDATE change_requests SET next_attempt_at = now()
@@ -23,6 +374,307 @@ func (q *Queries) HastenChangeRequest(ctx context.Context, prID int64) (int64, e
 	return result.RowsAffected(), nil
 }
 
+const hastenMergedChanges = `-- name: HastenMergedChanges :execrows
+UPDATE change_requests SET next_attempt_at = now() WHERE instance_id = $1 AND status = 'merged'
+`
+
+// Lets the GitOps worker find out at once whether changes of an instance have arrived.
+func (q *Queries) HastenMergedChanges(ctx context.Context, instanceID string) (int64, error) {
+	result, err := q.db.Exec(ctx, hastenMergedChanges, instanceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertChangeRequest = `-- name: InsertChangeRequest :one
+
+INSERT INTO change_requests (id, instance_id, type, status, merge_policy, spec_before, spec_after, overwrite_manual_edits,
+  reason, requested_by)
+VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7,
+  $8, $9)
+ON CONFLICT DO NOTHING RETURNING id
+`
+
+type InsertChangeRequestParams struct {
+	ID                   string
+	InstanceID           string
+	Type                 string
+	MergePolicy          string
+	SpecBefore           *instancespec.InstanceSpec
+	SpecAfter            *instancespec.InstanceSpec
+	OverwriteManualEdits bool
+	Reason               string
+	RequestedBy          *string
+}
+
+// Requests -----------------------------------------------------------------
+// Returns no row if the instance has a change request that waits to be merged.
+func (q *Queries) InsertChangeRequest(ctx context.Context, arg InsertChangeRequestParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertChangeRequest,
+		arg.ID,
+		arg.InstanceID,
+		arg.Type,
+		arg.MergePolicy,
+		arg.SpecBefore,
+		arg.SpecAfter,
+		arg.OverwriteManualEdits,
+		arg.Reason,
+		arg.RequestedBy,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const isMergedLater = `-- name: IsMergedLater :one
+SELECT EXISTS (
+  SELECT 1 FROM change_requests c JOIN change_requests l ON l.instance_id = c.instance_id
+  WHERE c.id = $1 AND l.id = $2 AND l.merged_at >= c.merged_at
+)
+`
+
+type IsMergedLaterParams struct {
+	ID    string
+	Later string
+}
+
+// Whether later is a change request of the same instance that was merged after id was, or
+// is the same one.
+func (q *Queries) IsMergedLater(ctx context.Context, arg IsMergedLaterParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isMergedLater, arg.ID, arg.Later)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const listChangeRequests = `-- name: ListChangeRequests :many
+SELECT change_requests.id, change_requests.instance_id, change_requests.type, change_requests.source, change_requests.status, change_requests.merge_policy, change_requests.spec_before, change_requests.spec_after, change_requests.render_inputs, change_requests.overwrite_manual_edits, change_requests.reason, change_requests.requested_by, change_requests.branch, change_requests.base_commit, change_requests.commit_sha, change_requests.merge_commit, change_requests.pr_id, change_requests.pr_url, change_requests.pr_version, change_requests.merge_blocked_reason, change_requests.approved_by, change_requests.approved_at, change_requests.approval_source, change_requests.bitbucket_approver, change_requests.decided_by, change_requests.decision_comment, change_requests.requested_action, change_requests.requested_action_at, change_requests.attempts, change_requests.next_attempt_at, change_requests.locked_by, change_requests.locked_until, change_requests.error, change_requests.created_at, change_requests.updated_at, change_requests.merged_at, change_requests.applied_at, change_requests.closed_at, change_requests.conflicts, instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at,
+  requester.email AS requester_email, requester.display_name AS requester_name, approver.email AS approver_email
+FROM change_requests
+  JOIN instances ON instances.id = change_requests.instance_id
+  LEFT JOIN users requester ON requester.id = change_requests.requested_by
+  LEFT JOIN users approver ON approver.id = change_requests.approved_by
+WHERE ($1::boolean OR instances.team_id = ANY($2::uuid[]))
+  AND ($3::text[] IS NULL OR change_requests.status = ANY($3))
+  AND ($4::uuid IS NULL OR change_requests.instance_id = $4)
+  AND ($5::uuid IS NULL OR instances.team_id = $5)
+  AND ($6::uuid IS NULL OR instances.environment_id = $6)
+  AND ($7::uuid IS NULL OR change_requests.requested_by = $7)
+  AND (NOT $8::boolean OR (change_requests.status = 'awaiting_approval' AND change_requests.approved_at IS NULL
+    AND change_requests.requested_action IS NULL
+    AND ($9::uuid IS NULL OR change_requests.requested_by IS DISTINCT FROM $9)))
+ORDER BY
+  CASE WHEN $10::boolean THEN change_requests.created_at END,
+  change_requests.created_at DESC, change_requests.id
+LIMIT $12 OFFSET $11
+`
+
+type ListChangeRequestsParams struct {
+	Everything     bool
+	ViewerTeams    []string
+	Statuses       []string
+	InstanceID     *string
+	TeamID         *string
+	EnvironmentID  *string
+	RequestedBy    *string
+	Approvable     bool
+	NotRequestedBy *string
+	OldestFirst    bool
+	Skip           int32
+	MaxRows        int32
+}
+
+type ListChangeRequestsRow struct {
+	ChangeRequest  ChangeRequest
+	Instance       Instance
+	RequesterEmail *string
+	RequesterName  *string
+	ApproverEmail  *string
+}
+
+// Those that the filters match and the viewer may see. approvable selects those that wait
+// for a decision, and not_requested_by leaves out those that the viewer may not decide about.
+func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequestsParams) ([]ListChangeRequestsRow, error) {
+	rows, err := q.db.Query(ctx, listChangeRequests,
+		arg.Everything,
+		arg.ViewerTeams,
+		arg.Statuses,
+		arg.InstanceID,
+		arg.TeamID,
+		arg.EnvironmentID,
+		arg.RequestedBy,
+		arg.Approvable,
+		arg.NotRequestedBy,
+		arg.OldestFirst,
+		arg.Skip,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListChangeRequestsRow{}
+	for rows.Next() {
+		var i ListChangeRequestsRow
+		if err := rows.Scan(
+			&i.ChangeRequest.ID,
+			&i.ChangeRequest.InstanceID,
+			&i.ChangeRequest.Type,
+			&i.ChangeRequest.Source,
+			&i.ChangeRequest.Status,
+			&i.ChangeRequest.MergePolicy,
+			&i.ChangeRequest.SpecBefore,
+			&i.ChangeRequest.SpecAfter,
+			&i.ChangeRequest.RenderInputs,
+			&i.ChangeRequest.OverwriteManualEdits,
+			&i.ChangeRequest.Reason,
+			&i.ChangeRequest.RequestedBy,
+			&i.ChangeRequest.Branch,
+			&i.ChangeRequest.BaseCommit,
+			&i.ChangeRequest.CommitSha,
+			&i.ChangeRequest.MergeCommit,
+			&i.ChangeRequest.PRID,
+			&i.ChangeRequest.PRURL,
+			&i.ChangeRequest.PRVersion,
+			&i.ChangeRequest.MergeBlockedReason,
+			&i.ChangeRequest.ApprovedBy,
+			&i.ChangeRequest.ApprovedAt,
+			&i.ChangeRequest.ApprovalSource,
+			&i.ChangeRequest.BitbucketApprover,
+			&i.ChangeRequest.DecidedBy,
+			&i.ChangeRequest.DecisionComment,
+			&i.ChangeRequest.RequestedAction,
+			&i.ChangeRequest.RequestedActionAt,
+			&i.ChangeRequest.Attempts,
+			&i.ChangeRequest.NextAttemptAt,
+			&i.ChangeRequest.LockedBy,
+			&i.ChangeRequest.LockedUntil,
+			&i.ChangeRequest.Error,
+			&i.ChangeRequest.CreatedAt,
+			&i.ChangeRequest.UpdatedAt,
+			&i.ChangeRequest.MergedAt,
+			&i.ChangeRequest.AppliedAt,
+			&i.ChangeRequest.ClosedAt,
+			&i.ChangeRequest.Conflicts,
+			&i.Instance.ID,
+			&i.Instance.ClusterID,
+			&i.Instance.EnvironmentID,
+			&i.Instance.Namespace,
+			&i.Instance.Name,
+			&i.Instance.Engine,
+			&i.Instance.ResourceKind,
+			&i.Instance.Managed,
+			&i.Instance.TeamID,
+			&i.Instance.TeamSource,
+			&i.Instance.CostCenterID,
+			&i.Instance.Status,
+			&i.Instance.DesiredSpec,
+			&i.Instance.RenderInputs,
+			&i.Instance.GitPath,
+			&i.Instance.GitCommit,
+			&i.Instance.GitPresent,
+			&i.Instance.ManifestDrift,
+			&i.Instance.Observed,
+			&i.Instance.ObservedUID,
+			&i.Instance.ObservedAt,
+			&i.Instance.ObservedChangeID,
+			&i.Instance.FirstReadyAt,
+			&i.Instance.Version,
+			&i.Instance.MemoryMb,
+			&i.Instance.Replicas,
+			&i.Instance.Vcpus,
+			&i.Instance.CreatedBy,
+			&i.Instance.CreatedAt,
+			&i.Instance.UpdatedAt,
+			&i.Instance.DeletedAt,
+			&i.RequesterEmail,
+			&i.RequesterName,
+			&i.ApproverEmail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsersByEmail = `-- name: ListUsersByEmail :many
+SELECT id, subject, email, display_name, is_admin, created_at, last_login_at FROM users WHERE email = ANY($1::citext[])
+`
+
+func (q *Queries) ListUsersByEmail(ctx context.Context, emails []string) ([]User, error) {
+	rows, err := q.db.Query(ctx, listUsersByEmail, emails)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []User{}
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.Email,
+			&i.DisplayName,
+			&i.IsAdmin,
+			&i.CreatedAt,
+			&i.LastLoginAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const mayStillMerge = `-- name: MayStillMerge :one
+SELECT EXISTS (
+  SELECT 1 FROM change_requests
+  WHERE id = $1 AND status = $2 AND locked_by = $3::text AND locked_until > now() AND requested_action IS NULL
+)
+`
+
+type MayStillMergeParams struct {
+	ID       string
+	Status   string
+	LockedBy string
+}
+
+// Whether nobody else has the change request, or wants it to be withdrawn.
+func (q *Queries) MayStillMerge(ctx context.Context, arg MayStillMergeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, mayStillMerge, arg.ID, arg.Status, arg.LockedBy)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const recordPush = `-- name: RecordPush :exec
+INSERT INTO git_state (id, last_successful_push_at) VALUES (true, now())
+ON CONFLICT (id) DO UPDATE SET last_successful_push_at = excluded.last_successful_push_at
+`
+
+func (q *Queries) RecordPush(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, recordPush)
+	return err
+}
+
+const recordVeto = `-- name: RecordVeto :exec
+INSERT INTO git_state (id, last_veto_reason, last_veto_at) VALUES (true, $1, now())
+ON CONFLICT (id) DO UPDATE SET last_veto_reason = excluded.last_veto_reason, last_veto_at = excluded.last_veto_at
+`
+
+func (q *Queries) RecordVeto(ctx context.Context, reason *string) error {
+	_, err := q.db.Exec(ctx, recordVeto, reason)
+	return err
+}
+
 const recordWebhook = `-- name: RecordWebhook :exec
 INSERT INTO git_state (id, last_webhook_at) VALUES (true, now())
 ON CONFLICT (id) DO UPDATE SET last_webhook_at = excluded.last_webhook_at
@@ -31,4 +683,224 @@ ON CONFLICT (id) DO UPDATE SET last_webhook_at = excluded.last_webhook_at
 func (q *Queries) RecordWebhook(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, recordWebhook)
 	return err
+}
+
+const rejectChangeRequest = `-- name: RejectChangeRequest :one
+UPDATE change_requests SET requested_action = 'reject', requested_action_at = now(), decided_by = $1::uuid,
+  decision_comment = $2, next_attempt_at = now(), updated_at = now()
+WHERE id = $3 AND status = 'awaiting_approval' AND requested_action IS NULL RETURNING id
+`
+
+type RejectChangeRequestParams struct {
+	DecidedBy string
+	Comment   *string
+	ID        string
+}
+
+func (q *Queries) RejectChangeRequest(ctx context.Context, arg RejectChangeRequestParams) (string, error) {
+	row := q.db.QueryRow(ctx, rejectChangeRequest, arg.DecidedBy, arg.Comment, arg.ID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const releaseChangeRequest = `-- name: ReleaseChangeRequest :exec
+UPDATE change_requests SET locked_by = NULL, locked_until = NULL, attempts = $1,
+  next_attempt_at = LEAST(next_attempt_at, now() + make_interval(secs => $2::float8)),
+  error = CASE WHEN closed_at IS NULL THEN $3 ELSE error END
+WHERE id = $4 AND locked_by = $5::text
+`
+
+type ReleaseChangeRequestParams struct {
+	Attempts     int32
+	PauseSeconds float64
+	Error        *string
+	ID           string
+	LockedBy     string
+}
+
+// The error of one that is closed says why, and stays.
+func (q *Queries) ReleaseChangeRequest(ctx context.Context, arg ReleaseChangeRequestParams) error {
+	_, err := q.db.Exec(ctx, releaseChangeRequest,
+		arg.Attempts,
+		arg.PauseSeconds,
+		arg.Error,
+		arg.ID,
+		arg.LockedBy,
+	)
+	return err
+}
+
+const saveChangeRequest = `-- name: SaveChangeRequest :one
+UPDATE change_requests SET status = $1::text, render_inputs = $2, branch = $3, base_commit = $4,
+  commit_sha = $5, merge_commit = $6, pr_id = $7, pr_url = $8, pr_version = $9,
+  merge_blocked_reason = $10, conflicts = $11, error = $12,
+  approval_source = CASE WHEN approved_at IS NULL THEN $13 ELSE approval_source END,
+  bitbucket_approver = CASE WHEN approved_at IS NULL THEN $14 ELSE bitbucket_approver END,
+  requested_action = CASE WHEN $1::text IN ('pending', 'pr_open', 'awaiting_approval') THEN requested_action END,
+  merged_at = CASE WHEN $1::text = 'merged' THEN now() ELSE merged_at END,
+  applied_at = CASE WHEN $1::text = 'applied' THEN now() ELSE applied_at END,
+  closed_at = CASE WHEN $1::text IN ('pending', 'pr_open', 'awaiting_approval', 'merged') THEN closed_at ELSE now() END,
+  updated_at = now()
+WHERE id = $15 AND status = $16::text AND locked_by = $17::text RETURNING id, instance_id, type, source, status, merge_policy, spec_before, spec_after, render_inputs, overwrite_manual_edits, reason, requested_by, branch, base_commit, commit_sha, merge_commit, pr_id, pr_url, pr_version, merge_blocked_reason, approved_by, approved_at, approval_source, bitbucket_approver, decided_by, decision_comment, requested_action, requested_action_at, attempts, next_attempt_at, locked_by, locked_until, error, created_at, updated_at, merged_at, applied_at, closed_at, conflicts
+`
+
+type SaveChangeRequestParams struct {
+	Status             string
+	RenderInputs       *manifest.RenderInputs
+	Branch             *string
+	BaseCommit         *string
+	CommitSha          *string
+	MergeCommit        *string
+	PRID               *int64
+	PRURL              *string
+	PRVersion          *int32
+	MergeBlockedReason *string
+	Conflicts          int32
+	Error              *string
+	ApprovalSource     *string
+	BitbucketApprover  *string
+	ID                 string
+	ExpectedStatus     string
+	LockedBy           string
+}
+
+// Also notes when the change request entered its status, by the clock of the database.
+// Returns no row if the change request is not as the worker knows it. What the API writes
+// (approved_by, approved_at, requested_action, decided_by) is not touched, except that a
+// request to withdraw is void once it is too late.
+func (q *Queries) SaveChangeRequest(ctx context.Context, arg SaveChangeRequestParams) (ChangeRequest, error) {
+	row := q.db.QueryRow(ctx, saveChangeRequest,
+		arg.Status,
+		arg.RenderInputs,
+		arg.Branch,
+		arg.BaseCommit,
+		arg.CommitSha,
+		arg.MergeCommit,
+		arg.PRID,
+		arg.PRURL,
+		arg.PRVersion,
+		arg.MergeBlockedReason,
+		arg.Conflicts,
+		arg.Error,
+		arg.ApprovalSource,
+		arg.BitbucketApprover,
+		arg.ID,
+		arg.ExpectedStatus,
+		arg.LockedBy,
+	)
+	var i ChangeRequest
+	err := row.Scan(
+		&i.ID,
+		&i.InstanceID,
+		&i.Type,
+		&i.Source,
+		&i.Status,
+		&i.MergePolicy,
+		&i.SpecBefore,
+		&i.SpecAfter,
+		&i.RenderInputs,
+		&i.OverwriteManualEdits,
+		&i.Reason,
+		&i.RequestedBy,
+		&i.Branch,
+		&i.BaseCommit,
+		&i.CommitSha,
+		&i.MergeCommit,
+		&i.PRID,
+		&i.PRURL,
+		&i.PRVersion,
+		&i.MergeBlockedReason,
+		&i.ApprovedBy,
+		&i.ApprovedAt,
+		&i.ApprovalSource,
+		&i.BitbucketApprover,
+		&i.DecidedBy,
+		&i.DecisionComment,
+		&i.RequestedAction,
+		&i.RequestedActionAt,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LockedBy,
+		&i.LockedUntil,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.MergedAt,
+		&i.AppliedAt,
+		&i.ClosedAt,
+		&i.Conflicts,
+	)
+	return i, err
+}
+
+const supersedeMergedChanges = `-- name: SupersedeMergedChanges :many
+UPDATE change_requests SET status = 'superseded', closed_at = now(), updated_at = now(), locked_by = NULL, locked_until = NULL
+WHERE instance_id = $1 AND id <> $2 AND status = 'merged' RETURNING id, instance_id, type, source, status, merge_policy, spec_before, spec_after, render_inputs, overwrite_manual_edits, reason, requested_by, branch, base_commit, commit_sha, merge_commit, pr_id, pr_url, pr_version, merge_blocked_reason, approved_by, approved_at, approval_source, bitbucket_approver, decided_by, decision_comment, requested_action, requested_action_at, attempts, next_attempt_at, locked_by, locked_until, error, created_at, updated_at, merged_at, applied_at, closed_at, conflicts
+`
+
+type SupersedeMergedChangesParams struct {
+	InstanceID string
+	ExceptID   string
+}
+
+// When an instance is gone, nothing can show any more that these have arrived.
+func (q *Queries) SupersedeMergedChanges(ctx context.Context, arg SupersedeMergedChangesParams) ([]ChangeRequest, error) {
+	rows, err := q.db.Query(ctx, supersedeMergedChanges, arg.InstanceID, arg.ExceptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ChangeRequest{}
+	for rows.Next() {
+		var i ChangeRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.InstanceID,
+			&i.Type,
+			&i.Source,
+			&i.Status,
+			&i.MergePolicy,
+			&i.SpecBefore,
+			&i.SpecAfter,
+			&i.RenderInputs,
+			&i.OverwriteManualEdits,
+			&i.Reason,
+			&i.RequestedBy,
+			&i.Branch,
+			&i.BaseCommit,
+			&i.CommitSha,
+			&i.MergeCommit,
+			&i.PRID,
+			&i.PRURL,
+			&i.PRVersion,
+			&i.MergeBlockedReason,
+			&i.ApprovedBy,
+			&i.ApprovedAt,
+			&i.ApprovalSource,
+			&i.BitbucketApprover,
+			&i.DecidedBy,
+			&i.DecisionComment,
+			&i.RequestedAction,
+			&i.RequestedActionAt,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LockedBy,
+			&i.LockedUntil,
+			&i.Error,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.MergedAt,
+			&i.AppliedAt,
+			&i.ClosedAt,
+			&i.Conflicts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

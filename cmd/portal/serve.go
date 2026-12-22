@@ -102,14 +102,11 @@ func run(
 	}
 	replicaID := naming.NewReplicaID(hostname)
 	logger.Info("starting", zap.String("replica", replicaID))
-	store, err := db.Open(ctx, db.Options{URL: settings.DB.URL, MaxConns: settings.DB.MaxConns, ApplicationName: replicaID})
+	store, err := openStore(ctx, settings.DB, replicaID, logger)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	if err := prepareSchema(ctx, settings.DB, store, logger); err != nil {
-		return err
-	}
 	authenticator, err := newAuthenticator(ctx, settings, store, logger)
 	if err != nil {
 		return err
@@ -118,15 +115,19 @@ func run(
 	if err != nil {
 		return err
 	}
-	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
-	listener.Handle(events.ChannelEvents, agents.HandleEvent)
-	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger,
-		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob(), agents.LivenessJob(),
-		metrics.NewPartitionJob(store, settings.Retention.Metrics, clock.System{}, logger))
+	fleet, err := openFleet(ctx, settings, registry, logger)
 	if err != nil {
 		return err
 	}
-	server, err := newHTTPServer(ctx, settings, store, authenticator, registry, logger)
+	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger,
+		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob(), agents.LivenessJob(),
+		metrics.NewPartitionJob(store, settings.Retention.Metrics, clock.System{}, logger),
+		fleet.workerJob(settings, replicaID, store, registry, logger))
+	if err != nil {
+		return err
+	}
+	listener := newListener(store, agents, runner, logger)
+	server, err := newHTTPServer(ctx, settings, store, authenticator, fleet.development, registry, logger)
 	if err != nil {
 		return err
 	}
@@ -137,6 +138,7 @@ func run(
 	var background sync.WaitGroup
 	background.Go(func() { listener.Run(ctx) })
 	background.Go(func() { runner.Run(ctx) })
+	background.Go(func() { fleet.report(ctx, logger) })
 	var agentsError, serverError error
 	background.Go(func() {
 		defer stop()
@@ -154,6 +156,15 @@ func run(
 	return errors.Join(agentsError, serverError)
 }
 
+// newListener returns the listener for what other replicas, and other parts of this one,
+// have to say.
+func newListener(store *db.Store, agents *hub.Hub, runner *jobs.Runner, logger *zap.Logger) *events.Listener {
+	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
+	listener.Handle(events.ChannelEvents, agents.HandleEvent)
+	listener.Handle(events.ChannelChanges, func(string) { runner.Wake(gitOpsJob) })
+	return listener
+}
+
 func readinessChecks(store *db.Store, listener *events.Listener) []ops.Check {
 	return []ops.Check{
 		{Name: "database", Run: store.Ping},
@@ -168,7 +179,7 @@ func readinessChecks(store *db.Store, listener *events.Listener) []ops.Check {
 
 func newHTTPServer(
 	ctx context.Context, settings config.Config, store *db.Store, authenticator *auth.Authenticator,
-	registry *prometheus.Registry, logger *zap.Logger,
+	development http.Handler, registry *prometheus.Registry, logger *zap.Logger,
 ) (*httpapi.Server, error) {
 	files, err := webFiles()
 	if err != nil {
@@ -179,7 +190,7 @@ func newHTTPServer(
 	}
 	return httpapi.NewServer(ctx, settings, httpapi.Dependencies{
 		Store: store, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
-		Metrics: registry, Web: files, Logger: logger,
+		Metrics: registry, Web: files, Development: development, Logger: logger,
 	})
 }
 
@@ -208,6 +219,19 @@ func newAuthenticator(
 		return nil, err
 	}
 	return auth.NewAuthenticator(provider, store, settings.Auth, clock.System{}, logger), nil
+}
+
+// openStore connects to the database and makes sure that its schema is up to date.
+func openStore(ctx context.Context, settings config.DBConfig, replicaID string, logger *zap.Logger) (*db.Store, error) {
+	store, err := db.Open(ctx, db.Options{URL: settings.URL, MaxConns: settings.MaxConns, ApplicationName: replicaID})
+	if err != nil {
+		return nil, err
+	}
+	if err := prepareSchema(ctx, settings, store, logger); err != nil {
+		store.Close()
+		return nil, err
+	}
+	return store, nil
 }
 
 // prepareSchema applies migrations, or checks that somebody else has.

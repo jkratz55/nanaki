@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -140,8 +138,11 @@ func (v instanceView) detail() (apigen.InstanceDetail, error) {
 	if err != nil {
 		return detail, err
 	}
-	sum := sha256.Sum256(document)
-	detail.DesiredSpecEtag = new(`"` + hex.EncodeToString(sum[:]) + `"`)
+	etag, err := instances.ETag(*v.Instance.DesiredSpec)
+	if err != nil {
+		return detail, err
+	}
+	detail.DesiredSpecEtag = &etag
 	// The generated type describes the same document.
 	return detail, json.Unmarshal(document, &detail.DesiredSpec)
 }

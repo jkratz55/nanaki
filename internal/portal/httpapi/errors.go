@@ -30,6 +30,14 @@ var statusOf = map[problem.Code]int{
 	problem.CodeNameTaken:    http.StatusConflict,
 	problem.CodeInvalidState: http.StatusConflict,
 	problem.CodeInvalid:      http.StatusUnprocessableEntity,
+
+	problem.CodeChangeInProgress:     http.StatusConflict,
+	problem.CodeManifestDrift:        http.StatusConflict,
+	problem.CodeNotManaged:           http.StatusUnprocessableEntity,
+	problem.CodeConfirmationMismatch: http.StatusUnprocessableEntity,
+	problem.CodeLicenceExceeded:      http.StatusUnprocessableEntity,
+	problem.CodePreconditionRequired: http.StatusPreconditionRequired,
+	problem.CodePreconditionFailed:   http.StatusPreconditionFailed,
 }
 
 // refusalOf finds the refusal for an error. What it does not know is internal, and the

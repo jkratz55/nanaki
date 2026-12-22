@@ -11,6 +11,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
+	"github.com/jkratz55/nanaki/internal/portal/instances"
 )
 
 // publicOperation is the only one that needs no caller: the CLI asks it how to sign in.
@@ -19,16 +20,12 @@ const publicOperation = "getAuthConfig"
 // laterOperations are in the contract but do not exist yet (SPEC §21). The operation
 // streamEvents is not among them, because no route is generated for it.
 var laterOperations = []string{
-	// WP-43 and WP-53
-	"createInstance", "validateNewInstance", "updateInstance", "validateInstanceUpdate",
-	"deleteInstance", "assignInstance", "listInstanceActivity",
 	// WP-50 and WP-52
 	"revealInstanceCredentials", "listInstanceOperations", "createOperation", "getOperation",
-	// WP-43 and WP-44
-	"listChangeRequests", "getChangeRequest", "approveChangeRequest", "rejectChangeRequest", "cancelChangeRequest",
-	"retryChangeRequest", "getGitOpsStatus", "reindexFleetRepository", "resolveIndexerWarning",
+	// WP-44
+	"getGitOpsStatus", "reindexFleetRepository", "resolveIndexerWarning",
 	// WP-53
-	"listAuditEntries", "getDragonflyLicense",
+	"listInstanceActivity", "listAuditEntries", "getDragonflyLicense",
 }
 
 // later stands for the operations that do not exist yet. Its methods must not be called.
@@ -50,11 +47,18 @@ type api struct {
 	*configKeysHandler
 	*usersHandler
 	*instancesHandler
+	*provisioningHandler
+	*changeRequestsHandler
 	*metricsHandler
 }
 
 func newAPI(settings config.Config, store *db.Store) api {
 	allowed := &access{policy: authz.NewPolicy(settings.GitOps.AllowSelfApproval), store: store}
+	shown := &instancesHandler{store: store, access: allowed, gitOps: settings.GitOps}
+	provisioner := instances.NewProvisioner(settings.Dragonfly)
+	changes := &changeRequestsHandler{
+		store: store, access: allowed, provisioner: provisioner, applyWarningAfter: settings.GitOps.ApplyWarningAfter, clock: clock.System{},
+	}
 	return api{
 		sessionHandler:      &sessionHandler{store: store, oidc: settings.Auth.OIDC},
 		catalogHandler:      &catalogHandler{store: store},
@@ -65,7 +69,11 @@ func newAPI(settings config.Config, store *db.Store) api {
 		costCentersHandler:  &costCentersHandler{store: store, access: allowed},
 		configKeysHandler:   &configKeysHandler{store: store, access: allowed},
 		usersHandler:        &usersHandler{store: store, access: allowed},
-		instancesHandler:    &instancesHandler{store: store, access: allowed, gitOps: settings.GitOps},
+		instancesHandler:    shown,
+		provisioningHandler: &provisioningHandler{
+			store: store, access: allowed, provisioner: provisioner, instances: shown, changes: changes,
+		},
+		changeRequestsHandler: changes,
 		metricsHandler: &metricsHandler{
 			store: store, access: allowed, interval: settings.Agents.MetricsInterval, clock: clock.System{},
 		},

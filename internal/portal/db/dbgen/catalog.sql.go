@@ -200,6 +200,27 @@ func (q *Queries) FindVersion(ctx context.Context, arg FindVersionParams) (Versi
 	return i, err
 }
 
+const getEnvironment = `-- name: GetEnvironment :one
+SELECT id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at FROM environments WHERE id = $1
+`
+
+func (q *Queries) GetEnvironment(ctx context.Context, id string) (Environment, error) {
+	row := q.db.QueryRow(ctx, getEnvironment, id)
+	var i Environment
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.DisplayName,
+		&i.ClusterID,
+		&i.Settings,
+		&i.Active,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getVersion = `-- name: GetVersion :one
 SELECT id, engine, version, image, status, is_default, notes, license_note, counts_toward_vcpu_limit, created_at, updated_at FROM versions WHERE id = $1
 `

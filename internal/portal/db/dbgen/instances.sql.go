@@ -10,7 +10,30 @@ import (
 	"time"
 
 	"github.com/jkratz55/nanaki/internal/instancespec"
+	"github.com/jkratz55/nanaki/internal/manifest"
 )
+
+const assignInstance = `-- name: AssignInstance :exec
+UPDATE instances SET team_id = $1, team_source = $2, cost_center_id = $3, updated_at = now()
+WHERE id = $4
+`
+
+type AssignInstanceParams struct {
+	TeamID       *string
+	TeamSource   string
+	CostCenterID *string
+	ID           string
+}
+
+func (q *Queries) AssignInstance(ctx context.Context, arg AssignInstanceParams) error {
+	_, err := q.db.Exec(ctx, assignInstance,
+		arg.TeamID,
+		arg.TeamSource,
+		arg.CostCenterID,
+		arg.ID,
+	)
+	return err
+}
 
 const countInstances = `-- name: CountInstances :one
 SELECT count(*)
@@ -194,6 +217,88 @@ func (q *Queries) GetInstance(ctx context.Context, id string) (GetInstanceRow, e
 	return i, err
 }
 
+const insertManagedInstance = `-- name: InsertManagedInstance :one
+INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source,
+  cost_center_id, status, desired_spec, version, memory_mb, replicas, vcpus, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, 'spec',
+  $9, 'requested', $10, $11, $12, $13, $14, $15)
+ON CONFLICT DO NOTHING RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at
+`
+
+type InsertManagedInstanceParams struct {
+	ID            string
+	ClusterID     string
+	EnvironmentID *string
+	Namespace     string
+	Name          string
+	Engine        instancespec.Engine
+	ResourceKind  string
+	TeamID        *string
+	CostCenterID  *string
+	DesiredSpec   *instancespec.InstanceSpec
+	Version       *string
+	MemoryMb      *int32
+	Replicas      *int32
+	Vcpus         *int32
+	CreatedBy     *string
+}
+
+// Returns no row if the name is taken.
+func (q *Queries) InsertManagedInstance(ctx context.Context, arg InsertManagedInstanceParams) (Instance, error) {
+	row := q.db.QueryRow(ctx, insertManagedInstance,
+		arg.ID,
+		arg.ClusterID,
+		arg.EnvironmentID,
+		arg.Namespace,
+		arg.Name,
+		arg.Engine,
+		arg.ResourceKind,
+		arg.TeamID,
+		arg.CostCenterID,
+		arg.DesiredSpec,
+		arg.Version,
+		arg.MemoryMb,
+		arg.Replicas,
+		arg.Vcpus,
+		arg.CreatedBy,
+	)
+	var i Instance
+	err := row.Scan(
+		&i.ID,
+		&i.ClusterID,
+		&i.EnvironmentID,
+		&i.Namespace,
+		&i.Name,
+		&i.Engine,
+		&i.ResourceKind,
+		&i.Managed,
+		&i.TeamID,
+		&i.TeamSource,
+		&i.CostCenterID,
+		&i.Status,
+		&i.DesiredSpec,
+		&i.RenderInputs,
+		&i.GitPath,
+		&i.GitCommit,
+		&i.GitPresent,
+		&i.ManifestDrift,
+		&i.Observed,
+		&i.ObservedUID,
+		&i.ObservedAt,
+		&i.ObservedChangeID,
+		&i.FirstReadyAt,
+		&i.Version,
+		&i.MemoryMb,
+		&i.Replicas,
+		&i.Vcpus,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const insertObservedInstance = `-- name: InsertObservedInstance :one
 INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, status)
 VALUES ($1, $2, $3, $4, $5, $6, $7, false, 'provisioning')
@@ -256,6 +361,63 @@ func (q *Queries) InsertObservedInstance(ctx context.Context, arg InsertObserved
 		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const isInstanceNameTaken = `-- name: IsInstanceNameTaken :one
+SELECT EXISTS (
+  SELECT 1 FROM instances
+  WHERE cluster_id = $1 AND name = $2 AND (managed OR namespace = $3)
+    AND status NOT IN ('deleted', 'rejected')
+)
+`
+
+type IsInstanceNameTakenParams struct {
+	ClusterID string
+	Name      string
+	Namespace string
+}
+
+// By a managed instance of the cluster, or by any in the namespace (SPEC §6.2 rule 3).
+func (q *Queries) IsInstanceNameTaken(ctx context.Context, arg IsInstanceNameTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isInstanceNameTaken, arg.ClusterID, arg.Name, arg.Namespace)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const listDragonflyUsage = `-- name: ListDragonflyUsage :many
+SELECT instances.id, instances.version, instances.vcpus FROM instances
+WHERE instances.engine = 'dragonfly' AND instances.vcpus IS NOT NULL AND instances.status NOT IN ('deleted', 'rejected')
+  AND NOT EXISTS (SELECT 1 FROM change_requests c
+    WHERE c.instance_id = instances.id AND c.type = 'create' AND c.status IN ('pending', 'pr_open', 'awaiting_approval'))
+`
+
+type ListDragonflyUsageRow struct {
+	ID      string
+	Version *string
+	Vcpus   *int32
+}
+
+// What live Dragonfly instances take of the licence. One that is only requested is left
+// out, because ListPendingDragonflyChanges has it.
+func (q *Queries) ListDragonflyUsage(ctx context.Context) ([]ListDragonflyUsageRow, error) {
+	rows, err := q.db.Query(ctx, listDragonflyUsage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDragonflyUsageRow{}
+	for rows.Next() {
+		var i ListDragonflyUsageRow
+		if err := rows.Scan(&i.ID, &i.Version, &i.Vcpus); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listInstances = `-- name: ListInstances :many
@@ -476,6 +638,36 @@ func (q *Queries) ListOpenChanges(ctx context.Context, instanceIds []string) ([]
 	return items, nil
 }
 
+const listPendingDragonflyChanges = `-- name: ListPendingDragonflyChanges :many
+SELECT c.spec_before, c.spec_after FROM change_requests c JOIN instances i ON i.id = c.instance_id
+WHERE i.engine = 'dragonfly' AND c.type IN ('create', 'update') AND c.status IN ('pending', 'pr_open', 'awaiting_approval')
+`
+
+type ListPendingDragonflyChangesRow struct {
+	SpecBefore *instancespec.InstanceSpec
+	SpecAfter  *instancespec.InstanceSpec
+}
+
+func (q *Queries) ListPendingDragonflyChanges(ctx context.Context) ([]ListPendingDragonflyChangesRow, error) {
+	rows, err := q.db.Query(ctx, listPendingDragonflyChanges)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingDragonflyChangesRow{}
+	for rows.Next() {
+		var i ListPendingDragonflyChangesRow
+		if err := rows.Scan(&i.SpecBefore, &i.SpecAfter); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActiveTeam = `-- name: LockActiveTeam :one
 SELECT id FROM teams WHERE slug = $1 AND active FOR SHARE
 `
@@ -486,6 +678,73 @@ func (q *Queries) LockActiveTeam(ctx context.Context, slug string) (string, erro
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockDragonflyLicence = `-- name: LockDragonflyLicence :exec
+SELECT pg_advisory_xact_lock(hashtextextended('nanaki:dragonfly-vcpus', 0))
+`
+
+func (q *Queries) LockDragonflyLicence(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockDragonflyLicence)
+	return err
+}
+
+const lockEnvironmentForUse = `-- name: LockEnvironmentForUse :exec
+SELECT 1 FROM environments JOIN clusters ON clusters.id = environments.cluster_id
+WHERE environments.id = $1 FOR SHARE OF environments FOR KEY SHARE OF clusters
+`
+
+// Until the transaction ends, the environment stays as it is. The cluster is locked too,
+// like the foreign key will do it, but before an Agent's report can be waiting for the
+// same name.
+func (q *Queries) LockEnvironmentForUse(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, lockEnvironmentForUse, id)
+	return err
+}
+
+const lockInstance = `-- name: LockInstance :one
+
+SELECT id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at FROM instances WHERE id = $1 FOR UPDATE
+`
+
+// Provisioning -------------------------------------------------------------
+func (q *Queries) LockInstance(ctx context.Context, id string) (Instance, error) {
+	row := q.db.QueryRow(ctx, lockInstance, id)
+	var i Instance
+	err := row.Scan(
+		&i.ID,
+		&i.ClusterID,
+		&i.EnvironmentID,
+		&i.Namespace,
+		&i.Name,
+		&i.Engine,
+		&i.ResourceKind,
+		&i.Managed,
+		&i.TeamID,
+		&i.TeamSource,
+		&i.CostCenterID,
+		&i.Status,
+		&i.DesiredSpec,
+		&i.RenderInputs,
+		&i.GitPath,
+		&i.GitCommit,
+		&i.GitPresent,
+		&i.ManifestDrift,
+		&i.Observed,
+		&i.ObservedUID,
+		&i.ObservedAt,
+		&i.ObservedChangeID,
+		&i.FirstReadyAt,
+		&i.Version,
+		&i.MemoryMb,
+		&i.Replicas,
+		&i.Vcpus,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
 }
 
 const lockLiveInstance = `-- name: LockLiveInstance :one
@@ -543,6 +802,25 @@ func (q *Queries) LockLiveInstance(ctx context.Context, arg LockLiveInstancePara
 	return i, err
 }
 
+const lockTeamForUse = `-- name: LockTeamForUse :exec
+SELECT 1 FROM teams WHERE id = $1 FOR SHARE
+`
+
+func (q *Queries) LockTeamForUse(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, lockTeamForUse, id)
+	return err
+}
+
+const lockVersionsForUse = `-- name: LockVersionsForUse :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('nanaki:versions', 0))
+`
+
+// Lets others use versions as well, but nobody change one (SPEC §14.9.1).
+func (q *Queries) LockVersionsForUse(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockVersionsForUse)
+	return err
+}
+
 const summarizeChanges = `-- name: SummarizeChanges :one
 SELECT
   COALESCE((SELECT c.status FROM change_requests c WHERE c.instance_id = $1 AND c.type = 'create'
@@ -564,6 +842,55 @@ func (q *Queries) SummarizeChanges(ctx context.Context, instanceID string) (Summ
 	var i SummarizeChangesRow
 	err := row.Scan(&i.CreateStatus, &i.DeleteMerged, &i.AnyMerged)
 	return i, err
+}
+
+const updateDesiredInstance = `-- name: UpdateDesiredInstance :exec
+UPDATE instances SET status = $1, desired_spec = $2, render_inputs = $3, git_path = $4,
+  git_commit = $5, git_present = $6, manifest_drift = $7, version = $8,
+  memory_mb = $9, replicas = $10, vcpus = $11, team_id = $12, team_source = $13,
+  cost_center_id = $14, deleted_at = $15, updated_at = now()
+WHERE id = $16
+`
+
+type UpdateDesiredInstanceParams struct {
+	Status        string
+	DesiredSpec   *instancespec.InstanceSpec
+	RenderInputs  *manifest.RenderInputs
+	GitPath       *string
+	GitCommit     *string
+	GitPresent    bool
+	ManifestDrift bool
+	Version       *string
+	MemoryMb      *int32
+	Replicas      *int32
+	Vcpus         *int32
+	TeamID        *string
+	TeamSource    string
+	CostCenterID  *string
+	DeletedAt     *time.Time
+	ID            string
+}
+
+func (q *Queries) UpdateDesiredInstance(ctx context.Context, arg UpdateDesiredInstanceParams) error {
+	_, err := q.db.Exec(ctx, updateDesiredInstance,
+		arg.Status,
+		arg.DesiredSpec,
+		arg.RenderInputs,
+		arg.GitPath,
+		arg.GitCommit,
+		arg.GitPresent,
+		arg.ManifestDrift,
+		arg.Version,
+		arg.MemoryMb,
+		arg.Replicas,
+		arg.Vcpus,
+		arg.TeamID,
+		arg.TeamSource,
+		arg.CostCenterID,
+		arg.DeletedAt,
+		arg.ID,
+	)
+	return err
 }
 
 const updateObservedInstance = `-- name: UpdateObservedInstance :exec

@@ -421,3 +421,19 @@ func TestRecorder_RemoveOthers(t *testing.T) {
 func TestClamp(t *testing.T) {
 	assert.Equal(t, []int32{0, 5, math.MaxInt32}, []int32{clamp(-1), clamp(5), clamp(1 << 40)})
 }
+
+func TestRecorder_Update_HastensMergedChanges(t *testing.T) {
+	f := newFixture(t)
+	id := naming.NewID()
+	f.execute(t, `INSERT INTO instances (id, cluster_id, namespace, name, engine, resource_kind, managed, status)
+		VALUES ($1, $2, 'redis', 'orders-cache', 'redis', 'redis_instance', true, 'provisioning')`, id, f.clusterID)
+	f.execute(t, `INSERT INTO change_requests (id, instance_id, type, status, merge_policy, next_attempt_at)
+		VALUES ($1, $1, 'create', 'merged', 'auto', now() + interval '1 hour')`, id)
+	f.update(t, &agentpb.Instance{
+		Ref: &agentpb.InstanceRef{Kind: resource, Namespace: "redis", Name: "orders-cache"}, Phase: agentpb.Phase_PHASE_READY,
+	})
+	_, forWorker := f.notifications(t)
+	assert.Equal(t, 1, forWorker)
+	_, err := f.store.ClaimChangeRequest(t.Context(), dbgen.ClaimChangeRequestParams{LockedBy: "test", LeaseSeconds: 10})
+	require.NoError(t, err, "the change request is due")
+}

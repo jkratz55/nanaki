@@ -1089,9 +1089,9 @@ Staleness is orthogonal to status and is a property of the **cluster connection*
 | `awaiting_approval` | `approval` policy: waiting for an approval (D-16). | |
 | `merged` | Pull request merged, by the Portal or by a human in Bitbucket. Waiting for evidence from the Agent. | |
 | `applied` | Agent reported the primary resource carrying this change ID (create, update), or reported it gone (delete). | ✓ |
-| `declined` | Pull request declined in Bitbucket, or rejected by an admin in the Portal. | ✓ |
+| `declined` | Pull request declined or deleted in Bitbucket, or rejected by an admin in the Portal. | ✓ |
 | `cancelled` | Withdrawn by the requester or an admin before merge. | ✓ |
-| `failed` | Unrecoverable error (render failure, merge conflict, stale base). `error` holds the reason. | ✓ |
+| `failed` | Unrecoverable error. `error` holds the reason as `<code>: <message>` (codes: §13.6.5). | ✓ |
 | `superseded` | Merged, but a later `delete` of the same instance was applied before the cluster ever reported this change. | ✓ |
 
 At most one change request in `pending`, `pr_open` or `awaiting_approval` may exist per instance (D-30), enforced by a partial unique index. Several may be `merged` at once; a `merged` change request becomes `applied` when the Agent reports its change ID or that of a later-merged change request of the same instance. When a later-merged `delete` is applied instead, the earlier `merged` change requests of that instance become `superseded`. Applying a `delete` also sets `instances.deleted_at` and the status `deleted` in the same transaction, which frees the name (§13.6.5).
@@ -2657,7 +2657,7 @@ Requirements and reasons:
 
 ### 10.6 Hand edits to the fleet repo
 
-Git is the source of truth, so humans can edit Nanaki's files. The Portal handles each case deterministically (implemented by the indexer, §13.6.7):
+Git is the source of truth, so humans can edit Nanaki's files. The Portal handles each case deterministically (implemented by the indexer, §13.6.7). The GitOps worker does not rely on the indexer having seen an edit: before it overwrites a file it compares the file with what the Portal would have rendered (§13.6.5).
 
 | What changed in Git outside the Portal | Portal behaviour |
 |---|---|
@@ -3920,7 +3920,8 @@ CREATE TABLE change_requests (
   requested_action       text CHECK (requested_action IN ('cancel', 'reject')),
   requested_action_at    timestamptz,
   -- worker bookkeeping
-  attempts               integer NOT NULL DEFAULT 0,
+  attempts               integer NOT NULL DEFAULT 0,   -- transient errors in a row
+  conflicts              integer NOT NULL DEFAULT 0,   -- pull requests given up (§13.6.5)
   next_attempt_at        timestamptz NOT NULL DEFAULT now(),
   locked_by              text,
   locked_until           timestamptz,
@@ -4044,7 +4045,7 @@ Migration `0002_seed_config_keys.sql` inserts the seed rows of §6.8.
 
 Migration `0003_seed_versions.sql` inserts the initial version catalog. Redis is seeded with 8.x only (§22.1 item 3); admins can add, deprecate or disable versions afterwards.
 
-Migration `0004_cluster_connection.sql` adds `clusters.connection_id`.
+Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, and `0005_change_request_conflicts.sql` adds `change_requests.conflicts`.
 
 | Engine | Version | Image | Default | Counts toward vCPU limit |
 |---|---|---|---|---|
@@ -4177,40 +4178,41 @@ Client behaviour:
 
 `gitops.Worker` runs in every replica. It is woken by `NOTIFY nanaki_changes` and by a 5-second ticker. **The worker is the only code that talks to Bitbucket or pushes to Git on behalf of a change request.** API handlers record what the user asked for and wake the worker (§13.6.6); they never call the provider themselves.
 
-**Claiming.** In one statement, select up to 5 rows with status in (`pending`, `pr_open`, `awaiting_approval`, `merged`), `next_attempt_at <= now()` and (`locked_until IS NULL OR locked_until < now()`), `ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED`, and set `locked_by = replicaID`, `locked_until = now() + 2 minutes`. The claiming transaction commits immediately. Each claimed row is then handled once, with no transaction open while the worker talks to Git or Bitbucket, and finally unlocked with a new `next_attempt_at`.
+**Claiming.** In one statement, select one row with status in (`pending`, `pr_open`, `awaiting_approval`, `merged`), `next_attempt_at <= now()` and (`locked_until IS NULL OR locked_until < now()`), `FOR UPDATE SKIP LOCKED`, rows with a `requested_action` first and then by `next_attempt_at`, and set `locked_by = replicaID`, `locked_until = now() + 2 minutes`. The claiming transaction commits immediately. The row is then handled once, with a deadline of 100 seconds and no transaction open while the worker talks to Git or Bitbucket, and finally unlocked with a new `next_attempt_at`. The worker goes on until no row is due. It claims one row at a time because the lease of a row that waits behind a slow one would run out. Whoever makes a claimed row due earlier (a webhook, an Agent's report, a decision) sets `next_attempt_at`; unlocking never postpones that.
 
-**Every write is guarded.** Each status change the worker makes is `UPDATE change_requests SET ... WHERE id = $1 AND status = $expected AND locked_by = $replicaID RETURNING requested_action`. If no row is returned, the row changed underneath the worker (its lease expired and another replica took over, or an API handler cancelled a still-unclaimed request). The worker then **undoes what it just did externally**: if it had pushed a branch or opened a pull request in this pass, it declines the pull request and deletes the branch, and makes no further change to the row.
+The first `Sync` of a process clones the repository, which can take longer than a lease. It therefore happens before anything is claimed. If it fails, it is tried again at most once a minute, and change requests are handled (and fail with a transient error) meanwhile, so that people see why nothing happens.
 
-**Requested actions come first.** At the start of every handler, and again from the `RETURNING` value of its final update, the worker looks at `requested_action`:
+**Every write is guarded.** Each status change the worker makes is `UPDATE change_requests SET ... WHERE id = $1 AND status = $expected AND locked_by = $replicaID`. If no row is updated, the row changed underneath the worker: its lease expired and another replica took over, or an API handler cancelled a still-unclaimed request. If the change request is closed by then, the worker **undoes what it just did externally**: it declines the pull request and deletes the branch. If another replica is carrying on with it, the worker leaves everything as it is: the branch and the pull request are that replica's now, which finds them by the name of the branch. In both cases it makes no further change to the row.
+
+**Requested actions come first.** At the start of every handler the worker looks at `requested_action`, and once more immediately before it merges:
 
 - `cancel`: decline the pull request if one is open (comment "Cancelled in Nanaki by <email>"), delete the branch, → `cancelled`.
-- `reject`: decline the pull request with `decision_comment`, delete the branch, → `declined`.
+- `reject`: decline the pull request (comment "Rejected in Nanaki by <email>: <decision_comment>"), delete the branch, → `declined`.
+- If the pull request was merged before it could be declined, that is final: → `merged`, as if nothing had been requested.
 
 A cancel that arrives while the worker is in the middle of pushing and opening the pull request is therefore honoured as soon as that step finishes, and a cancelled change request can never reach `pr_open` and be merged.
 
 **Handlers by status**
 
 `pending`:
-1. Load the instance, environment settings and catalog version. `Sync`, and read the instance's file at head (it may be absent).
-2. **Stale-base check** (`update` and `delete`): parse the file at head and compare its spec, through `CanonicalJSON`, with `spec_before`. If they differ, Git has moved since the request was made (another change merged, or a hand edit). → `failed`, error `stale_base`. The user re-opens the edit form, which now shows the current state. Without this check the change would silently revert whatever landed in between.
-3. `update` only: if `instances.manifest_drift` and not `overwrite_manual_edits` → `failed`, error `manifest_drift`.
-4. `delete` when the file is already absent at head: there is nothing to commit. → `merged` with `merge_commit = head` (the transition rules below apply), and audit `change_request.nothing_to_do`.
-5. `create`/`update`: `manifest.Render` with `RenderMeta{InstanceID, ChangeID: cr.id, RequestedBy}`. Store `render_inputs`. A render error → `failed`.
-6. If the rendered bytes equal the file at head (an `update` that changes nothing) → `applied` with `error = "no changes"`.
-7. Idempotency after a crash: if `FindOpenByBranch(branch)` returns a pull request, adopt it and go to step 9. Otherwise, if `RemoteBranchHead(branch)` finds the branch, delete it; the branch name contains the change request ID, so anything on it is a leftover of this same request.
-8. `PushBranch` with the file edit (content, or delete), plus the marker file of §10.4 if the engine directory lacks it. Record `git_state.last_successful_push_at`.
-9. `Open` the pull request (reviewers only for `approval`). Store `branch`, `base_commit`, `commit_sha`, `pr_id`, `pr_url`, `pr_version`.
-10. → `pr_open` (policy `auto`) or `awaiting_approval` (policy `approval`), by guarded update. Audit `change_request.pr_opened`.
+1. If `branch` is set, an earlier attempt was interrupted. If `FindOpenByBranch(branch)` returns a pull request whose head is `commit_sha`, adopt it and go to step 8. Otherwise decline it, if there is one, and delete the branch; the branch name contains the change request ID, so anything on it is a leftover of this same request.
+2. `Sync`, and read the instance's file at head (it may be absent). If the repository is **already as requested**, there is nothing to do: a `delete` whose file is absent, or a file that carries this change request's ID (somebody merged the pull request before the Portal had recorded it). → `merged` with `merge_commit = head` (the transition rules below apply), and audit `change_request.nothing_to_do`.
+3. **Base check.** For a `create`, the file must not exist: → `failed`, error `file_exists`. For an `update` or a `delete`, parse the file at head and compare its spec with `spec_before`. If they differ, if the file is gone, or if it cannot be parsed, Git has moved since the request was made. → `failed`, error `stale_base`. The user re-opens the edit form, which shows the current state as soon as the indexer has adopted it. Without this check the change would silently revert whatever landed in between.
+4. `update` without `overwrite_manual_edits`: if `instances.manifest_drift`, or if the file is not what `manifest.Render` makes of its own spec with `instances.render_inputs` → `failed`, error `manifest_drift`, and `instances.manifest_drift = true`, so that the UI asks for the confirmation next time.
+5. `create`/`update`: `manifest.Render` with `RenderMeta{InstanceID, ChangeID: cr.id, RequestedBy}`, the current settings of the environment and the current catalog entry of the version. An error → `failed`, error `render_failed`. Store `branch`, `base_commit` and `render_inputs` **before** pushing, so that step 1 finds the branch after a crash.
+6. `PushBranch` with the file edit (content, or delete), plus the marker file of §10.4 if the engine directory lacks it. Record `git_state.last_successful_push_at`. Store `commit_sha` before the pull request is opened: step 1 needs it to tell the Portal's commit from anybody else's.
+7. `Open` the pull request (reviewers only for `approval`).
+8. → `pr_open` (policy `auto`) or `awaiting_approval` (policy `approval`), by guarded update, with `pr_id`, `pr_url` and `pr_version`. Audit `change_request.pr_opened`.
 
 `pr_open`:
-1. `Get` the PR. `MERGED` → `merged` (someone merged it in Bitbucket). `DECLINED` → `declined`.
+1. `Get` the PR. `MERGED` → `merged` (someone merged it in Bitbucket). `DECLINED` → `declined` with `error = "pull_request_declined: …"`; a pull request that does not exist any more likewise, with `pull_request_deleted`.
 2. If `Head` is not `commit_sha`, somebody has pushed to the branch, and merging would apply what nobody has approved. Treat it like a conflict (step 3), with the comment "The branch was changed outside Nanaki".
-   Otherwise `Mergeability`. Mergeable → `Merge` with the version from step 1, delete the branch, → `merged` with `merge_commit`, `merged_at`; wake the indexer.
-3. Conflicted → `Decline` with a comment, delete the branch, clear the Git fields, `attempts++`, → `pending` (re-render on the new head). After 3 such loops → `failed`, error `merge_conflict`.
-4. Vetoed → stay; store the joined vetoes in `merge_blocked_reason` and in `git_state.last_veto_reason`; retry in `pollInterval`.
+   Otherwise `Mergeability`. Mergeable → check that nobody has cancelled the change request meanwhile, `Merge` with the version from step 1 (if that is out of date, look again a second later), delete the branch, → `merged` with `merge_commit`, `merged_at`; wake the indexer.
+3. Conflicted → `Decline` with a comment, delete the branch, clear the Git fields, `conflicts++`, → `pending` (re-render on the new head), audit `change_request.reopened`. The third time → `failed`, error `merge_conflict`.
+4. Vetoed → stay; store the joined vetoes in `merge_blocked_reason` and in `git_state.last_veto_reason`; retry in `pollInterval`. The reason disappears when it no longer applies, and when the change request is closed.
 
 `awaiting_approval`:
-1. `Get` the PR. `MERGED` → `merged` with `approval_source = bitbucket`, `bitbucket_approver` = the slug of the first approver, if any. `DECLINED` → `declined`.
+1. As for `pr_open`, before anything about approvals: a branch that others have changed is given up even if the pull request is approved. `MERGED` → `merged` with `approval_source = bitbucket`, `bitbucket_approver` = the slug of the first approver, if any (unless it was approved in the Portal).
 2. Decide whether it is approved, using `gitops.Approved` (§13.6.6). Not approved → retry in `pollInterval`.
 3. Approved → same as `pr_open` steps 2 to 4. Record `approval_source` and `bitbucket_approver` when the approval came from Bitbucket.
 4. A conflict in step 3 re-opens the change as a new pull request. A **Portal approval is kept** (`approved_at` stays set): the approver approved the requested change, which has not changed. **Bitbucket approvals are not carried over**: they belong to the declined pull request, and reviewers must approve the new one.
@@ -4218,13 +4220,13 @@ A cancel that arrives while the worker is in the middle of pushing and opening t
 `merged`:
 1. Evidence check.
    - `create`/`update`: `instances.observed_change_id` equals this change request's ID, or the ID of a later-merged change request of the same instance; and, for `resource_kind = redis_instance`, the observed `observed_generation == generation`.
-   - `delete`: the indexer has processed a commit in which the file is absent (`instances.git_present = false` with `git_commit` at or after `merge_commit`) **and** the instance has no observed resource.
+   - `delete`: the file is absent (`instances.git_present = false`, which the transition to `merged` sets) **and** the instance has no observed resource.
 2. Evidence present → `applied`, `applied_at`, `closed_at`, audit `change_request.applied`. **For a `delete`, the same transaction also** sets `instances.deleted_at = now()` and `status = 'deleted'` (which frees the name), and sets every other `merged` change request of that instance to `superseded`.
 3. Otherwise retry in 10 seconds. (The hub also issues `NOTIFY nanaki_changes` when it ingests an update for an instance with a `merged` change request, so this is normally immediate.) There is no timeout; the UI shows a warning after `applyWarningAfter`.
 
-**The transition to `merged` updates the instance.** Whenever a change request becomes `merged`, by any path (the Portal merged it, a human merged it in Bitbucket, or step 4 of `pending`), the same guarded transaction writes to `instances`: `desired_spec = spec_after` (unchanged for a `delete`), `render_inputs`, `git_commit = merge_commit`, and the denormalised `version`, `memory_mb`, `replicas`, `vcpus`, `team_id`, `cost_center_id`. The cache of desired state is therefore current the moment a merge is recorded, and the next `PUT /instances/{id}` builds on it. Waiting for the indexer to copy it from Git would leave a window in which a second change is computed from the stale spec and silently reverts the first. The indexer later sees the same commit and finds nothing to change.
+**The transition to `merged` updates the instance.** Whenever a change request becomes `merged`, by any path (the Portal merged it, a human merged it in Bitbucket, or step 2 of `pending`), the same guarded transaction writes to `instances`: `desired_spec = spec_after` (unchanged for a `delete`), `render_inputs`, `git_commit = merge_commit`, `git_path`, `git_present` (false for a `delete`), `manifest_drift = false`, and the denormalised `version`, `memory_mb`, `replicas`, `vcpus`, `team_id`, `cost_center_id`. The cache of desired state is therefore current the moment a merge is recorded, and the next `PUT /instances/{id}` builds on it. Waiting for the indexer to copy it from Git would leave a window in which a second change is computed from the stale spec and silently reverts the first. The indexer later sees the same commit and finds nothing to change; `NOTIFY nanaki_fleet` wakes it.
 
-**Errors and retries.** Transient failures (network errors, HTTP 5xx, 429, Git transport errors) leave the status unchanged, store the message in `error`, increment `attempts`, and set `next_attempt_at` by exponential backoff from 5 seconds to a 5-minute cap. They never transition to `failed`; the UI shows the stored error. Only the deterministic failures named above produce `failed`.
+**Errors and retries.** Transient failures (network errors, HTTP 5xx, 429, Git transport errors) leave the status unchanged, store the message in `error`, increment `attempts` (which a success resets), and set `next_attempt_at` by exponential backoff from 5 seconds to a 5-minute cap. They never transition to `failed`; the UI shows the stored error. Only the deterministic failures named above produce `failed`. An attempt that is interrupted because the Portal stops counts as none.
 
 Every transition updates `updated_at`, writes an audit row, re-derives the instance status, and publishes a `change_request.updated` event (§13.13).
 
@@ -4242,12 +4244,12 @@ An update that matches no row returns `409 invalid_state` with the change reques
 
 Events that originate in Bitbucket are discovered by the worker (webhook hint or polling): a reviewer approving, anyone with rights merging the pull request (→ `merged`), anyone declining it (→ `declined`).
 
-**When is a change request approved?** `gitops.Approved(cr, pr, lookup)` is a pure function with a table test:
+**When is a change request approved?** `gitops.Approved(change, pull, mayApprove)` is a pure function with a table test:
 
 1. If `pr.NeedsWork` is not empty → **not approved**, whatever else is true. One reviewer asking for changes blocks the merge until they withdraw it, including a merge that a Portal approval would otherwise allow. The reason is stored in `merge_blocked_reason`.
 2. If `approved_at` is set (a Portal approval) → approved. The `change.approve` rule of §13.4 has already ensured the approver is a platform admin and, unless `allowSelfApproval`, not the requester.
-3. Otherwise, approved if at least one entry of `pr.Approvers` is **authorised**: its e-mail (case-insensitive) belongs to a Portal user who is a platform admin and, unless `allowSelfApproval`, is not the requester. `lookup` resolves e-mails to Portal users.
-4. Otherwise not approved. An approval in Bitbucket by anyone else is ignored and noted in `merge_blocked_reason` ("approved by <slug>, who is not a platform admin in Nanaki").
+3. Otherwise, approved if at least one entry of `pr.Approvers` is **authorised**: its e-mail (case-insensitive) belongs to a Portal user to whom `authz.Policy` grants `change.approve` for this change request: a platform admin who, unless `allowSelfApproval`, is not the requester. `mayApprove` answers this for an e-mail address.
+4. Otherwise not approved. An approval in Bitbucket by anyone else is ignored and noted in `merge_blocked_reason` ("approved by <slug>, who may not approve this change in Nanaki").
 
 Rule 3 matters because in Bitbucket anyone who can read the repository can click Approve, including the developer who requested the change. Counting any approval would let a requester approve their own production change and bypass both the admin-only rule and the self-approval rule. The same people are authorised in both places.
 
@@ -4729,8 +4731,8 @@ Readable by any authenticated user; these feed the forms.
 | Method and path | Description |
 |---|---|
 | `GET /instances` | List. Filters: `engine`, `environmentId`, `environment` (exact environment name), `clusterId`, `teamId`, `status` (repeatable), `managed` (bool), `name` (**exact** name match), `q` (case-insensitive substring of name), `includeDeleted` (default false; also hides `rejected`). Sort: `name` (default), `createdAt`, `status`, `memoryMb`, `version`. `name` together with `environment` identifies at most one managed instance, which is what the CLI uses to resolve `<environment>/<name>`. |
-| `POST /instances/validate` | Dry run of a create. Body: the create body. Always `200` with `{"valid", "fields": [...], "derived": {...}, "warnings": [...]}`. |
-| `POST /instances/{id}/validate` | Dry run of an update. Body: the update body. Same response; `derived` describes the instance as it would be after the change, and includes `changes` (below). |
+| `POST /instances/validate` | Dry run of a create. Body: the create body. Always `200` with `{"valid", "fields": [...], "derived": {...}, "warnings": [...]}`. What a real request answers with an error of its own is an entry of `fields` here: `name` with `name_taken`, and `dragonfly.shards` with `dragonfly_vcpu_limit_exceeded`. Needs the same permission as the create. |
+| `POST /instances/{id}/validate` | Dry run of an update. Body: the update body. Same response; `derived` describes the instance as it would be after the change, and includes `changes` (below). It does not insist on `overwriteManualEdits` and `acknowledgeTlsChange`, but names the consequences. `409` as for the `PUT` if no change is possible at all. |
 | `POST /instances` | Provision. `202` with `{"instance": InstanceDetail, "changeRequest": ChangeRequest, "warnings": [...]}`. |
 | `GET /instances/{id}` | `InstanceDetail`. |
 | `PUT /instances/{id}` | Change a managed instance. Requires `If-Match`. `202` with `{"instance", "changeRequest", "warnings"}`. |
@@ -4740,7 +4742,7 @@ Readable by any authenticated user; these feed the forms.
 | `GET /instances/{id}/metrics?range=1h\|6h\|24h\|7d` | §14.5. |
 | `GET /instances/{id}/activity` | Paged, newest first, timeline for the instance: `{"type": "change_request"\|"operation"\|"audit", "at", "actor": {email, name}, "summary", "ref": {id}}`. Each real-world event appears **once**: every change request and every operation is one entry (its latest state), and `audit` entries are included only for actions that are neither, namely credential reveals and team or cost-center assignments. Audit rows that merely record a change request or operation transition are left out; they are visible in the admin audit log. |
 
-**Locks.** The transaction of every create takes `FOR SHARE` locks on the rows of the environment and the team before it reads them. The changes that depend on there being no instances (an engine's namespace, deactivating a team) lock the same rows `FOR UPDATE`, so neither can overlook the other. A create or update also takes the advisory lock `nanaki:versions` in shared mode before it reads the version, for the same reason (§14.9.1, `image`).
+**Locks.** The transaction of every create takes `FOR SHARE` locks on the rows of the environment and the team before it reads them. The changes that depend on there being no instances (an engine's namespace, deactivating a team) lock the same rows `FOR UPDATE`, so neither can overlook the other. A create or update also takes the advisory lock `nanaki:versions` in shared mode before it reads the version, for the same reason (§14.9.1, `image`). To rule out deadlocks, every request takes what it needs in this order: Dragonfly licence (§13.10), versions, instance, environment, team.
 
 **Which statuses allow which action.** Checked by the handlers and reflected in `permissions`. Anything else returns `409 invalid_state`.
 
@@ -4799,6 +4801,10 @@ Update body. All properties are optional and follow the omitted-versus-null rule
 ```
 
 No property of the update body is clearable with `null`; sending `null` is a `400`.
+
+Giving an instance to another team (`teamId`) additionally needs `instance.create` for that team: nobody can hand over an instance to people for whom they could not create one. `allowDowngrade` from somebody who is not an administrator is ignored, so the answer is the `validation_failed` of a downgrade. `overwriteManualEdits` on an instance with `manifestDrift` is a change by itself, even if no field changes: it restores the file.
+
+A request is checked in this order: existence and visibility (`404`), permission (`403`, or `404` for a target team that the caller may not see; audited as `denied`), managed (`422 not_managed`), status (`409 invalid_state`), another change in progress (`409 change_in_progress`), `If-Match` (`428`, then `412`), hand edits (`409 manifest_drift`), and the values.
 
 Update outcomes: `409 change_in_progress` if a change request is awaiting merge; `409 manifest_drift`; `409 invalid_state` (status table above); `412`; `422 not_managed`; `422 validation_failed`; an update that changes nothing returns `200` with the unchanged instance and no change request.
 
@@ -4874,10 +4880,10 @@ Each series has exactly one entry per timestamp; `null` marks a bucket with no d
   "status": "awaiting_approval",                // pending | pr_open | awaiting_approval | merged | applied | declined | cancelled | failed | superseded
   "pendingAction": null,                        // "cancel" | "reject" while the worker has not yet carried it out (§13.6.6)
   "requestedBy": {"id": "…", "email": "…", "name": "…"}, "reason": "",
-  "diff": [{"field": "memoryMb", "from": 4096, "to": 8192}],     // for create: every field with from = null
+  "diff": [{"field": "memoryMb", "from": 4096, "to": 8192}],     // for create: every field with from = null; empty for delete
   "specBefore": { /* InstanceSpec or null */ }, "specAfter": { /* InstanceSpec or null */ },
   "pullRequest": {"id": 412, "url": "https://bitbucket.example.com/projects/OPS/repos/fleet/pull-requests/412"}, // or null
-  "approval": {"source": "portal", "by": "admin@example.com", "at": "…"},   // or null
+  "approval": {"source": "portal", "by": "admin@example.com", "at": "…"},   // or null; "bitbucket": by is the slug, at the time of the merge
   "mergeBlockedReason": null, "error": null,
   "applyDelayed": false,                        // merged for longer than gitops.applyWarningAfter without evidence
   "permissions": {"approve": true, "reject": true, "cancel": true, "retry": false},
@@ -4892,7 +4898,9 @@ Each series has exactly one entry per timestamp; `null` marks a bucket with no d
 | `POST /change-requests/{id}/approve` | Admin. Body `{"comment": ""}`. `200` with the change request, which is still `awaiting_approval` with `approval` set; the worker merges it moments later (§13.6.6). `409 invalid_state` unless it is `awaiting_approval` and not already approved. |
 | `POST /change-requests/{id}/reject` | Admin. Body `{"comment": "<required>"}`. `200` with `pendingAction: "reject"`; it becomes `declined` when the worker has declined the pull request. |
 | `POST /change-requests/{id}/cancel` | Requester, team owner or admin; only before merge. `200`: already `cancelled` if nothing had been pushed yet, otherwise `pendingAction: "cancel"`. |
-| `POST /change-requests/{id}/retry` | For a `failed` change request, by a member of the owning team (`change.retry`). Creates a **new** change request of the same type against current state and returns it with `202`. For `create` and `update` it re-submits `specAfter`, re-validated; for `delete` it submits a new delete. It fails with `409 name_taken` if a failed create's name has since been taken, with `409 change_in_progress` if the instance already has a change request awaiting merge, and with `409 invalid_state` if the instance's status no longer allows the action (§14.4). |
+| `POST /change-requests/{id}/retry` | For a `failed` change request, by a member of the owning team (`change.retry`). Creates a **new** change request of the same type against current state and returns it with `202`. For a `create` it submits a **new instance** with `specAfter`, because the old one is `rejected`. For an `update` it submits only what the failed request was going to change, on top of the current spec; re-submitting `specAfter` as a whole would revert what others have changed since. For a `delete` it submits a new delete. Everything is validated again, the TLS acknowledgement carries over, a downgrade needs an administrator, and another team needs what the `PUT` needs. It fails with `409 name_taken` if a failed create's name has since been taken, with `409 change_in_progress` if the instance already has a change request awaiting merge, and with `409 invalid_state` if the change request has not failed, if the instance's status no longer allows the action (§14.4), or if nothing is left to change. |
+
+`permissions` combines what the caller may do (§13.4) with what the status allows now. Who may not see an instance gets `404` for its change requests.
 
 Approve, reject and cancel never wait for Bitbucket and never return `502`: they record the decision and return (§13.6.6). Clients follow the outcome through the event stream or by re-reading the change request.
 
@@ -5548,7 +5556,7 @@ Any PostgreSQL ≥ 15 works; the reference deployment is a CloudNativePG `Cluste
 
 Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the repository includes development stand-ins. They are compiled in but refused unless `devMode: true` is set in the Portal config.
 
-- **`gitops.provider: local`** (`internal/portal/gitops/localprovider`): `Repo` is `gitrepo` with a bare Git repository on the local filesystem. `PullRequests` merges with a merge commit in that repository, like Bitbucket does by default, so two pull requests that were opened from the same commit can both be merged unless they conflict. It needs the program `git` (2.38 or later), which the Portal's image does not have. The pull requests are kept in `nanaki-pull-requests.json` inside the repository: after a restart their numbers would otherwise start again at 1, and stored change requests would refer to somebody else's. What people do on the pages of a Git host goes through a dev-only endpoint without sign-in: `GET /dev/pull-requests`, and `POST /dev/pull-requests/{id}/{action}` with the actions `approve` and `needs-work` (both with `?user=<e-mail>`), `merge` and `decline`.
+- **`gitops.provider: local`** (`internal/portal/gitops/localprovider`): `Repo` is `gitrepo` with a bare Git repository on the local filesystem. `PullRequests` merges with a merge commit in that repository, like Bitbucket does by default, so two pull requests that were opened from the same commit can both be merged unless they conflict. It needs the program `git` (2.38 or later), which the Portal's image does not have. The pull requests are kept in `nanaki-pull-requests.json` inside the repository: after a restart their numbers would otherwise start again at 1, and stored change requests would refer to somebody else's. What people do on the pages of a Git host goes through a dev-only endpoint without sign-in: `GET /dev/pull-requests`, `GET /dev/pull-requests/{id}` (the `url` of the pull request), and `POST /dev/pull-requests/{id}/{action}` with the actions `approve` and `needs-work` (both with `?user=<e-mail>`), `merge` and `decline`.
 - **`tools/devsync`**: a small Go program that stands in for Argo CD. It watches the bare repository's target branch and, for one cluster directory, applies every manifest with server-side apply and prunes what has disappeared. It uses the kubeconfig that `make dev-up` writes to `.dev/kubeconfig`, and **not** the current context of `kubectl`, which may well be a cluster that matters. It does **not** shell out to `kubectl apply --prune`: that mode needs different flags in different `kubectl` versions and cannot prune across the two engine namespaces in one invocation. It applies with the Controller's `internal/controller/apply` package, and keeps an inventory in a ConfigMap `devsync-inventory` in `nanaki-system`. It behaves like Argo CD with the recommended settings: it never touches fields that only others set; undoes manual changes, every 30 seconds; changes nothing while a file cannot be read; applies the other files if one is refused, but then deletes nothing; and refuses to delete the last object (§10.4).
 - **`make dev-services`**: starts only PostgreSQL and Keycloak in containers (`deploy/dev/compose.yaml`, on `127.0.0.1:15432` and `127.0.0.1:18080`) with the seeded realm described below, and returns when both are ready. It needs no Kubernetes cluster, so the Portal can be developed and its login tested from the first Portal work package (WP-20). `make dev-services-down` stops them and keeps the database. The Portal's configuration for these services is `deploy/dev/portal.yaml`; it is in the repository because nothing in it differs between machines.
 - **`make dev-up`**: runs `dev-services`, then `deploy/dev/cluster/up.sh`, which can be run again at any time and brings everything up to date. It

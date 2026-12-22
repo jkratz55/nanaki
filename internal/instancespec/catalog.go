@@ -21,9 +21,9 @@ const (
 
 // VersionRef is the part of a catalog version entry that shared code needs.
 type VersionRef struct {
-	Version string // semantic version, such as 8.12.2
-	Image   string // repository:tag
-	Status  Status
+	Version string `json:"version"` // semantic version, such as 8.12.2
+	Image   string `json:"image"`   // repository:tag
+	Status  Status `json:"status"`
 }
 
 // ValueType is the type of a configuration key's value.

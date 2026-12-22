@@ -50,7 +50,7 @@ func serveWeb(files fs.FS) echo.MiddlewareFunc {
 
 // isWebPath reports whether an address belongs to the web application.
 func isWebPath(address string) bool {
-	for _, prefix := range []string{"/api", "/auth", "/webhooks"} {
+	for _, prefix := range []string{"/api", "/auth", "/webhooks", "/dev"} {
 		if address == prefix || strings.HasPrefix(address, prefix+"/") {
 			return false
 		}

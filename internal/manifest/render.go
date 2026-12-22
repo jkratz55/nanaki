@@ -25,6 +25,13 @@ type RenderMeta struct {
 	RequestedBy string // e-mail of whoever requested the change
 }
 
+// RenderInputs are what a file is made of besides the spec, as of when it was rendered.
+// The Portal stores them, because both change over time.
+type RenderInputs struct {
+	Settings instancespec.EnvironmentSettings `json:"settings"`
+	Version  instancespec.VersionRef          `json:"version"`
+}
+
 // input is everything a file is made of.
 type input struct {
 	spec    instancespec.InstanceSpec

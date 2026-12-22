@@ -105,6 +105,25 @@ func (q *Queries) GetCostCenter(ctx context.Context, id string) (CostCenter, err
 	return i, err
 }
 
+const getTeam = `-- name: GetTeam :one
+SELECT id, slug, name, default_cost_center_id, active, created_at, updated_at FROM teams WHERE id = $1
+`
+
+func (q *Queries) GetTeam(ctx context.Context, id string) (Team, error) {
+	row := q.db.QueryRow(ctx, getTeam, id)
+	var i Team
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.DefaultCostCenterID,
+		&i.Active,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const hasTeamInstances = `-- name: HasTeamInstances :one
 SELECT EXISTS (SELECT 1 FROM instances WHERE team_id = $1::uuid AND status NOT IN ('deleted', 'rejected'))
 `

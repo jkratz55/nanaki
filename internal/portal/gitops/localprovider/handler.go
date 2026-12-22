@@ -11,6 +11,7 @@ import (
 // Handler does what people would do on the web pages of a Git host:
 //
 //	GET  /dev/pull-requests
+//	GET  /dev/pull-requests/{id}
 //	POST /dev/pull-requests/{id}/{action}?user=<e-mail address>
 //
 // The actions are approve, needs-work, merge and decline. Nobody has to sign in, so this
@@ -19,6 +20,15 @@ func Handler(pulls *PullRequests) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /dev/pull-requests", func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, http.StatusOK, pulls.list())
+	})
+	mux.HandleFunc("GET /dev/pull-requests/{id}", func(w http.ResponseWriter, r *http.Request) {
+		for _, pull := range pulls.list() {
+			if strconv.FormatInt(pull.ID, 10) == r.PathValue("id") {
+				respond(w, http.StatusOK, pull)
+				return
+			}
+		}
+		http.NotFound(w, r)
 	})
 	mux.HandleFunc("POST /dev/pull-requests/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)

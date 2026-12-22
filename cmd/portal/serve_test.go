@@ -16,6 +16,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/auth/authtest"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/secret"
+	"github.com/jkratz55/nanaki/internal/testutil/gittest"
 	"github.com/jkratz55/nanaki/internal/testutil/postgrestest"
 )
 
@@ -27,6 +28,8 @@ func newSettings(t *testing.T) config.Config {
 	settings.HTTP.PublicURL = "http://" + settings.HTTP.Address
 	settings.Auth.OIDC.IssuerURL = authtest.NewProvider(t).IssuerURL()
 	settings.Auth.OIDC.ClientSecret = secret.New(authtest.ClientSecret)
+	settings.GitOps.Provider, settings.GitOps.WorkDir = config.GitProviderLocal, t.TempDir()
+	settings.GitOps.Local.Repository = gittest.NewRepository(t, map[string]string{"README.md": "The fleet"}).Path
 	return settings
 }
 
@@ -69,10 +72,13 @@ func TestServe_BecomesReadyAndStops(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status)
 	status, _ = get(t, settings.HTTP.PublicURL+"/api/v1/auth/config")
 	assert.Equal(t, http.StatusOK, status)
+	status, body := get(t, settings.HTTP.PublicURL+"/dev/pull-requests")
+	assert.Equal(t, http.StatusOK, status, body)
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		_, body := get(t, base+"/metrics")
 		assert.Contains(c, body, `nanaki_portal_job_runs_total{job="retention",result="succeeded"} 1`)
 		assert.Contains(c, body, `nanaki_portal_job_runs_total{job="session-cleanup",result="succeeded"} 1`)
+		assert.Contains(c, body, `nanaki_portal_git_requests_total{operation="fetch",result="succeeded"} 1`)
 	}, 10*time.Second, 50*time.Millisecond)
 
 	stop()

@@ -150,6 +150,9 @@ ORDER BY environments.sort_order, environments.name;
 -- name: LockEnvironment :one
 SELECT * FROM environments WHERE id = @id FOR UPDATE;
 
+-- name: GetEnvironment :one
+SELECT * FROM environments WHERE id = @id;
+
 -- name: FindEnvironment :one
 SELECT * FROM environments WHERE name = @name;
 
