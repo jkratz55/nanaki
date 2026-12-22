@@ -335,7 +335,9 @@ nanaki/
 │   │   └── zz_generated.deepcopy.go   (generated)
 │   ├── crds/                       Raw CRD YAML written by controller-gen (generated; used by envtest, dev-up and tools/crdwrap)
 │   └── openapi/
-│       └── portal.yaml             OpenAPI 3.0.3 contract for the Portal REST API (hand-written, §14)
+│       ├── portal.yaml             OpenAPI 3.0.3 contract for the Portal REST API (hand-written, §14)
+│       ├── document.go             Embeds the contract for request validation; its test enforces the rules of §14.1
+│       └── {server,client}.cfg.yaml   oapi-codegen settings
 │
 ├── proto/
 │   └── nanaki/agent/v1/agent.proto Agent protocol (§12)
@@ -355,15 +357,16 @@ nanaki/
 │   ├── logging/                    zap logger construction, field helpers, context helpers (§4.2.7)
 │   │   ├── kubelog/                Bridge: controller-runtime, client-go and klog into zap (Controller and Agent only)
 │   │   ├── echolog/                Bridge: Echo's *slog.Logger into zap (Portal only)
-│   │   └── grpclog/                Bridge: grpc-go's logger into zap
+│   │   ├── grpclog/                Bridge: grpc-go's logger into zap
+│   │   └── redislog/               Bridge: go-redis's logger into zap
 │   ├── secret/                     Value: a string that redacts itself when formatted or encoded (§4.2.7 rule 9)
 │   ├── naming/                     Instance name rules, derived resource names, label/annotation keys
 │   ├── instancespec/               InstanceSpec type, validation, sizing formulas (§6)
 │   ├── manifest/                   InstanceSpec → fleet repo YAML, and the reverse parse (§10)
 │   ├── engine/                     Redis and Dragonfly wire-level clients and parsers
-│   │   ├── redisconn/              Dial helpers (password, TLS), INFO parser, ROLE, SLOWLOG decode
+│   │   ├── redisconn/              Connections (with several passwords to try), INFO parser, slow log, clients and configuration without credentials
 │   │   ├── sentinel/               Sentinel queries, coordinated failover
-│   │   └── dragonfly/              Admin-port client, Dragonfly-specific command handling
+│   │   └── dragonfly/              Changing the password and reloading the certificate through the admin port
 │   │
 │   ├── controller/                 Controller binary internals (§8)
 │   │   ├── config/                 Flags and ControllerConfig file
@@ -408,7 +411,9 @@ nanaki/
 │   │
 │   ├── cli/                        CLI commands (§16)
 │   └── testutil/                   Shared test helpers (regular packages, §4.2.3)
-│       └── kubetest/               Runs a real API server for tests (envtest)
+│       ├── kubetest/               Runs a real API server for tests (envtest)
+│       ├── enginetest/             Runs real Redis, Sentinel and Dragonfly servers for tests (containers)
+│       └── redistest/              RedisInstances for tests
 │
 ├── tools/
 │   ├── filelint/                   Analyzers enforcing §4.2.1 and §4.2.2
@@ -539,6 +544,7 @@ All Go code in all four binaries produces structured logs through **zap** (`go.u
     | controller-runtime, client-go | `logr.Logger`, `klog` | `kubelog.Install(logger)` in `internal/logging/kubelog`: builds `zapr.NewLogger(logger)` and passes it to both `ctrl.SetLogger` and `klog.SetLogger`. Called by the Controller and the Agent. |
     | Echo v5 | `*slog.Logger` (`e.Logger`) | `echolog.New(logger)` in `internal/logging/echolog` returns `slog.New(zapslog.NewHandler(logger.Core()))` from `go.uber.org/zap/exp/zapslog`. (Verified against `zap/exp` v0.3.0: `NewHandler(core, ...HandlerOption)`.) |
     | grpc-go | `grpclog.LoggerV2` | `grpclog.Install(logger)` in `internal/logging/grpclog` calls `grpclog.SetLoggerV2(zapgrpc.NewLogger(logger.Named("grpc")))`. gRPC's own chatter is emitted at `warn` and above. Called by the Portal and the Agent. |
+    | go-redis | `Printf` | `redislog.Install(logger)` in `internal/logging/redislog` calls `redis.SetLogger`. Everything is logged at `debug`, because the library does not grade its messages. Called by the Controller and the Agent. |
     | Standard `log` (used internally by a few dependencies) | global | `zap.RedirectStdLog(logger)` in `main` |
 
     Reconcilers therefore hold a `*zap.Logger` field like every other type and derive a per-request child (`r.logger.With(logging.Instance(req.Namespace, req.Name))`); they do not use controller-runtime's `log.FromContext`.
@@ -578,7 +584,7 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 |---|---|
 | `make generate` | `controller-gen` (deepcopy, and raw CRDs into `api/crds/`), then `tools/crdwrap` (wraps each CRD into `charts/nanaki-cluster/templates/crds/`, §19.3), `buf generate`, `sqlc generate`, oapi-codegen (server and CLI client), and `@hey-api/openapi-ts` for the web client. |
 | `make verify-generate` | Runs `generate` and fails if the working tree changed. Used in CI. |
-| `make lint` | Independent stages, so `make -j3 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
+| `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
 | `make test` | `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
 | `make test-e2e` | kind-based end-to-end suite (§20.4). |
 | `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack. Requires `make dev-up` and the three binaries running; the CI recipe starts them. |
@@ -607,7 +613,7 @@ Versions were verified against upstream registries on 2026-12-21. Implementers *
 | controller-gen | 0.23.0 | Pairs with k8s.io v0.37. |
 | sqlc | 1.31.1 | pgx/v5 output. |
 | golangci-lint | 2.16.0 | Config file needs `version: "2"`. |
-| oapi-codegen | 2.9.0 | Installed with `go get -tool`. |
+| oapi-codegen | 2.9.0 | Installed with `go get -tool`. Two settings are required: `name-normalizer: ToCamelCaseWithInitialisms` (`ID`, not `Id`) and `always-prefix-enum-values: true` (otherwise the value `engine` clashes with the type `Engine`). |
 | kind | 0.33.0 | Local and e2e clusters. |
 
 ### 5.2 Go modules
@@ -616,6 +622,8 @@ Versions were verified against upstream registries on 2026-12-21. Implementers *
 |---|---|---|---|
 | HTTP | `github.com/labstack/echo/v5` | v5.5.0 | PROJECT.md requires the latest Echo. See 5.4 for v5 API traps. Do not use v4. |
 | HTTP | `github.com/oapi-codegen/runtime` | v1.10.0 | Needed by generated server code. |
+| HTTP | `github.com/oapi-codegen/nullable` | v1.2.0 | Tells an omitted property from `null` in update bodies (§14.1). Used only for the properties that `null` clears, through `x-go-type` in the contract. |
+| HTTP | `github.com/getkin/kin-openapi` | v0.153.0 | Reads the contract (`api/openapi`). |
 | HTTP | `github.com/oapi-codegen/echo-v5-middleware` | v0.3.0 | Validates requests against the OpenAPI document. |
 | gRPC | `google.golang.org/grpc` | v1.86.0 | |
 | gRPC | `google.golang.org/protobuf` | v1.36.12 | With `protoc-gen-go-grpc` v1.6.2. |
@@ -666,7 +674,7 @@ No third-party Bitbucket client library is used. The maintained options are eith
 | `react-router` | 8.5.5 | Data mode. `react-router-dom` no longer exists; import `RouterProvider` from `react-router/dom`. |
 | `react-hook-form` | 7.94.0 | With `@hookform/resolvers` 7.0.24. |
 | `zod` | 4.6.7 | |
-| `@hey-api/openapi-ts` | 0.99.0 | Generates the typed API client from `api/openapi/portal.yaml`. Chosen over `openapi-typescript` because it declares TypeScript 6 support. |
+| `@hey-api/openapi-ts` | 0.99.0 | Generates the typed API client from `api/openapi/portal.yaml`. Chosen over `openapi-typescript` because it declares TypeScript 6 support. The HTTP runtime it generates does not compile under `exactOptionalPropertyTypes`, so generated files carry `// @ts-nocheck`; code that calls them is still fully checked. |
 | `vitest` | 5.1.2 | |
 | `@testing-library/react` | 16.3.3 | With `@testing-library/user-event` 14.6.15 and `@testing-library/jest-dom` 8.0.0. |
 | `msw` | 3.0.13 | API mocking in component tests. |
@@ -731,7 +739,7 @@ The Agent additionally distinguishes the Kubernetes source of an instance (`Reso
 Implemented in `internal/naming`.
 
 1. An instance name **MUST** match `^[a-z][a-z0-9-]{1,38}[a-z0-9]$` (3 to 40 characters, DNS label, starts with a letter).
-2. A name **MUST NOT** end with any reserved suffix: `-server`, `-haproxy`, `-configmap`, `-health`, `-credentials`, `-tls`, `-pdb`, `-sentinel`, `-secret`, `-redis`, `-proxy`, or match `-announce-[0-9]+$` or `-[0-9]+$`.
+2. A name **MUST NOT** end with any reserved suffix: `-server`, `-haproxy`, `-configmap`, `-health`, `-credentials`, `-tls`, `-pdb`, `-sentinel`, `-secret`, `-redis`, `-proxy`, or match `-announce-[0-9]+$` or `-[0-9]+$`. It **MUST NOT** be `true`, `false`, `yes`, `off` or `null` (the redis-ha chart writes the name into YAML without quotes), nor `app` or `release` (the chart also uses the name as the *key* of a pod label, `<name>: replica`, which would replace a label its selectors rely on).
 3. A managed instance's name **MUST** be unique within its cluster across **both** engines, regardless of namespace. It **MUST** also differ from the name of every unmanaged instance the Agent has reported in the target engine namespace.
 4. Names are immutable.
 
@@ -1093,7 +1101,7 @@ Diagnostic kinds and engine support:
 |---|---|---|---|
 | `info` | `INFO` (Redis: `INFO everything`; Dragonfly: `INFO ALL`) | ✓ | ✓ |
 | `slowlog` | `SLOWLOG GET <count>` (count 1 to 128, default 50), `SLOWLOG LEN` | ✓ | ✓ |
-| `latency` | `LATENCY LATEST`, `LATENCY DOCTOR`; with `event` param also `LATENCY HISTORY <event>` | ✓ | ✗ (unsupported by Dragonfly; UI points to `INFO LATENCYSTATS` in the info view) |
+| `latency` | `LATENCY LATEST`, `LATENCY DOCTOR`; with `event` param also `LATENCY HISTORY <event>` | ✓ | ✗ (Dragonfly has no `DOCTOR` or `HISTORY`, and its `LATEST` is always empty; UI points to `INFO LATENCYSTATS` in the info view) |
 | `memory_stats` | `MEMORY STATS` | ✓ | ✓ (different, smaller field set) |
 | `memory_doctor` | `MEMORY DOCTOR` | ✓ | ✗ |
 | `client_list` | `CLIENT LIST` | ✓ | ✓ |
@@ -1630,7 +1638,9 @@ The Controller turns a `RedisInstance` into a running redis-ha deployment and ke
 | Cache scope | `watchNamespaces` from config. Empty means all namespaces. The Helm chart sets it to the two engine namespaces (`redis`, `dragonfly`) so that the Controller needs only namespaced RBAC there. It needs the Dragonfly namespace because it reconciles `InstanceCredential` resources for Dragonfly instances. |
 | Reconcilers | `redisinstance.Reconciler` (max 4 concurrent), `credential.Reconciler` (max 2 concurrent), `tlssecret.Janitor` (max 1, §8.10) |
 | Optional APIs | Whether the cert-manager and Prometheus Operator CRDs are installed is checked at startup and every 5 minutes. When the answer changes, the Controller exits cleanly and is restarted, so installing cert-manager later needs no manual step. |
-| Resync | Every object is re-reconciled at least every 10 minutes |
+| Resync | Every object is re-reconciled at least every 10 minutes. A `RedisInstance` is reconciled every minute while it is Ready and every 10 seconds while it is not: no Kubernetes event announces that Sentinel has elected another master, or that there is none, so `status.master` and `Available` are only as fresh as the last look. An invalid instance is still observed, because only changing it is suspended. A paused one is observed when it or one of its objects changes. |
+| Restart on changed APIs | `chart.CapabilityMonitor` performs the check of "Optional APIs" in every replica, not only in the leader. An API server that does not answer counts as no change. |
+| Cache contents | Secrets and the other owned types are cached only with the label `app.kubernetes.io/managed-by=nanaki`, pods only with the instance label. The memory of the Controller therefore never holds unrelated Secrets. |
 
 **Watches of `redisinstance.Reconciler`**
 
@@ -1711,11 +1721,14 @@ Package `internal/controller/chart`:
 | File | Primary type or function | Responsibility |
 |---|---|---|
 | `chart.go` | `Chart` | Loads the embedded chart once at startup. `Version() string`. |
-| `values.go` | `ValuesInput`, `BuildValues(ValuesInput) map[string]any` | Pure mapping from instance + config to chart values (§8.5). |
+| `builder.go` | `Builder` | The entry point: `Build(ctx, ValuesInput)` returns the complete object set of an instance (values, rendering and post-processing). `BuildCertificate` returns the `Certificate` alone, which has to be applied before the rest can be built (§8.4 step 8). |
+| `values.go` | `ValuesInput`, `BuildValues(ValuesInput) (map[string]any, error)` | Pure mapping from instance + config to chart values (§8.5). |
 | `renderer.go` | `Renderer` | Renders templates to `[]*unstructured.Unstructured`. |
 | `postprocess.go` | `PostProcessor` | The pipeline of §8.6. |
 | `haproxy_tls.go` | `PatchReadOnlyFrontendTLS` | The single text patch of §8.6 step 7. |
-| `capabilities.go` | `Capabilities` | Discovers and caches Kubernetes version and API availability. |
+| `network_policies.go`, `certificate.go` | | The objects of §8.11 and §8.10. |
+| `serving_certificate.go` | `ServingCertificate` | What cert-manager issued: its hash and the PEM file for HAProxy (§8.10). |
+| `capabilities.go` | `Capabilities`, `DiscoverCapabilities` | Kubernetes version and API availability. The caller decides how long to keep them. |
 
 ```go
 //go:embed all:embedded/redis-ha
@@ -1724,7 +1737,7 @@ var chartFS embed.FS
 // with "_", which silently drops _helpers.tpl and _configs.tpl.
 ```
 
-Rendering uses the Helm v4 SDK as a template library only. The package paths and function names below were read from the v4.3.3 source but have not been compiled against it; confirming them, with a test that renders the embedded chart, is the first task of WP-10 (**VERIFY**).
+Rendering uses the Helm v4 SDK as a template library only. The package paths and function names below are those of v4.3.3.
 
 1. **Load** (once): walk `chartFS` into `[]*archive.BufferedFile` with names relative to the chart root; call `loader.LoadFiles` (`helm.sh/helm/v4/pkg/chart/v2/loader`).
 2. **Capabilities**: start from `common.DefaultCapabilities.Copy()`. Set `KubeVersion` from `common.ParseKubeVersion(<server version>)`; never leave the default, which under `go test` is v1.20 and changes rendered output. Set `APIVersions` to exactly `v1`, `apps/v1`, `policy/v1`, `networking.k8s.io/v1`, plus `monitoring.coreos.com/v1` only when service monitors are enabled. The server version and CRD presence are discovered at startup and refreshed hourly.
@@ -1734,7 +1747,7 @@ Rendering uses the Helm v4 SDK as a template library only. The package paths and
 
 `action.Install` in dry-run mode is **not** used: it needs an `action.Configuration`, fake clients and release storage, and returns a concatenated string that has to be split again.
 
-The chart's templates contain no `lookup`, no random generation, no `now`, and no dependence on `.Release.IsUpgrade` or `.Release.Revision`. Rendering is therefore a pure function of `(chart, values, name, namespace, capabilities)`. **VERIFY** with a test that greps the embedded templates for `lookup`, `rand`, `uuidv4`, `now`, `genCA`, `genPrivateKey`, `.Release.IsUpgrade`, `.Release.Revision` and fails if any appear (it will catch a future chart upgrade that breaks the assumption).
+The chart's templates contain no `lookup`, no random generation, no `now`, and no dependence on `.Release.IsUpgrade` or `.Release.Revision`. Rendering is therefore a pure function of `(chart, values, name, namespace, capabilities)`. `TestChart_UsesNoImpureTemplateFunctions` keeps it that way when the chart is upgraded.
 
 ### 8.4 Reconcile algorithm (`RedisInstance`)
 
@@ -1746,7 +1759,7 @@ Each step either completes, or records a condition and returns (with or without 
 | 2 | If `deletionTimestamp` is set, run finalization (§8.12) and return. | |
 | 3 | Ensure finalizer `nanaki.jkratz55.github.io/redisinstance`. | |
 | 4 | If `spec.paused`, set `Reconciled=False/Paused`, update status, return without requeue. | |
-| 5 | **Validate** what admission may not have, with the functions the Portal uses: `metadata.name` with `naming.ValidateInstanceName` (a hand-written `RedisInstance` named `foo-haproxy` would otherwise fight over objects with the instance `foo`); every `spec.config` key with `instancespec.CheckConfigKey` (deny-list of §6.8 and allowed characters); every `spec.config` value with `instancespec.CheckConfigText` (a single line without NUL, at most 256 characters); `spec.image` splits into repository and tag at the last colon. The CRD's CEL rules cover most of this (§7.1), but the Controller repeats it: each config entry becomes one line of `redis.conf`, and a value that smuggled in a newline would add arbitrary directives such as `requirepass`. | `Reconciled=False/InvalidSpec`, phase `Failed`, warning event, no requeue. |
+| 5 | **Validate** what admission may not have, with the functions the Portal uses: `metadata.name` with `naming.ValidateInstanceName` (a hand-written `RedisInstance` named `foo-haproxy` would otherwise fight over objects with the instance `foo`); every `spec.config` key with `instancespec.CheckConfigKey` (deny-list of §6.8 and allowed characters); every `spec.config` value with `instancespec.CheckConfigText` (a single line without NUL, at most 256 characters); `spec.image` splits into repository and tag at the last colon. The CRD's CEL rules cover most of this (§7.1), but the Controller repeats it: each config entry becomes one line of `redis.conf`, and a value that smuggled in a newline would add arbitrary directives such as `requirepass`. | `Reconciled=False/InvalidSpec`, phase `Failed`, one warning event. Nothing is applied until the spec changes; steps 7 to 15 are skipped, step 16 is not. |
 | 6 | **Stale-volume guard**, on first reconcile only (no StatefulSet exists, `status.inventory` is empty, `status.firstReadyAt` is unset): if a PVC named `data-<name>-server-<i>` already exists and is older than this `RedisInstance`, stop. It belongs to an earlier instance of the same name whose clean-up did not finish, and starting pods would silently attach that instance's data, possibly another team's. | `VolumesReady=False/StaleVolumesFound`, phase `Failed`, warning event naming the PVCs. After an admin removes them the next reconcile proceeds. |
 | 7 | Ensure the child `InstanceCredential` named like the instance (owner reference, `engine: redis`, `instanceName`, `keyVault` copied from `spec.credentials.keyVault`). | Wait for `SecretReady=True`: `Reconciled=False/WaitingForCredentials`. The `Owns` watch re-triggers. |
 | 8 | **TLS prerequisites.** If `spec.tls` is set: build the `Certificate` (§8.10) and apply it now, ahead of everything else, so that issuance can start. Once its Secret exists, build the derived HAProxy PEM Secret. If the cert-manager CRD is absent: `CertificateReady=False/CertManagerNotInstalled`. | Wait for `Ready=True` on the Certificate: `Reconciled=False/WaitingForCertificate`. |
@@ -1772,10 +1785,10 @@ type ValuesInput struct {
     CredentialsSecret   string // name of the Secret holding key "password"
     FinalizedCredVersion int64 // InstanceCredential.status.finalizedVersion; stamped on Redis pods
     AcceptedCredVersion  int64 // InstanceCredential.status.acceptedVersion; stamped on HAProxy pods (§8.6 step 6)
-    ProxyTLSSecret      string // "" when TLS is off; else the derived HAProxy PEM Secret
-    TLSCertHash         string // hex SHA-256 of tls.crt; "" when TLS is off (§8.6 step 6)
+    Certificate          *ServingCertificate // what cert-manager issued; nil when TLS is off
     VolumeResizeNudge   string // "" normally; the new size when §8.8 needs pods restarted to finish a resize
     EffectiveStorage    resource.Quantity // see §8.8; may lag spec.persistence.size
+    KubeVersion         string // of the API server; rendering depends on it
     ServiceMonitors     bool
 }
 ```
@@ -1785,7 +1798,7 @@ type ValuesInput struct {
 | `fullnameOverride` | `metadata.name` | Gives the object names in §6.2. |
 | `image.repository`, `image.tag` | `spec.image` split at the last `:` | |
 | `replicas` | `spec.replicas` | |
-| `labels` (pod labels) | `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=redis`, `nanaki.jkratz55.github.io/component=redis`, and `nanaki.jkratz55.github.io/team`, `nanaki.jkratz55.github.io/cost-center` copied from the instance's labels | |
+| `labels` (pod labels) | not set | The chart writes these values without quotes, so a cost center `4411` would become a number, which Kubernetes refuses as a label. Post-processing sets the pod labels instead (§8.6 step 5). |
 | `auth` | `true` | D-22 |
 | `existingSecret` | `CredentialsSecret` | |
 | `authKey` | `password` | |
@@ -1809,8 +1822,8 @@ type ValuesInput struct {
 | `haproxy.podDisruptionBudget` | `{maxUnavailable: 1}` | |
 | `haproxy.metrics.enabled` | config | |
 | `haproxy.metrics.serviceMonitor.enabled` | `ServiceMonitors` | |
-| `haproxy.tls.enabled` | `ProxyTLSSecret != ""` | D-21 |
-| `haproxy.tls.secretName`, `.keyName`, `.certMountPath` | `ProxyTLSSecret`, `tls.pem`, `/etc/nanaki/tls/` | Not the chart default `/tmp/` (§8.10). |
+| `haproxy.tls.enabled` | `spec.tls` is set | D-21 |
+| `haproxy.tls.secretName`, `.keyName`, `.certMountPath` | `<name>-proxy-tls`, `tls.pem`, `/etc/nanaki/tls/` | Not the chart default `/tmp/` (§8.10). |
 | `exporter.enabled`, `.resources` | config | |
 | `exporter.serviceMonitor.enabled` | `ServiceMonitors` | |
 | `podDisruptionBudget` | `{maxUnavailable: 1}` | |
@@ -1821,24 +1834,24 @@ type ValuesInput struct {
 | `nodeSelector`, `tolerations` | `spec.scheduling` | Applied to Redis pods; `haproxy.nodeSelector` gets the same selector. |
 | `rbac.create` | `false` | The chart's scripts do not call the Kubernetes API; skipping its Roles means the Controller needs no RBAC-escalation rights. |
 | `serviceAccount.create`, `.automountToken` | `true`, `false` | |
-| `haproxy.serviceAccount.create` | `true` | |
+| `haproxy.serviceAccount.create`, `.automountToken` | `true`, `false` | By default the chart mounts an API token into HAProxy, which never calls the API. |
 | `networkPolicy.enabled`, `haproxy.networkPolicy.enabled` | `false` | Nanaki generates its own policies (§8.11). |
 | `prometheusRule.enabled` | `false` | Alert rules are the platform team's responsibility. |
 
-Everything not listed keeps the chart default. **VERIFY** every key in this table against the vendored chart's `values.yaml` with a test that fails when `BuildValues` emits a key path that does not exist in the chart defaults (a typo in a values path is otherwise silently ignored by Helm).
+Everything not listed keeps the chart default. Helm silently ignores a value the chart does not know, so `TestBuildValues_UsesOnlyPathsTheChartHas` fails when `BuildValues` emits a path that is missing from the chart's defaults.
 
 ### 8.6 Post-processing pipeline
 
-`PostProcessor.Process(objects, instance, input ValuesInput)` runs these steps in order. Each step is a separate, individually tested function. Steps 1 to 7 operate on what the chart rendered; step 8 adds the objects Nanaki builds itself.
+`PostProcessor.Process(objects, input ValuesInput)` runs these steps in order. Each step is a separate, individually tested function. Steps 1 to 7 operate on what the chart rendered; step 8 adds the objects Nanaki builds itself.
 
 1. **Kind allow-list.** Allowed kinds: `StatefulSet`, `Deployment`, `Service`, `ConfigMap`, `ServiceAccount`, `PodDisruptionBudget`, `ServiceMonitor`. Any other kind is an error (`RenderFailed/UnexpectedObject`). This catches a values mistake or chart change that would make the chart emit Secrets, Roles or NetworkPolicies.
-2. **Normalise.** Remove keys whose value is `null` and maps or lists that are empty after that (the chart emits bare `annotations:` in several templates, which server-side apply rejects or misreads). Set `metadata.namespace`. This step is applied to chart output **only**. Generated objects (step 8) are never normalised this way: removing an empty `from` list from a NetworkPolicy rule would turn "no one" into "everyone" (§8.11).
+2. **Normalise.** Remove keys whose value is `null` and maps or lists that are empty after that, except `emptyDir: {}`, where the empty map is the setting. Elements of lists are never removed. (The chart emits bare `annotations:` in several templates, which server-side apply rejects or misreads.) Set `metadata.namespace`. This step is applied to chart output **only**. Generated objects (step 8) are never normalised this way: removing an empty `from` list from a NetworkPolicy rule would turn "no one" into "everyone" (§8.11).
 3. **Object labels.** Add `app.kubernetes.io/managed-by=nanaki`, `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=redis` to every object's `metadata.labels`. Do **not** copy `app.kubernetes.io/instance` or any `argocd.argoproj.io/*` key from the parent; with Argo CD label tracking that would make Argo CD claim the children.
 4. **Owner reference.** Set the `RedisInstance` as controller owner (`blockOwnerDeletion: true`) on every object.
-5. **HAProxy pod labels.** Add `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=redis`, `nanaki.jkratz55.github.io/component=proxy`, and the team and cost-center labels to the Deployment's pod template (the chart has no working values path for HAProxy pod labels).
-6. **HAProxy pod annotations.** Add `nanaki.jkratz55.github.io/credentials-version = input.AcceptedCredVersion` and, when TLS is on, `nanaki.jkratz55.github.io/tls-cert-hash = input.TLSCertHash` to the Deployment's pod template. A change to either rolls the HAProxy Deployment (§8.9, §8.10).
-7. **TLS on the read-only frontend** (only when TLS is on). The chart adds `ssl crt <path>` to the master frontend's `bind` lines but not to the read-only frontend's. `PatchReadOnlyFrontendTLS` edits the `haproxy.cfg` key of ConfigMap `<name>-configmap`: it locates the frontend block that binds port 6380, and appends to each `bind` line in that block the exact `ssl crt ...` suffix found on the master frontend's `bind` lines. It returns an error if it patches zero lines or finds no suffix to copy. Because the ConfigMap content changes, the chart's `checksum/config` annotation must be recomputed: the step also sets pod-template annotation `nanaki.jkratz55.github.io/haproxy-config-hash` to the SHA-256 of the patched file. **VERIFY** the frontend block structure against the vendored chart; the golden-file test for a TLS instance is the guard.
-   **Toggling TLS must not restart Redis.** The Redis StatefulSet's pod template carries the chart's `checksum/init-config` annotation. **VERIFY** with a test that renders the same instance with and without TLS and asserts that the two StatefulSet pod templates are identical. If they differ on the pinned chart (that is, if the chart computes that checksum over content that includes `haproxy.cfg`), add a post-processing step that replaces `checksum/init-config` with the SHA-256 of the ConfigMap keys the Redis pods actually consume: every key of `<name>-configmap` except `haproxy.cfg` and `haproxy_init.sh`.
+5. **Pod labels.** Add `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=redis`, `nanaki.jkratz55.github.io/component` (`redis` or `proxy`), and the team and cost-center labels copied from the instance to the pod templates of the StatefulSet and the Deployment (§8.5 explains why the chart's `labels` value is not used; for HAProxy it has no working one).
+6. **HAProxy pod annotations.** Add `nanaki.jkratz55.github.io/credentials-version = input.AcceptedCredVersion` and, when TLS is on, `nanaki.jkratz55.github.io/tls-cert-hash = input.Certificate.Hash()` to the Deployment's pod template. A change to either rolls the HAProxy Deployment (§8.9, §8.10).
+7. **TLS on the read-only frontend** (only when TLS is on). The chart adds `ssl crt <path>` to the master frontend's `bind` lines but not to the read-only frontend's. `PatchReadOnlyFrontendTLS` edits the `haproxy.cfg` key of ConfigMap `<name>-configmap`: it locates the frontend block that binds port 6380, and appends to each `bind` line in that block the exact `ssl crt ...` suffix found on the master frontend's `bind` lines. It returns an error if it patches zero lines or finds no suffix to copy. Because the ConfigMap content changes, the chart's `checksum/config` annotation must be recomputed: the step also sets pod-template annotation `nanaki.jkratz55.github.io/haproxy-config-hash` to the SHA-256 of the patched file. The golden file of a TLS instance guards the structure of the block; HAProxy 3.5.0 accepted that file (`haproxy -c`).
+   **Toggling TLS must not restart Redis.** The Redis StatefulSet's pod template carries the chart's `checksum/init-config` annotation. On the pinned chart it does not cover `haproxy.cfg`, so the pod template is the same with and without TLS; `TestBuilder_Build_TLSLeavesRedisPodsAlone` guards this. Should a chart upgrade change it, add a step that replaces the annotation with the SHA-256 of the ConfigMap keys the Redis pods actually consume: every key of `<name>-configmap` except `haproxy.cfg` and `haproxy_init.sh`.
 8. **Generated objects.** Append the objects Nanaki builds itself from typed structs: the NetworkPolicies of §8.11 (when enabled) and, when TLS is on, the `Certificate` and the derived HAProxy PEM Secret of §8.10. They receive the same labels and owner reference as chart objects (steps 3 and 4) and are recorded in the inventory, so switching a feature off prunes them. The kind allow-list of step 1 does not apply to them.
 
 #### 8.6.1 Apply and prune
@@ -2004,7 +2017,7 @@ Every reconcile:
 | # | Step |
 |---|---|
 | 1 | Ensure finalizer `nanaki.jkratz55.github.io/instancecredential` when `spec.keyVault` is set with `deletionPolicy: Delete`. |
-| 2 | Read `Secret/<name>-credentials`. **Absent:** generate a password and create the Secret with `password-version: "1"`, the standard labels and a controller owner reference. **Present but controlled by a different owner** (a controller owner reference with another UID), or not labelled `app.kubernetes.io/managed-by=nanaki`: set `SecretReady=False/SecretOwnedByOther` and stop. The reconciler never adopts, modifies or deletes a Secret it does not own. **Present and owned, but without a `password` key:** `SecretReady=False/SecretCorrupt`, warning event, stop; a replacement password is never invented, because the running engine still holds the lost one. **Present and owned, with only labels missing:** repair the metadata. |
+| 2 | Read `Secret/<name>-credentials`. **Absent:** generate a password and create the Secret with `password-version: "1"`, the standard labels and a controller owner reference. **Present but controlled by a different owner** (a controller owner reference with another UID), or not labelled `app.kubernetes.io/managed-by=nanaki`: set `SecretReady=False/SecretOwnedByOther` and stop. The reconciler never adopts, modifies or deletes a Secret it does not own. **Present and owned, but without a `password` key:** `SecretReady=False/SecretCorrupt`, warning event, stop; a replacement password is never invented, because the running engine still holds the lost one. **Absent although `status.passwordVersion > 0`:** the Secret was deleted; for the same reason, `SecretReady=False/SecretMissing`, warning event, stop. **Present and owned, with labels or the version annotation missing:** repair the metadata. A Secret without a controller owner reference counts as owned if it carries the labels `managed-by=nanaki` and `instance=<instanceName>`; the reconciler then adds the reference. That is how an administrator puts a lost password back (from Key Vault, or from the environment of a running pod). Absence is confirmed with a read that bypasses the cache. |
 | 3 | Set `status.passwordVersion` from the Secret annotation. For a new credential (`acceptedVersion == 0`, version 1) also set `acceptedVersion = finalizedVersion = 1`: a new engine reads the password from the Secret at first start, so nothing needs applying. `SecretReady=True`. |
 | 4 | Drive the rotation state machine (§8.9.2 for Redis, §8.9.3 for Dragonfly). |
 | 5 | Key Vault sync (§8.9.4). |
@@ -2076,7 +2089,7 @@ spec:
   secretName: <name>-tls
   secretTemplate:
     labels: {nanaki.jkratz55.github.io/instance: <name>, nanaki.jkratz55.github.io/engine: redis, app.kubernetes.io/managed-by: nanaki}
-  commonName: <name>-haproxy.<namespace>.svc
+  commonName: <name>-haproxy.<namespace>.svc   # left out when longer than 64 characters, the X.509 limit
   dnsNames:
     - <name>-haproxy
     - <name>-haproxy.<namespace>
@@ -2091,7 +2104,7 @@ spec:
 
 **Derived HAProxy Secret.** HAProxy needs certificate and key in one PEM file. Rather than depend on cert-manager's `additionalOutputFormats`, the reconciler derives a second Secret `<name>-proxy-tls` with one key `tls.pem`: the bytes of `tls.crt`, a newline if `tls.crt` does not already end with one, then the bytes of `tls.key`. (Joining the two without that newline produces a file HAProxy rejects.) It is rewritten whenever the source Secret changes. `nanaki.jkratz55.github.io/tls-cert-hash` (SHA-256 of `tls.crt`) is stamped on the HAProxy pod template, so a renewal rolls HAProxy and nothing else.
 
-The Secret is mounted at `/etc/nanaki/tls/` (`haproxy.tls.certMountPath`), not at the chart's default `/tmp/`, which would cover the container's temporary directory with a read-only volume. **VERIFY** that the pinned chart uses `certMountPath` for both the volume mount and the `ssl crt` path.
+The Secret is mounted at `/etc/nanaki/tls/` (`haproxy.tls.certMountPath`), not at the chart's default `/tmp/`, which would cover the container's temporary directory with a read-only volume. The chart uses `certMountPath` for both the volume mount and the `ssl crt` path.
 
 **Both objects are generated objects** (§8.6 step 8): they are applied through the Applier and recorded in the inventory. Turning TLS off therefore removes them through the normal prune.
 
@@ -2100,7 +2113,7 @@ The Secret is mounted at `/etc/nanaki/tls/` (`haproxy.tls.certMountPath`), not a
 - When `spec.tls` is unset (step 15 of §8.4) and during finalization (§8.12), the reconciler deletes `Secret/<name>-tls`, provided it carries the label `nanaki.jkratz55.github.io/instance=<name>` that `secretTemplate` put there.
 - **TLS secret janitor.** `tlssecret.Janitor` (package `internal/controller/tlssecret`) is a small third reconciler. It watches Secrets of type `kubernetes.io/tls` labelled `app.kubernetes.io/managed-by=nanaki`. When such a Secret has no owner reference and the `Certificate` named by its `cert-manager.io/certificate-name` annotation has been absent from the namespace for two minutes, it deletes the Secret. This is what cleans up after **Dragonfly** instances, whose `Certificate` is pruned by Argo CD with no Nanaki reconciler involved (§9.2), and it is a backstop for Redis.
 
-**Toggling TLS on an existing instance** changes only the HAProxy configuration and Deployment. Redis pods are not restarted (guarded by the **VERIFY** test of §8.6 step 7).
+**Toggling TLS on an existing instance** changes only the HAProxy configuration and Deployment. Redis pods are not restarted (guarded by a test, §8.6 step 7).
 
 ### 8.11 Network policies (Redis)
 
@@ -2132,7 +2145,7 @@ This is what makes D-21 acceptable: application namespaces can reach only HAProx
 `RedisInstance` finalizer, in this order:
 
 1. Delete the StatefulSet and Deployment (foreground) and wait until no pod with `nanaki.jkratz55.github.io/instance=<name>` remains.
-2. Delete all PVCs matching `data-<name>-server-*`. Instance data is destroyed here; the Portal has already required typed confirmation and, in `approval` environments, an approval.
+2. Delete all PVCs matching `data-<name>-server-*`, except those the stale-volume guard (§8.4 step 6) refuses: an instance that never had objects of its own does not delete volumes older than itself. The rule is evaluated here again and does not rely on the guard having run, since a paused or invalid instance never reaches it. Instance data is destroyed here; the Portal has already required typed confirmation and, in `approval` environments, an approval.
 3. Delete the child `InstanceCredential` and **wait until it is gone**. Its own finalizer removes the Key Vault secret first. The `RedisInstance` still exists during this wait, so the Agent keeps reporting the instance (as `TERMINATING`) and the Portal does not free the name. Without the wait, a new instance of the same name could be created while the old credential was still being torn down, and the old finalizer could delete the new instance's vault secret.
 4. Delete the `Certificate`, `Secret/<name>-proxy-tls` and `Secret/<name>-tls` (the last only if it carries this instance's label, §8.10).
 5. Delete this instance's metric series (§8.14).
@@ -2147,7 +2160,7 @@ For **Dragonfly** there is no Nanaki finalizer on the primary resource: Argo CD 
 | Condition | `True` when | `False` reasons |
 |---|---|---|
 | `Reconciled` | All objects for `metadata.generation` were applied | `Paused`, `InvalidSpec`, `RenderFailed`, `ApplyFailed`, `WaitingForCredentials`, `WaitingForCertificate` |
-| `CredentialsReady` | The `InstanceCredential` has `SecretReady=True` | `Pending`, `SecretOwnedByOther`, `SecretCorrupt`. (Still `True` during a rotation, with `RotationInProgress` in the message.) |
+| `CredentialsReady` | The `InstanceCredential` has `SecretReady=True` | `Pending`, `SecretOwnedByOther`, `SecretCorrupt`, `SecretMissing`. (Still `True` during a rotation, with `RotationInProgress` in the message.) |
 | `CertificateReady` | TLS is off (reason `NotRequired`) or the Certificate is Ready | `Issuing`, `CertManagerNotInstalled`, `Failed` |
 | `VolumesReady` | Every PVC is Bound at the requested size | `Pending`, `Expanding`, `ExpansionNotSupported`, `StaleVolumesFound` |
 | `RolloutComplete` | The StatefulSet controller has observed the current generation, and every pod is at the update revision and Ready (§8.7.2) | `InProgress`, `Stalled` |
@@ -2196,7 +2209,7 @@ In each watched namespace (Role when `watchNamespaces` is set, ClusterRole other
 | `""` | `services`, `configmaps`, `serviceaccounts`, `secrets` | get, list, watch, create, update, patch, delete |
 | `""` | `pods` | get, list, watch, delete |
 | `""` | `persistentvolumeclaims` | get, list, watch, update, patch, delete |
-| `""` | `events` | create, patch |
+| `events.k8s.io` | `events` | create, patch |
 | `apps` | `statefulsets`, `deployments` | get, list, watch, create, update, patch, delete |
 | `policy` | `poddisruptionbudgets` | get, list, watch, create, update, patch, delete |
 | `networking.k8s.io` | `networkpolicies` | get, list, watch, create, update, patch, delete |
@@ -2773,8 +2786,8 @@ The operator's status is only a phase string, so health is derived. First match 
 | `version`, `image` | Tag and reference of the container named `redis` |
 | `memory_bytes`, `cpu_millis` | That container's limits and requests |
 | `pods` | StatefulSet pods (`component = ENGINE`), plus the pods matched by the selector of `Deployment/<name>-haproxy` if it exists (`component = PROXY`) |
-| `endpoints` | If `Service/<name>-haproxy` exists: its DNS name with the ports named `tcp-haproxy` and `tcp-haproxyreadonly` (**VERIFY** the port names against the chart; fall back to port numbers 6379 and 6380 if no port carries those names). Without HAProxy, `primary_host` is empty and clients use Sentinel. Always: `sentinel_host = <name>.<ns>.svc.<clusterDomain>`, `sentinel_port = 26379`, `sentinel_master_group` |
-| `credentials.secret_name`, `.secret_key` | From the `redis` container's `AUTH` environment variable `valueFrom.secretKeyRef`. Absent means no auth. **VERIFY** the variable name against the chart. |
+| `endpoints` | If `Service/<name>-haproxy` exists: its DNS name with the ports named `tcp-haproxy` and `tcp-haproxyreadonly` (the names in chart 4.52.0; fall back to port numbers 6379 and 6380 if no port carries those names). Without HAProxy, `primary_host` is empty and clients use Sentinel. Always: `sentinel_host = <name>.<ns>.svc.<clusterDomain>`, `sentinel_port = 26379`, `sentinel_master_group` |
+| `credentials.secret_name`, `.secret_key` | From the `redis` container's `AUTH` environment variable `valueFrom.secretKeyRef`. Absent means no auth. (The variable name is that of chart 4.52.0.) |
 
 ### 11.6 Access resolver
 
@@ -2842,7 +2855,9 @@ Per instance:
 | `max_replication_lag_bytes` | Max over replicas of `master_repl_offset − offset` from the master's `slaveN:` lines; `-1` if unknown |
 | `reachable` | True if the master answered |
 
-A per-pod counter that goes backwards yields 0 for that pod in that interval, never a negative number. The first sample after the Agent starts has all rates 0. Entries for pod UIDs that no longer exist are dropped from the map after each round. Sample timestamps are the Agent's clock in UTC; the Portal discards samples whose timestamp is implausible (§13.7.5). The Dragonfly `INFO ALL` field names used by the sampler are a **VERIFY** item against the fixture for each catalog version.
+A per-pod counter that goes backwards yields 0 for that pod in that interval, never a negative number. The first sample after the Agent starts has all rates 0. Entries for pod UIDs that no longer exist are dropped from the map after each round. Sample timestamps are the Agent's clock in UTC; the Portal discards samples whose timestamp is implausible (§13.7.5).
+
+**Dragonfly differs** (`INFO ALL` of 2.2.1, see the fixtures). `mem_fragmentation_ratio` is missing: compute it as `used_memory_rss / used_memory`. `rejected_connections` is `-1`: treat negative counters as 0. The master reports no offsets, and its `slaveN:` lines have `lag`, a number of journal entries and not bytes: `max_replication_lag_bytes` is `-1`. Section headings are capitalised differently (`# Cpu`), which the parser evens out. A new catalog version needs new fixtures.
 
 ### 11.8 Command executors
 
@@ -2871,7 +2886,7 @@ While waiting, the executor sends `CommandProgress` whenever the count of update
 1. Validate `db` when present: an integer from 0 to 15. Anything else: `REJECTED / INVALID_ARGUMENT`. Resolve the master. No master: `FAILED / NO_MASTER`.
 2. Open **one dedicated connection** to the master for the whole command. For a single database, open it with that database selected (`redis.Options{DB: db}` on a client limited to one connection, or an explicit `Conn()`), so that `SELECT` and the flush are guaranteed to run on the same connection. They **MUST NOT** be issued as separate commands on a pooled client: the flush could then run on a connection that is still on database 0 and wipe the wrong database.
 3. Read `DBSIZE` (for the selected database, or summed over `INFO keyspace` for all).
-4. Redis: `FLUSHALL ASYNC`, or `FLUSHDB ASYNC` on the selected database. Dragonfly: `FLUSHALL`, or `FLUSHDB` on the selected database (Dragonfly's flush is always non-blocking and does not accept `ASYNC`). An out-of-range database reported by the engine: `FAILED / INVALID_ARGUMENT`.
+4. `FLUSHALL ASYNC`, or `FLUSHDB ASYNC` on the selected database. Both engines accept the same command. An out-of-range database reported by the engine: `FAILED / INVALID_ARGUMENT`.
 5. An `unknown command` reply (the instance has flush commands disabled, which is the redis-ha chart default for unmanaged releases): `FAILED / COMMAND_DISABLED`.
 
 Result: `{"masterPod": "...", "db": null | n, "keysBefore": 123456}`.
@@ -2894,7 +2909,7 @@ Each kind returns `{"kind": "<kind>", "collectedAt": "...", "pod": "<target pod 
 | `events` | `{"events": [{"type", "reason", "message", "object", "count", "firstSeen", "lastSeen"}]}`. Events are not cached by an informer; the executor lists them from the Kubernetes API on demand. It first builds the exact set of object UIDs that belong to the instance (the primary resource, its StatefulSet and Deployment, its pods, its PVCs, and for managed instances its `InstanceCredential` and `Certificate`), then lists the namespace's events and keeps only those whose `involvedObject.uid` is in that set. Filtering by name prefix is not allowed: in a shared namespace it would leak a sibling instance's events. |
 | `logs` | `{"pod", "container", "lines": ["..."], "truncated": bool}` from the Kubernetes API. The pod must be one of the instance's engine or proxy pods and the container must exist in that pod's spec (defaults in §6.11); otherwise `REJECTED / INVALID_ARGUMENT`. Total size capped at 256 KiB. |
 
-A reply of `unknown command` or an `ERR` for an unsupported subcommand maps to `FAILED / UNSUPPORTED` (defence in depth; the Portal already filters by §6.11). Which of these commands Dragonfly accepts on its admin port (`SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `SLOWLOG`, `CLIENT LIST`, `CONFIG GET`) is a **VERIFY** item covered by the engine integration tests of §20.3.
+A reply of `unknown command` or `unknown subcommand` (`redisconn.IsUnsupported`) maps to `FAILED / UNSUPPORTED` (defence in depth; the Portal already filters by §6.11). Dragonfly 2.2.1 accepts `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `SLOWLOG`, `CLIENT LIST`, `CONFIG GET` and `MEMORY STATS` on its admin port; the tests of `engine/dragonfly` check this against a real server.
 
 #### 11.8.4 `reveal_credentials`
 
@@ -2937,6 +2952,8 @@ After a successful reload the Agent rebuilds the instance message, so `certifica
 
 Redis needs no equivalent: its certificate is used only by HAProxy, which the Controller rolls on renewal (§8.10).
 
+> Checked by hand against 2.2.1: after the files changed, the server went on serving the old certificate; `CONFIG SET tls true` on the admin port made it serve the new one at once. The command is refused by a server that was started without TLS.
+>
 > **VERIFY** in the e2e Dragonfly TLS suite (§20.4): force a renewal, then assert that the certificate served on port 6379 changes serial number within the expected window without any pod restarting.
 
 ### 11.10 RBAC
@@ -4423,13 +4440,14 @@ Package `internal/portal/httpapi`.
 
   `httpapi` serves `fs.Sub(web.Dist, "dist")`. `make build` and `build/portal.Dockerfile` pass `-tags embedweb` after building the web bundle; `go test ./...` and `go run` without the tag need no web build. Hashed asset files are served with `Cache-Control: public, max-age=31536000, immutable`; `index.html` and `init-color-scheme.js` with `no-cache`.
 - **Security headers:** `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Strict-Transport-Security` when `secureCookie` is true. (`'unsafe-inline'` for styles is required by Emotion, MUI's styling engine.) Scripts fall under `default-src 'self'`: **no inline script is allowed anywhere**, which is why the colour-scheme bootstrap is a same-origin file and not MUI's inline `InitColorSchemeScript` (§15.3).
+- **Request validation.** The middleware gets the document from `openapi.Document()`. It sets `SilenceServersWarning` (the document's only server is the relative `/api/v1`) and a no-op `AuthenticationFunc`, because authentication has already run. Its `ErrorHandler` turns every refusal into `400 bad_request` in the envelope of §14.1. The middleware does not check `format: uuid`; malformed IDs are refused with a 400 by the generated decoding, and that error must take the same path through the error handler.
 - **Errors.** One error handler maps domain errors to the envelope of §14.1. It uses `echo.StatusCode(err)` for framework errors (§5.4 item 3). Internal errors are logged with the request ID and returned as `500 internal` with no detail.
 
 ---
 
 ## 14. REST API reference
 
-The contract is `api/openapi/portal.yaml`, written by hand and reviewed like code. It is authored in **OpenAPI 3.0.3**, not 3.1: the request-validation middleware and parts of the Go code generator are built on a 3.0 schema model, and 3.1-only constructs (`type: [string, "null"]`, JSON Schema 2020-12 keywords) are where they diverge. Nullable fields are written `nullable: true`. Work package WP-04 proves the choice by generating all three outputs from a small pilot document before the full contract is written. Server stubs (Go), the CLI client (Go) and the web client (TypeScript) are all generated from it. This section defines what that document **MUST** contain; where they differ, fix the OpenAPI document to match this section.
+The contract is `api/openapi/portal.yaml`, written by hand and reviewed like code. It is authored in **OpenAPI 3.0.3**, not 3.1: the request-validation middleware and parts of the Go code generator are built on a 3.0 schema model, and 3.1-only constructs (`type: [string, "null"]`, JSON Schema 2020-12 keywords) are where they diverge. Nullable fields are written `nullable: true`. WP-04 proved the choice with a small pilot document that went through all three generators and the validation middleware. A nullable reference is written `nullable: true` with a one-element `allOf`, since 3.0 ignores everything next to a `$ref`. Server stubs (Go), the CLI client (Go) and the web client (TypeScript) are all generated from it. This section defines what that document **MUST** contain; where they differ, fix the OpenAPI document to match this section.
 
 ### 14.1 Conventions
 
@@ -4450,7 +4468,7 @@ The contract is `api/openapi/portal.yaml`, written by hand and reviewed like cod
 | Operation IDs | `<verb><Resource>` in lowerCamelCase (`listInstances`, `createInstance`, `revealInstanceCredentials`). They become function names in generated clients. |
 | Request IDs | Every response has `X-Request-Id`. A client-supplied `X-Request-Id` is honoured if it is a UUID. |
 
-**Input limits.** Enforced by the OpenAPI schema (`maxLength`, `maxProperties`, `maxItems`) and therefore by the validation middleware before any handler runs.
+**Input limits.** Enforced by the OpenAPI schema (`maxLength`, `maxProperties`, `maxItems`) and therefore by the validation middleware before any handler runs. Two cannot be expressed in OpenAPI 3.0 and are checked by the handlers: the length of `config` keys and the size of the `settings` document.
 
 | Field | Limit |
 |---|---|
@@ -4590,7 +4608,7 @@ Readable by any authenticated user; these feed the forms.
 | `GET /instances/{id}` | `InstanceDetail`. |
 | `PUT /instances/{id}` | Change a managed instance. Requires `If-Match`. `202` with `{"instance", "changeRequest", "warnings"}`. |
 | `POST /instances/{id}/delete` | Delete a managed instance. Body `{"confirmName": "<name>", "reason": "…"}`. `202` with `{"changeRequest"}`. (A `POST`, because `DELETE` carries no body, §14.1.) |
-| `PUT /instances/{id}/assignment` | Admin: set team and cost center of an **unmanaged** instance. Body `{"teamId", "costCenterId"}` (either may be null to clear). `200` `InstanceDetail`. A managed instance is rejected with `409 invalid_state`: its ownership lives in Git and is changed with `PUT /instances/{id}`, including when an admin is fixing an instance whose team did not resolve at indexing (§10.6). |
+| `PUT /instances/{id}/assignment` | Admin: set team and cost center of an **unmanaged** instance. Body `{"teamId", "costCenterId"}` (either may be null to clear, or omitted to leave it unchanged). `200` `InstanceDetail`. A managed instance is rejected with `409 invalid_state`: its ownership lives in Git and is changed with `PUT /instances/{id}`, including when an admin is fixing an instance whose team did not resolve at indexing (§10.6). |
 | `POST /instances/{id}/credentials/reveal` | §13.8. `200` `{"username", "password", "passwordVersion"}`. Error responses are listed in §13.8. |
 | `GET /instances/{id}/metrics?range=1h\|6h\|24h\|7d` | §14.5. |
 | `GET /instances/{id}/activity` | Paged, newest first, timeline for the instance: `{"type": "change_request"\|"operation"\|"audit", "at", "actor": {email, name}, "summary", "ref": {id}}`. Each real-world event appears **once**: every change request and every operation is one entry (its latest state), and `audit` entries are included only for actions that are neither, namely credential reveals and team or cost-center assignments. Audit rows that merely record a change request or operation transition are left out; they are visible in the admin audit log. |
@@ -4682,7 +4700,8 @@ Update outcomes: `409 change_in_progress` if a change request is awaiting merge;
     "opsPerSec": [...], "hitRate": [...], "keys": [...],
     "evictedKeysPerSec": [...], "expiredKeysPerSec": [...],
     "netInputBytesPerSec": [...], "netOutputBytesPerSec": [...],
-    "cpuCoresUsed": [...], "maxReplicationLagBytes": [...], "connectedReplicas": [...],
+    "cpuCoresUsed": [...], "maxReplicationLagBytes": [...], "maxReplicationLagBytesMax": [...],
+    "connectedReplicas": [...],
     "rejectedConnectionsPerSec": [...], "memFragmentationRatio": [...], "reachable": [1, 0]
   }
 }
@@ -4782,7 +4801,7 @@ All under `/admin`, all require platform admin.
 
 #### 14.9.1 Admin resource fields
 
-The table above lists the endpoints; this one fixes their contracts. "Create" marks properties required when creating. "Mutable" says whether `PATCH`/`PUT` may change the property afterwards; sending a different value for an immutable property is `422 validation_failed` with field code `immutable_field`. Every list uses the envelope of §14.1.
+The table above lists the endpoints; this one fixes their contracts. "Create" marks properties required when creating. "Mutable" says whether `PATCH`/`PUT` may change the property afterwards; sending a different value for an immutable property is `422 validation_failed` with field code `immutable_field`. The update bodies in the contract therefore accept the immutable properties of this table; the strict bodies elsewhere answer an unknown or immutable property with 400. Every list uses the envelope of §14.1.
 
 | Resource | Property | Create | Mutable | Notes |
 |---|---|---|---|---|
@@ -5432,7 +5451,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `naming` | Valid and invalid names (length bounds, reserved suffixes, numeric suffix), derived object names, label-value safety |
 | `instancespec` | Every rule in §6.5 has at least one passing and one failing case; sizing formulas at boundaries; `ParseEnvironmentSettings` and `ValidateSettings` (every row of the table in §6.12); JSON round-trip stability (marshal → unmarshal → marshal is byte-identical) |
 | `manifest` | Golden files (§10.2); `Parse(Render(x))` recovers the spec; `IsCanonical` detects a one-character edit; rendered objects validate against vendored CRD schemas (contract test for `foreignapi`) |
-| `controller/chart` | Golden renders for: minimal, TLS, 5 replicas, custom config, service monitors on/off; values-path existence test; forbidden-template-function test; kind allow-list; null normalisation; HAProxy TLS patch (positive, and failure when the anchor is missing) |
+| `controller/chart` | Golden renders for: minimal, TLS, 5 replicas, custom config, service monitors on/off; values-path existence test; forbidden-template-function test; kind allow-list; null normalisation; HAProxy TLS patch (positive, and failure when the anchor is missing); every built object is accepted by the test API server, and applying it twice changes nothing; accepted instance names keep the selectors intact |
 | `controller/rollout` | `Decide` table covering every rule in §8.7.2, including: nothing outdated; scaling; one replica outdated; master outdated only; outdated pod not ready; no sentinel majority; stall timeouts; full simulated rollout sequence for 3 and 5 replicas asserting exactly one `Failover` |
 | `controller/credential` | Password generator (length, alphabet, uniform sampling); state transitions of §8.9.2 and §8.9.3 against a fake engine; Key Vault 409 recovery path against a fake store |
 | `controller/volume` | Expansion sequence; not-supported path; no-op when sizes match |
@@ -5562,13 +5581,13 @@ Packages are sized for one implementer (or agent) each. "Depends on" lists hard 
 | ID | Package | Scope | Depends on | Acceptance |
 |---|---|---|---|---|
 | WP-10 | Chart rendering | `tools/vendor-chart`, `controller/chart` (§8.3, §8.5, §8.6): values, rendering, and **all** post-processing steps as pure functions, including the HAProxy TLS patch and the typed builders for NetworkPolicies, the Certificate and the PEM Secret | WP-02 | Golden renders; all chart **VERIFY** tests; the `controller/chart` regression cases of §20.2 |
-| WP-11 | Apply and reconcile | `controller/apply`, `controller/redisinstance` steps 1 to 7, 11, 12 and 16 of §8.4; status and conditions (§8.13); `cmd/controller` | WP-10, WP-12 | On kind: a `RedisInstance` reaches `Ready`; primary and read-only endpoints work |
+| WP-11 | Apply and reconcile | `controller/apply`, `controller/redisinstance` steps 1 to 7, 11, 12 and 16 of §8.4; status and conditions (§8.13); deletion (§8.12), because an instance with a finalizer could not be deleted without it; the metrics `nanaki_redisinstance_phase` and `nanaki_controller_chart_info` (§8.14); `cmd/controller`. An instance with TLS reports `WaitingForCertificate` and gets no objects until WP-15. | WP-10, WP-12 | On kind: a `RedisInstance` reaches `Ready`; primary and read-only endpoints work |
 | WP-12 | Credentials (basic) | `controller/credential` steady state (§8.9.1) | WP-02 | Secret generated once, metadata repaired when damaged, never regenerated; a Secret owned by someone else is refused |
 | WP-13 | Engine clients | `internal/engine/{redisconn,sentinel,dragonfly}` | WP-00 | Engine integration tests of §20.3 |
-| WP-14 | Rollout manager | `controller/rollout` (§8.7), restart annotation handling, scale-down pre-step and Sentinel membership reset (§8.7.6) | WP-11, WP-13 | `Decide` table tests including the regression cases of §20.2; e2e upgrade and restart show exactly one failover; "Restart is real" e2e suite |
+| WP-14 | Rollout manager | `controller/rollout` (§8.7), its metrics (§8.14), restart annotation handling, scale-down pre-step and Sentinel membership reset (§8.7.6) | WP-11, WP-13 | `Decide` table tests including the regression cases of §20.2; e2e upgrade and restart show exactly one failover; "Restart is real" e2e suite |
 | WP-15 | TLS and network policy | Reconciling the generated objects of WP-10 in the cluster: Certificate and derived Secret (§8.10), their place in apply and inventory (§8.6 step 8), TLS clean-up (§8.4 steps 8 and 15), `controller/tlssecret` janitor | WP-11 | Redis TLS and Network policy e2e suites |
-| WP-16 | Volumes and deletion | §8.8, §8.12 (including the wait for the `InstanceCredential`), the stale-volume guard (§8.4 step 6), scale-down clean-up (§8.4 step 14) | WP-11, WP-14 | Unit and envtest coverage; delete e2e leaves no PVCs; StatefulSet recreation and Deletion and name reuse e2e suites |
-| WP-17 | Key Vault | `controller/keyvault`, §8.9.4, finalizer | WP-12 | Fake-store tests including 409 recovery; manual check against a real vault recorded |
+| WP-16 | Volumes and deletion | §8.8, scale-down clean-up (§8.4 step 14), the e2e suites for deletion and name reuse (the code for both is in WP-11) | WP-11, WP-14 | Unit and envtest coverage; delete e2e leaves no PVCs; StatefulSet recreation and Deletion and name reuse e2e suites |
+| WP-17 | Key Vault | `controller/keyvault`, its metric (§8.14), §8.9.4, finalizer | WP-12 | Fake-store tests including 409 recovery; manual check against a real vault recorded |
 | WP-18 | Rotation | §8.9.2, §8.9.3 | WP-13, WP-14, WP-17 | Rotation e2e suites for both engines; the `controller/credential` regression cases of §20.2 |
 
 ### M2: Portal core

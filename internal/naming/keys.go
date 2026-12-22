@@ -32,6 +32,15 @@ const (
 	ComponentProxy  = "proxy"
 )
 
+// ObjectLabels returns the labels of every object that belongs to an instance.
+func ObjectLabels(instance, engine string) map[string]string {
+	return map[string]string{
+		LabelManagedBy: ManagedByNanaki,
+		LabelInstance:  instance,
+		LabelEngine:    engine,
+	}
+}
+
 // Annotations the Portal writes to the primary resource in the fleet repo.
 const (
 	// AnnotationInstanceID is the Portal's UUID of the instance.

@@ -1,0 +1,263 @@
+package redisinstance
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/naming"
+)
+
+// readyConditions are the conditions Ready depends on, in the order in which
+// they explain why an instance is not.
+var readyConditions = []string{
+	v1alpha1.ConditionReconciled, v1alpha1.ConditionCredentialsReady, v1alpha1.ConditionCertificateReady,
+	v1alpha1.ConditionVolumesReady, v1alpha1.ConditionRolloutComplete, v1alpha1.ConditionAvailable,
+}
+
+// summarise completes the instance's status from what was observed. The
+// conditions Reconciled and CredentialsReady were set while converging.
+func summarise(instance *v1alpha1.RedisInstance, observed observation, now time.Time) {
+	summariseCounts(instance, observed)
+	summariseMaster(instance, observed, now)
+	summariseEndpoints(instance, observed)
+	summariseCertificate(instance)
+	summariseVolumes(instance, observed)
+	summariseRollout(instance, observed)
+	summariseAvailability(instance, observed)
+	summariseReadiness(instance, observed)
+
+	status := &instance.Status
+	if meta.IsStatusConditionTrue(status.Conditions, v1alpha1.ConditionReady) && status.FirstReadyAt == nil {
+		status.FirstReadyAt = new(metav1.NewTime(now))
+	}
+	status.Phase = phase(instance, observed)
+}
+
+func summariseCounts(instance *v1alpha1.RedisInstance, observed observation) {
+	status := &instance.Status
+	status.Replicas, status.ReadyReplicas, status.UpdatedReplicas, status.ProxyReadyReplicas = int32(len(observed.pods)), 0, 0, 0 //nolint:gosec // At most seven.
+	for _, pod := range observed.pods {
+		if isReady(pod) {
+			status.ReadyReplicas++
+		}
+		if isUpdated(pod, observed.statefulSet) {
+			status.UpdatedReplicas++
+		}
+	}
+	if observed.proxy != nil {
+		status.ProxyReadyReplicas = observed.proxy.Status.ReadyReplicas
+	}
+}
+
+func summariseMaster(instance *v1alpha1.RedisInstance, observed observation, now time.Time) {
+	status := &instance.Status
+	if observed.roles.Master == nil {
+		status.Master = nil
+		return
+	}
+	pod := naming.RedisPod(instance.Name, observed.roles.Master.Ordinal)
+	// Without a change the time stays, or every reconcile would write the status.
+	if status.Master == nil || status.Master.Pod != pod {
+		status.Master = &v1alpha1.MasterStatus{Pod: pod, ObservedAt: metav1.NewTime(now)}
+	}
+}
+
+func summariseEndpoints(instance *v1alpha1.RedisInstance, observed observation) {
+	host := naming.ServiceHost(naming.RedisProxy(instance.Name), instance.Namespace, observed.clusterDomain)
+	instance.Status.Endpoints = &v1alpha1.EndpointsStatus{
+		PrimaryHost: host, PrimaryPort: naming.PortPrimary,
+		ReadOnlyHost: host, ReadOnlyPort: naming.PortReadOnly,
+		TLS: instance.Spec.TLS != nil,
+	}
+}
+
+func summariseCertificate(instance *v1alpha1.RedisInstance) {
+	if instance.Spec.TLS == nil {
+		setCondition(instance, v1alpha1.ConditionCertificateReady, metav1.ConditionTrue, "NotRequired", "")
+		return
+	}
+	setCondition(instance, v1alpha1.ConditionCertificateReady, metav1.ConditionFalse, "NotImplemented", "TLS is not implemented yet")
+}
+
+func summariseVolumes(instance *v1alpha1.RedisInstance, observed observation) {
+	set := func(status metav1.ConditionStatus, reason, message string) {
+		setCondition(instance, v1alpha1.ConditionVolumesReady, status, reason, message)
+	}
+	if reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled); isRefused(instance) {
+		set(metav1.ConditionFalse, reconciled.Reason, reconciled.Message)
+		return
+	}
+	bound := 0
+	for _, claim := range observed.claims {
+		if claim.Status.Phase != corev1.ClaimBound {
+			continue
+		}
+		bound++
+		if capacity := claim.Status.Capacity[corev1.ResourceStorage]; capacity.Cmp(instance.Spec.Persistence.Size) < 0 {
+			set(metav1.ConditionFalse, "ExpansionNotSupported", fmt.Sprintf("%s has %s; growing volumes is not implemented yet", claim.Name, capacity.String()))
+			return
+		}
+	}
+	if bound < int(instance.Spec.Replicas) {
+		set(metav1.ConditionFalse, "Pending", fmt.Sprintf("%d of %d volumes are bound", bound, instance.Spec.Replicas))
+		return
+	}
+	set(metav1.ConditionTrue, "Bound", "")
+}
+
+// summariseRollout follows SPEC §8.7.2: a rollout is complete when that can be
+// seen on the pods, not when nothing appears to be left to do.
+func summariseRollout(instance *v1alpha1.RedisInstance, observed observation) {
+	status := &instance.Status
+	statefulSet := observed.statefulSet
+	message := ""
+	switch {
+	case statefulSet == nil:
+		message = "the StatefulSet does not exist yet"
+	case statefulSet.Status.ObservedGeneration < statefulSet.Generation || statefulSet.Status.UpdateRevision == "":
+		message = "the StatefulSet's latest change has not been processed yet"
+	case status.UpdatedReplicas < instance.Spec.Replicas:
+		message = fmt.Sprintf("%d of %d pods have the current revision", status.UpdatedReplicas, instance.Spec.Replicas)
+	case status.ReadyReplicas < instance.Spec.Replicas:
+		message = fmt.Sprintf("%d of %d pods are ready", status.ReadyReplicas, instance.Spec.Replicas)
+	case status.Replicas != instance.Spec.Replicas:
+		message = "pods are still being removed"
+	}
+	if message != "" {
+		setCondition(instance, v1alpha1.ConditionRolloutComplete, metav1.ConditionFalse, "InProgress", message)
+		return
+	}
+	setCondition(instance, v1alpha1.ConditionRolloutComplete, metav1.ConditionTrue, "Complete", "")
+
+	requested := instance.Annotations[naming.AnnotationRestartRequestedAt]
+	for _, pod := range observed.pods {
+		if pod.Annotations[naming.AnnotationRestartedAt] != requested {
+			return
+		}
+	}
+	status.ObservedRestartRequest = requested
+}
+
+func summariseAvailability(instance *v1alpha1.RedisInstance, observed observation) {
+	set := func(status metav1.ConditionStatus, reason, message string) {
+		setCondition(instance, v1alpha1.ConditionAvailable, status, reason, message)
+	}
+	switch {
+	case instance.Status.Master == nil:
+		set(metav1.ConditionFalse, "NoMaster", explain("no pod is the master beyond doubt", observed.pods))
+	case instance.Status.ProxyReadyReplicas == 0:
+		set(metav1.ConditionFalse, "ProxyUnavailable", "no HAProxy pod is ready")
+	default:
+		set(metav1.ConditionTrue, "Available", "")
+	}
+}
+
+func summariseReadiness(instance *v1alpha1.RedisInstance, observed observation) {
+	set := func(status metav1.ConditionStatus, reason, message string) {
+		setCondition(instance, v1alpha1.ConditionReady, status, reason, message)
+	}
+	for _, name := range readyConditions {
+		condition := meta.FindStatusCondition(instance.Status.Conditions, name)
+		if condition == nil {
+			set(metav1.ConditionFalse, "Pending", name+" is not known yet")
+			return
+		}
+		if condition.Status != metav1.ConditionTrue {
+			set(metav1.ConditionFalse, condition.Reason, explain(condition.Message, observed.pods))
+			return
+		}
+	}
+	if wanted := observed.proxy.Spec.Replicas; wanted != nil && instance.Status.ProxyReadyReplicas < *wanted {
+		set(metav1.ConditionFalse, "ProxyDegraded", fmt.Sprintf("%d of %d HAProxy pods are ready", instance.Status.ProxyReadyReplicas, *wanted))
+		return
+	}
+	set(metav1.ConditionTrue, "Ready", "")
+}
+
+// explain adds why a pod cannot be scheduled to a message, because that is
+// usually the cause of everything else. Often there are fewer nodes than pods.
+func explain(message string, pods []corev1.Pod) string {
+	for _, pod := range pods {
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type != corev1.PodScheduled || condition.Status != corev1.ConditionFalse || condition.Message == "" ||
+				strings.Contains(message, condition.Message) {
+				continue
+			}
+			return fmt.Sprintf("%s; pod %s cannot be scheduled: %s", message, pod.Name, condition.Message)
+		}
+	}
+	return message
+}
+
+// phase returns the first phase that applies, in the order of SPEC §8.13.
+func phase(instance *v1alpha1.RedisInstance, observed observation) v1alpha1.RedisInstancePhase {
+	conditions := instance.Status.Conditions
+	isReady := meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionReady)
+	volumes := meta.FindStatusCondition(conditions, v1alpha1.ConditionVolumesReady)
+	rollout := meta.FindStatusCondition(conditions, v1alpha1.ConditionRolloutComplete)
+	switch {
+	case hasFailed(instance):
+		return v1alpha1.PhaseFailed
+	case volumes.Reason == "Expanding":
+		return v1alpha1.PhaseUpdating
+	case observed.statefulSet == nil:
+		return v1alpha1.PhasePending
+	case instance.Status.FirstReadyAt == nil && !isReady:
+		return v1alpha1.PhaseProvisioning
+	case rollout.Reason == "InProgress" || isRollingOut(observed.proxy):
+		return v1alpha1.PhaseUpdating
+	case !isReady:
+		return v1alpha1.PhaseDegraded
+	default:
+		return v1alpha1.PhaseReady
+	}
+}
+
+func hasFailed(instance *v1alpha1.RedisInstance) bool {
+	reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
+	return isRefused(instance) || reconciled != nil && reconciled.Status == metav1.ConditionFalse &&
+		(reconciled.Reason == reasonInvalidSpec || reconciled.Reason == reasonRenderFailed)
+}
+
+// isRefused reports whether the instance was stopped because of volumes that
+// belong to an earlier one.
+func isRefused(instance *v1alpha1.RedisInstance) bool {
+	reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
+	return reconciled != nil && reconciled.Reason == reasonStaleVolumesFound
+}
+
+func isRollingOut(deployment *appsv1.Deployment) bool {
+	if deployment == nil {
+		return false
+	}
+	status := deployment.Status
+	return status.ObservedGeneration < deployment.Generation ||
+		status.UpdatedReplicas != status.Replicas || status.AvailableReplicas != status.Replicas
+}
+
+func isReady(pod corev1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status == corev1.ConditionTrue && pod.DeletionTimestamp.IsZero()
+		}
+	}
+	return false
+}
+
+func isUpdated(pod corev1.Pod, statefulSet *appsv1.StatefulSet) bool {
+	return statefulSet != nil && statefulSet.Status.UpdateRevision != "" &&
+		pod.Labels[appsv1.ControllerRevisionHashLabelKey] == statefulSet.Status.UpdateRevision
+}
+
+func setCondition(instance *v1alpha1.RedisInstance, name string, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+		Type: name, Status: status, Reason: reason, Message: message, ObservedGeneration: instance.Generation,
+	})
+}

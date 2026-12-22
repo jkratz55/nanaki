@@ -1,0 +1,94 @@
+package credential
+
+import (
+	"strconv"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/naming"
+	"github.com/jkratz55/nanaki/internal/secret"
+)
+
+// firstPasswordVersion is the version of the password an instance starts with.
+const firstPasswordVersion = 1
+
+// refusal says why a Secret cannot be used. The reason and message are shown as
+// the condition SecretReady.
+type refusal struct {
+	reason  string
+	message string
+}
+
+func (r *refusal) Error() string { return r.message }
+
+// newSecret builds the Secret of a credential that never had one.
+func newSecret(credential *v1alpha1.InstanceCredential, password secret.Value) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       credential.Namespace,
+			Name:            naming.CredentialsSecret(credential.Name),
+			Labels:          naming.ObjectLabels(credential.Spec.InstanceName, credential.Spec.Engine),
+			Annotations:     map[string]string{naming.AnnotationPasswordVersion: strconv.Itoa(firstPasswordVersion)},
+			OwnerReferences: []metav1.OwnerReference{ownerReference(credential)},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{v1alpha1.SecretKeyPassword: []byte(password.Reveal())},
+	}
+}
+
+func ownerReference(credential *v1alpha1.InstanceCredential) metav1.OwnerReference {
+	return *metav1.NewControllerRef(credential, v1alpha1.GroupVersion.WithKind("InstanceCredential"))
+}
+
+// checkSecret returns a refusal unless existing belongs to credential and holds a
+// password. A Secret nobody controls belongs to the credential if its labels say
+// so; that is how an administrator can put a lost password back.
+func checkSecret(existing *corev1.Secret, credential *v1alpha1.InstanceCredential) error {
+	owner := metav1.GetControllerOf(existing)
+	belongs := existing.Labels[naming.LabelManagedBy] == naming.ManagedByNanaki &&
+		existing.Labels[naming.LabelInstance] == credential.Spec.InstanceName
+	if owner != nil {
+		belongs = owner.UID == credential.UID
+	}
+	if !belongs {
+		return &refusal{"SecretOwnedByOther", "Secret " + existing.Name + " exists and belongs to something else"}
+	}
+	if len(existing.Data[v1alpha1.SecretKeyPassword]) == 0 {
+		return &refusal{"SecretCorrupt", "Secret " + existing.Name + " has no password. The running instance still uses " +
+			"the lost one, so no new password was generated; put the old one back"}
+	}
+	return nil
+}
+
+// repairMetadata restores the labels, owner reference and version of a Secret and
+// reports whether anything was missing. It never touches the passwords.
+func repairMetadata(existing *corev1.Secret, credential *v1alpha1.InstanceCredential) (changed bool) {
+	for key, value := range naming.ObjectLabels(credential.Spec.InstanceName, credential.Spec.Engine) {
+		if existing.Labels[key] != value {
+			metav1.SetMetaDataLabel(&existing.ObjectMeta, key, value)
+			changed = true
+		}
+	}
+	if metav1.GetControllerOf(existing) == nil {
+		existing.OwnerReferences = append(existing.OwnerReferences, ownerReference(credential))
+		changed = true
+	}
+	if passwordVersion(existing) == 0 {
+		version := max(credential.Status.PasswordVersion, firstPasswordVersion)
+		metav1.SetMetaDataAnnotation(&existing.ObjectMeta, naming.AnnotationPasswordVersion, strconv.FormatInt(version, 10))
+		changed = true
+	}
+	return changed
+}
+
+// passwordVersion returns the version a Secret is annotated with, or 0 if the
+// annotation is missing or damaged.
+func passwordVersion(existing *corev1.Secret) int64 {
+	version, err := strconv.ParseInt(existing.Annotations[naming.AnnotationPasswordVersion], 10, 64)
+	if err != nil || version < firstPasswordVersion {
+		return 0
+	}
+	return version
+}

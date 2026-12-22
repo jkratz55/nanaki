@@ -1,0 +1,131 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"time"
+
+	"go.uber.org/zap"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/clock"
+	"github.com/jkratz55/nanaki/internal/controller/chart"
+	"github.com/jkratz55/nanaki/internal/controller/config"
+	"github.com/jkratz55/nanaki/internal/controller/credential"
+	"github.com/jkratz55/nanaki/internal/controller/redisinstance"
+	"github.com/jkratz55/nanaki/internal/naming"
+)
+
+const (
+	// name is that of the leader election lease and the source of events.
+	name                    = "nanaki-controller"
+	resyncInterval          = 10 * time.Minute
+	capabilityCheckInterval = 5 * time.Minute
+)
+
+// newManager wires the reconcilers into a controller-runtime manager.
+func newManager(options options, controllerConfig config.ControllerConfig, level http.Handler, logger *zap.Logger) (ctrl.Manager, error) {
+	restConfig, err := ctrl.GetConfig()
+	if err != nil {
+		return nil, fmt.Errorf("find the Kubernetes API: %w", err)
+	}
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	if err != nil {
+		return nil, err
+	}
+	capabilities, err := chart.DiscoverCapabilities(discoveryClient)
+	if err != nil {
+		return nil, err
+	}
+	logger.Info("discovered the cluster", zap.Any("capabilities", capabilities))
+	embedded, err := chart.Load()
+	if err != nil {
+		return nil, err
+	}
+
+	manager, err := ctrl.NewManager(restConfig, ctrl.Options{
+		Scheme:                        newScheme(),
+		Cache:                         cacheOptions(controllerConfig.WatchNamespaces),
+		Metrics:                       server.Options{BindAddress: options.metricsAddress, ExtraHandlers: map[string]http.Handler{"/loglevel": level}},
+		HealthProbeBindAddress:        options.probeAddress,
+		LeaderElection:                options.leaderElection,
+		LeaderElectionID:              name,
+		LeaderElectionNamespace:       options.namespace,
+		LeaderElectionReleaseOnCancel: true, // Nothing runs after the manager has stopped.
+	})
+	if err != nil {
+		return nil, err
+	}
+	recorder := manager.GetEventRecorder(name)
+	instances := redisinstance.NewReconciler(redisinstance.Dependencies{
+		Client: manager.GetClient(), Builder: chart.NewBuilder(embedded, options.namespace), Config: controllerConfig,
+		Capabilities: capabilities, Recorder: recorder, Metrics: metrics.Registry, Clock: clock.System{}, Logger: logger,
+	})
+	if err := instances.SetupWithManager(manager); err != nil {
+		return nil, err
+	}
+	credentials := credential.NewReconciler(manager.GetClient(), manager.GetAPIReader(), recorder, logger)
+	if err := credentials.SetupWithManager(manager); err != nil {
+		return nil, err
+	}
+	if err := manager.Add(chart.NewCapabilityMonitor(discoveryClient, capabilities, capabilityCheckInterval, logger)); err != nil {
+		return nil, err
+	}
+	if err := manager.AddHealthzCheck("ping", healthz.Ping); err != nil {
+		return nil, err
+	}
+	return manager, manager.AddReadyzCheck("ping", healthz.Ping)
+}
+
+func newScheme() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	return scheme
+}
+
+// cacheOptions keeps other people's objects out of memory. That matters most for
+// Secrets, which the Controller has no business holding.
+func cacheOptions(namespaces []string) cache.Options {
+	managed := cache.ByObject{Label: labels.SelectorFromSet(labels.Set{naming.LabelManagedBy: naming.ManagedByNanaki})}
+	belongsToInstance, err := labels.NewRequirement(naming.LabelInstance, selection.Exists, nil)
+	utilruntime.Must(err)
+	options := cache.Options{
+		SyncPeriod: new(resyncInterval),
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.Secret{}:                managed,
+			&corev1.ConfigMap{}:             managed,
+			&corev1.Service{}:               managed,
+			&corev1.ServiceAccount{}:        managed,
+			&appsv1.StatefulSet{}:           managed,
+			&appsv1.Deployment{}:            managed,
+			&policyv1.PodDisruptionBudget{}: managed,
+			&networkingv1.NetworkPolicy{}:   managed,
+			// Pods get their labels from the chart, which does not know managed-by.
+			&corev1.Pod{}: {Label: labels.NewSelector().Add(*belongsToInstance)},
+		},
+	}
+	if len(namespaces) > 0 {
+		options.DefaultNamespaces = map[string]cache.Config{}
+		for _, namespace := range namespaces {
+			options.DefaultNamespaces[namespace] = cache.Config{}
+		}
+	}
+	return options
+}

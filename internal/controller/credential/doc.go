@@ -1,0 +1,10 @@
+// Package credential reconciles InstanceCredentials: it generates the password
+// of an instance and keeps it in a Secret (SPEC §8.9).
+//
+// The Secret is the source of truth. A running engine only knows the password it
+// was started with, so a password that is lost cannot be replaced by generating
+// another one. The package therefore never overwrites a password it cannot
+// account for; it reports the problem and leaves it to a human.
+//
+// Rotation (WP-18) and Azure Key Vault (WP-17) are not implemented yet.
+package credential

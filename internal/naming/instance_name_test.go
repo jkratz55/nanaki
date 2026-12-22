@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/yaml"
 )
 
 func TestValidateInstanceName_Accepts(t *testing.T) {
@@ -45,6 +46,9 @@ func TestValidateInstanceName_Rejects(t *testing.T) {
 		{name: "orders-1", want: "a dash and a number"},
 		{name: "orders-announce-0", want: "a dash and a number"},
 		{name: "orders-haproxy", want: `must not end with "-haproxy"`},
+		{name: "null", want: "special meaning in YAML"},
+		{name: "app", want: `must not be "app"`},
+		{name: "release", want: `must not be "release"`},
 		{name: "orders-health", want: `must not end with "-health"`},
 	}
 	for _, tt := range tests {
@@ -57,6 +61,18 @@ func TestValidateInstanceName_Rejects(t *testing.T) {
 func TestValidateInstanceName_RejectsEveryReservedSuffix(t *testing.T) {
 	for _, suffix := range reservedSuffixes {
 		require.Error(t, ValidateInstanceName("orders"+suffix), suffix)
+	}
+}
+
+// A name that YAML does not read back as the same text breaks the chart's
+// unquoted labels.
+func TestValidateInstanceName_AcceptedNamesAreYAMLText(t *testing.T) {
+	for _, name := range []string{"true", "false", "yes", "off", "null", "nan", "inf", "e10", "none", "nil", "tilde"} {
+		var value any
+		require.NoError(t, yaml.Unmarshal([]byte(name), &value))
+		if _, isText := value.(string); !isText {
+			assert.Error(t, ValidateInstanceName(name), name)
+		}
 	}
 }
 

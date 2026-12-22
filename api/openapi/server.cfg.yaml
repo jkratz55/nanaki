@@ -1,0 +1,14 @@
+# Portal server: interfaces and types for Echo v5. Run by "make generate".
+package: apigen
+output: internal/portal/httpapi/apigen/api.gen.go
+generate:
+  echo5-server: true
+  strict-server: true
+  models: true
+compatibility:
+  # Without the prefix, values such as "engine" clash with types.
+  always-prefix-enum-values: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms
+  # Server-sent events do not fit a request-response handler (SPEC §13.15).
+  exclude-operation-ids: [streamEvents]

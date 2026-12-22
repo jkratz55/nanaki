@@ -1,0 +1,13 @@
+# CLI client. The CLI has no administration commands (D-14), so those operations
+# and everything only they use are left out. Run by "make generate".
+package: apiclient
+output: internal/cli/apiclient/client.gen.go
+generate:
+  client: true
+  models: true
+compatibility:
+  # Without the prefix, values such as "engine" clash with types.
+  always-prefix-enum-values: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms
+  exclude-tags: [admin, events]

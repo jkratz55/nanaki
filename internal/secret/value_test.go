@@ -3,6 +3,7 @@ package secret
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -92,4 +93,15 @@ func TestValue_IsRedactedByZap(t *testing.T) {
 		require.Equal(t, 1, logs.Len())
 		assert.NotContains(t, fmt.Sprintf("%+v", logs.All()[0].ContextMap()), plaintext)
 	})
+}
+
+func TestValue_HideIn(t *testing.T) {
+	password := New("hunter2")
+	original := errors.New("ERR syntax error near '>hunter2'")
+	assert.EqualError(t, password.HideIn(original), "ERR syntax error near '>[REDACTED]'")
+
+	harmless := errors.New("connection refused")
+	assert.Same(t, harmless, password.HideIn(harmless), "the cause stays available to errors.Is")
+	assert.Same(t, harmless, Value{}.HideIn(harmless))
+	assert.NoError(t, password.HideIn(nil))
 }

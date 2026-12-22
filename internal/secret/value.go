@@ -2,8 +2,10 @@ package secret
 
 import (
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // redacted replaces the plaintext wherever a Value is formatted or encoded.
@@ -42,6 +44,15 @@ func (v Value) IsEmpty() bool {
 // pointers and must not be used.
 func (v Value) Equal(other Value) bool {
 	return subtle.ConstantTimeCompare([]byte(v.Reveal()), []byte(other.Reveal())) == 1
+}
+
+// HideIn removes the plaintext from the text of an error. Servers often repeat
+// an argument they refuse. An error that does not contain it is returned as it is.
+func (v Value) HideIn(err error) error {
+	if err == nil || v.IsEmpty() || !strings.Contains(err.Error(), v.Reveal()) {
+		return err
+	}
+	return errors.New(strings.ReplaceAll(err.Error(), v.Reveal(), redacted))
 }
 
 // Format implements fmt.Formatter. It covers every verb; with String alone,

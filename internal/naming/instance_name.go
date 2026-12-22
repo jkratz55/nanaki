@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -29,6 +30,14 @@ var reservedSuffixes = []string{
 	"-pdb", "-sentinel", "-secret", "-redis", "-proxy",
 }
 
+// yamlWords are names that YAML reads as something other than text. The redis-ha
+// chart writes the instance name into its manifests without quotes.
+var yamlWords = []string{"true", "false", "yes", "off", "null"}
+
+// chartLabels are names that would replace a label the redis-ha chart selects
+// pods by, because it also uses the instance name as the key of a label.
+var chartLabels = []string{"app", "release"}
+
 // ValidateInstanceName reports why name cannot be used for an instance, or nil.
 // The message is written for the person choosing the name.
 func ValidateInstanceName(name string) error {
@@ -46,6 +55,12 @@ func ValidateInstanceName(name string) error {
 		if strings.HasSuffix(name, suffix) {
 			return fmt.Errorf("must not end with %q, which is reserved", suffix)
 		}
+	}
+	if slices.Contains(yamlWords, name) {
+		return fmt.Errorf("must not be %q, which has a special meaning in YAML", name)
+	}
+	if slices.Contains(chartLabels, name) {
+		return fmt.Errorf("must not be %q, which is reserved", name)
 	}
 	return nil
 }

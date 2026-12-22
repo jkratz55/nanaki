@@ -1,0 +1,2821 @@
+# The contract of the Portal's REST API (SPEC §14). Written by hand; the Go
+# server, the CLI's Go client and the web client are generated from it, and the
+# Portal checks requests against it.
+#
+# House rules, enforced by document_test.go:
+#   - every list uses the PageInfo envelope
+#   - request bodies are closed objects, and every string in them has a maxLength
+#   - no DELETE has a body
+#   - every operation has an operationId, a tag and the default Error response
+#
+# Changing a property that is fixed at creation must be answered with
+# immutable_field (SPEC §14.9.1), so admin update bodies accept those too.
+openapi: 3.0.3
+info:
+  title: Nanaki Portal API
+  version: "1"
+  description: |
+    Provision and operate Redis and Dragonfly instances.
+
+    Times are RFC 3339 in UTC. Every response carries an `X-Request-Id` header.
+    Requests authenticated by the session cookie must send the `X-CSRF-Token`
+    header with every method except GET. In update bodies an omitted property is
+    left unchanged; `null` clears a property that is marked nullable.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+  - bearer: []
+tags:
+  - {name: session, description: Who is calling and what the API can do}
+  - {name: catalog, description: Reference data for forms}
+  - {name: instances, description: Redis and Dragonfly instances}
+  - {name: operations, description: Actions carried out in the cluster}
+  - {name: changes, description: Changes to desired state and their approval}
+  - {name: teams, description: Teams and their members}
+  - {name: events, description: Live updates}
+  - {name: admin, description: Platform administration}
+
+paths:
+  # ---------------------------------------------------------------- session
+  /auth/config:
+    get:
+      operationId: getAuthConfig
+      tags: [session]
+      summary: What a client needs to sign in. The only unauthenticated route.
+      security: []
+      responses:
+        "200":
+          description: Settings for the OAuth device flow
+          content: {application/json: {schema: {$ref: "#/components/schemas/AuthConfig"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /me:
+    get:
+      operationId: getMe
+      tags: [session]
+      summary: The calling user, their teams and the CSRF token
+      responses:
+        "200":
+          description: The caller
+          content: {application/json: {schema: {$ref: "#/components/schemas/Me"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /capabilities:
+    get:
+      operationId: getCapabilities
+      tags: [session]
+      summary: Which diagnostics and operations are supported where
+      responses:
+        "200":
+          description: The capability matrix
+          content: {application/json: {schema: {$ref: "#/components/schemas/Capabilities"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /events:
+    get:
+      operationId: streamEvents
+      tags: [events]
+      summary: Server-sent events
+      description: |
+        Each event names what changed and carries only its ID; the client re-reads
+        what it is interested in. `resync` means that events may have been missed
+        and everything should be re-read.
+      responses:
+        "200":
+          description: An endless stream of events
+          content: {text/event-stream: {schema: {$ref: "#/components/schemas/StreamEvent"}}}
+        default: {$ref: "#/components/responses/Error"}
+
+  # ---------------------------------------------------------------- catalog
+  /catalog/environments:
+    get:
+      operationId: listCatalogEnvironments
+      tags: [catalog]
+      summary: Active environments and their limits
+      responses:
+        "200":
+          description: All active environments, in one page
+          content: {application/json: {schema: {$ref: "#/components/schemas/CatalogEnvironmentList"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /catalog/versions:
+    get:
+      operationId: listCatalogVersions
+      tags: [catalog]
+      summary: Versions that are active or deprecated
+      parameters:
+        - {name: engine, in: query, schema: {$ref: "#/components/schemas/Engine"}}
+      responses:
+        "200":
+          description: All versions, in one page
+          content: {application/json: {schema: {$ref: "#/components/schemas/CatalogVersionList"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /catalog/cost-centers:
+    get:
+      operationId: listCatalogCostCenters
+      tags: [catalog]
+      summary: Active cost centers
+      responses:
+        "200":
+          description: All active cost centers, in one page
+          content: {application/json: {schema: {$ref: "#/components/schemas/CatalogCostCenterList"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /catalog/config-keys:
+    get:
+      operationId: listCatalogConfigKeys
+      tags: [catalog]
+      summary: Settings users may change
+      parameters:
+        - {name: engine, in: query, schema: {$ref: "#/components/schemas/Engine"}}
+      responses:
+        "200":
+          description: All active settings, in one page
+          content: {application/json: {schema: {$ref: "#/components/schemas/CatalogConfigKeyList"}}}
+        default: {$ref: "#/components/responses/Error"}
+
+  # -------------------------------------------------------------- instances
+  /instances:
+    get:
+      operationId: listInstances
+      tags: [instances]
+      summary: Instances the caller may see
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [name, -name, createdAt, -createdAt, status, -status, memoryMb, -memoryMb, version, -version]
+            default: name
+        - {name: engine, in: query, schema: {$ref: "#/components/schemas/Engine"}}
+        - {name: environmentId, in: query, schema: {type: string, format: uuid}}
+        - {name: environment, in: query, description: Exact environment name, schema: {type: string, maxLength: 100}}
+        - {name: clusterId, in: query, schema: {type: string, format: uuid}}
+        - {name: teamId, in: query, schema: {type: string, format: uuid}}
+        - {name: status, in: query, schema: {type: array, maxItems: 20, items: {$ref: "#/components/schemas/InstanceStatus"}}}
+        - {name: managed, in: query, schema: {type: boolean}}
+        - {name: name, in: query, description: Exact instance name, schema: {type: string, maxLength: 253}}
+        - {name: q, in: query, description: "Part of the name, ignoring case", schema: {type: string, maxLength: 100}}
+        - name: includeDeleted
+          in: query
+          description: Also return deleted and rejected instances
+          schema: {type: boolean, default: false}
+      responses:
+        "200":
+          description: One page of instances
+          content: {application/json: {schema: {$ref: "#/components/schemas/InstanceList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createInstance
+      tags: [instances]
+      summary: Provision an instance
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateInstanceRequest"}}}
+      responses:
+        "202":
+          description: The instance was recorded and its change request created
+          content: {application/json: {schema: {$ref: "#/components/schemas/InstanceChange"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /instances/validate:
+    post:
+      operationId: validateNewInstance
+      tags: [instances]
+      summary: Check a provisioning request without submitting it
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateInstanceRequest"}}}
+      responses:
+        "200":
+          description: The outcome, whether valid or not
+          content: {application/json: {schema: {$ref: "#/components/schemas/ValidationResult"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /instances/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: getInstance
+      tags: [instances]
+      summary: One instance in full
+      responses:
+        "200":
+          description: The instance
+          content: {application/json: {schema: {$ref: "#/components/schemas/InstanceDetail"}}}
+        default: {$ref: "#/components/responses/Error"}
+    put:
+      operationId: updateInstance
+      tags: [instances]
+      summary: Change a managed instance
+      parameters:
+        - name: If-Match
+          in: header
+          description: |
+            The `desiredSpecEtag` the change is based on. Declared optional so that
+            leaving it out is answered with 428 instead of 400.
+          schema: {type: string, maxLength: 100}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateInstanceRequest"}}}
+      responses:
+        "200":
+          description: The request changes nothing; there is no change request
+          content: {application/json: {schema: {$ref: "#/components/schemas/InstanceChange"}}}
+        "202":
+          description: The change request was created
+          content: {application/json: {schema: {$ref: "#/components/schemas/InstanceChange"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /instances/{id}/validate:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: validateInstanceUpdate
+      tags: [instances]
+      summary: Check a change without submitting it
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateInstanceRequest"}}}
+      responses:
+        "200":
+          description: The outcome, including the consequences of the change
+          content: {application/json: {schema: {$ref: "#/components/schemas/ValidationResult"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /instances/{id}/delete:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: deleteInstance
+      tags: [instances]
+      summary: Delete a managed instance and its data
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DeleteInstanceRequest"}}}
+      responses:
+        "202":
+          description: The change request was created
+          content: {application/json: {schema: {$ref: "#/components/schemas/InstanceDeletion"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /instances/{id}/assignment:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    put:
+      operationId: assignInstance
+      tags: [instances]
+      summary: Set the owner of an unmanaged instance (platform admins)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/AssignInstanceRequest"}}}
+      responses:
+        "200":
+          description: The instance with its new owner
+          content: {application/json: {schema: {$ref: "#/components/schemas/InstanceDetail"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /instances/{id}/credentials/reveal:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: revealInstanceCredentials
+      tags: [instances]
+      summary: Fetch the password from the cluster. Every call is audited.
+      responses:
+        "200":
+          description: The credentials; the response must not be cached
+          content: {application/json: {schema: {$ref: "#/components/schemas/RevealedCredentials"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /instances/{id}/metrics:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: getInstanceMetrics
+      tags: [instances]
+      summary: Metric history
+      parameters:
+        - {name: range, in: query, schema: {type: string, enum: [1h, 6h, 24h, 7d], default: 1h}}
+      responses:
+        "200":
+          description: Evenly spaced series
+          content: {application/json: {schema: {$ref: "#/components/schemas/InstanceMetrics"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /instances/{id}/activity:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: listInstanceActivity
+      tags: [instances]
+      summary: What happened to the instance, newest first
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+      responses:
+        "200":
+          description: One page of the timeline
+          content: {application/json: {schema: {$ref: "#/components/schemas/ActivityList"}}}
+        default: {$ref: "#/components/responses/Error"}
+
+  # ------------------------------------------------------------- operations
+  /instances/{id}/operations:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: listInstanceOperations
+      tags: [operations]
+      summary: Operation history, newest first
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+        - {name: kind, in: query, schema: {$ref: "#/components/schemas/OperationKind"}}
+        - {name: status, in: query, schema: {$ref: "#/components/schemas/OperationStatus"}}
+      responses:
+        "200":
+          description: One page of operations
+          content: {application/json: {schema: {$ref: "#/components/schemas/OperationList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createOperation
+      tags: [operations]
+      summary: Restart, flush, diagnose or rotate the password
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateOperationRequest"}}}
+      responses:
+        "202":
+          description: The operation was queued
+          content: {application/json: {schema: {$ref: "#/components/schemas/Operation"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /operations/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: getOperation
+      tags: [operations]
+      summary: One operation, optionally waiting for it to finish
+      parameters:
+        - name: wait
+          in: query
+          description: Seconds to wait for the operation to finish before answering
+          schema: {type: integer, minimum: 1, maximum: 30}
+      responses:
+        "200":
+          description: The operation as it is now
+          content: {application/json: {schema: {$ref: "#/components/schemas/Operation"}}}
+        default: {$ref: "#/components/responses/Error"}
+
+  # ---------------------------------------------------------------- changes
+  /change-requests:
+    get:
+      operationId: listChangeRequests
+      tags: [changes]
+      summary: Change requests the caller may see
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+        - {name: sort, in: query, schema: {type: string, enum: [createdAt, -createdAt], default: -createdAt}}
+        - {name: status, in: query, schema: {type: array, maxItems: 20, items: {$ref: "#/components/schemas/ChangeRequestStatus"}}}
+        - {name: instanceId, in: query, schema: {type: string, format: uuid}}
+        - {name: teamId, in: query, schema: {type: string, format: uuid}}
+        - {name: environmentId, in: query, schema: {type: string, format: uuid}}
+        - {name: requestedByMe, in: query, schema: {type: boolean}}
+        - {name: needsApproval, in: query, description: Only those the caller could approve right now, schema: {type: boolean}}
+      responses:
+        "200":
+          description: One page of change requests
+          content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestList"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /change-requests/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: getChangeRequest
+      tags: [changes]
+      summary: One change request
+      responses:
+        "200": {$ref: "#/components/responses/ChangeRequestResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /change-requests/{id}/approve:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: approveChangeRequest
+      tags: [changes]
+      summary: Approve a change request (platform admins)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/ApproveChangeRequestRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/ChangeRequestResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /change-requests/{id}/reject:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: rejectChangeRequest
+      tags: [changes]
+      summary: Reject a change request (platform admins)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/RejectChangeRequestRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/ChangeRequestResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /change-requests/{id}/cancel:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: cancelChangeRequest
+      tags: [changes]
+      summary: Withdraw a change request before it is merged
+      responses:
+        "200": {$ref: "#/components/responses/ChangeRequestResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /change-requests/{id}/retry:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: retryChangeRequest
+      tags: [changes]
+      summary: Submit a failed change again, as a new change request
+      responses:
+        "202": {$ref: "#/components/responses/ChangeRequestResponse"}
+        default: {$ref: "#/components/responses/Error"}
+
+  # ------------------------------------------------------------------ teams
+  /teams:
+    get:
+      operationId: listTeams
+      tags: [teams]
+      summary: The caller's teams, or all teams for platform admins
+      responses:
+        "200":
+          description: All of them, in one page
+          content: {application/json: {schema: {$ref: "#/components/schemas/TeamList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createTeam
+      tags: [teams]
+      summary: Create a team (platform admins)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateTeamRequest"}}}
+      responses:
+        "201": {$ref: "#/components/responses/TeamResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /teams/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: getTeam
+      tags: [teams]
+      summary: A team and its members
+      responses:
+        "200": {$ref: "#/components/responses/TeamResponse"}
+        default: {$ref: "#/components/responses/Error"}
+    patch:
+      operationId: updateTeam
+      tags: [teams]
+      summary: Change a team (platform admins)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateTeamRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/TeamResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /teams/{id}/members:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: addTeamMember
+      tags: [teams]
+      summary: Add a member by e-mail. Adding someone twice is not an error.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/AddTeamMemberRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/TeamMemberResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /teams/{id}/members/{userId}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+      - {name: userId, in: path, required: true, schema: {type: string, format: uuid}}
+    patch:
+      operationId: updateTeamMember
+      tags: [teams]
+      summary: Change a member's role
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateTeamMemberRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/TeamMemberResponse"}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeTeamMember
+      tags: [teams]
+      summary: Remove a member
+      responses:
+        "204": {description: The user is not a member any more}
+        default: {$ref: "#/components/responses/Error"}
+
+  # ------------------------------------------------------------------ admin
+  /admin/clusters:
+    get:
+      operationId: listClusters
+      tags: [admin]
+      summary: Registered clusters
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+        - {name: sort, in: query, schema: {type: string, enum: [name, -name], default: name}}
+        - {name: connected, in: query, schema: {type: boolean}}
+      responses:
+        "200":
+          description: One page of clusters
+          content: {application/json: {schema: {$ref: "#/components/schemas/ClusterList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createCluster
+      tags: [admin]
+      summary: Register a cluster
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateClusterRequest"}}}
+      responses:
+        "201": {$ref: "#/components/responses/ClusterResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/clusters/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: getCluster
+      tags: [admin]
+      summary: One cluster
+      responses:
+        "200": {$ref: "#/components/responses/ClusterResponse"}
+        default: {$ref: "#/components/responses/Error"}
+    patch:
+      operationId: updateCluster
+      tags: [admin]
+      summary: Change how a cluster is described
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateClusterRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/ClusterResponse"}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: deleteCluster
+      tags: [admin]
+      summary: Forget a cluster without environment or managed instances
+      responses:
+        "204": {description: The cluster is gone}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/clusters/{id}/tokens:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: listClusterTokens
+      tags: [admin]
+      summary: The cluster's Agent tokens, without their values
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+      responses:
+        "200":
+          description: One page of tokens
+          content: {application/json: {schema: {$ref: "#/components/schemas/ClusterTokenList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createClusterToken
+      tags: [admin]
+      summary: Create an Agent token. Its value is returned only here.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateClusterTokenRequest"}}}
+      responses:
+        "201":
+          description: The token, including its value
+          content: {application/json: {schema: {$ref: "#/components/schemas/CreatedClusterToken"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/clusters/{id}/tokens/{tokenId}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+      - {name: tokenId, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: revokeClusterToken
+      tags: [admin]
+      summary: Revoke a token and disconnect the Agent using it
+      responses:
+        "204": {description: The token no longer works}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/environments:
+    get:
+      operationId: listEnvironments
+      tags: [admin]
+      summary: Environments with their full settings
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+      responses:
+        "200":
+          description: One page of environments, in display order
+          content: {application/json: {schema: {$ref: "#/components/schemas/EnvironmentList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createEnvironment
+      tags: [admin]
+      summary: Create an environment on a cluster that has none
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateEnvironmentRequest"}}}
+      responses:
+        "201": {$ref: "#/components/responses/EnvironmentResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/environments/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    get:
+      operationId: getEnvironment
+      tags: [admin]
+      summary: One environment
+      responses:
+        "200": {$ref: "#/components/responses/EnvironmentResponse"}
+        default: {$ref: "#/components/responses/Error"}
+    put:
+      operationId: updateEnvironment
+      tags: [admin]
+      summary: Replace an environment's settings
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateEnvironmentRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/EnvironmentResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/versions:
+    get:
+      operationId: listVersions
+      tags: [admin]
+      summary: All versions, by engine and then newest first
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+        - {name: engine, in: query, schema: {$ref: "#/components/schemas/Engine"}}
+      responses:
+        "200":
+          description: One page of versions
+          content: {application/json: {schema: {$ref: "#/components/schemas/VersionList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createVersion
+      tags: [admin]
+      summary: Offer a version
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateVersionRequest"}}}
+      responses:
+        "201": {$ref: "#/components/responses/VersionResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/versions/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    patch:
+      operationId: updateVersion
+      tags: [admin]
+      summary: Change everything about a version except what it runs
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateVersionRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/VersionResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/cost-centers:
+    get:
+      operationId: listCostCenters
+      tags: [admin]
+      summary: All cost centers
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+      responses:
+        "200":
+          description: One page of cost centers
+          content: {application/json: {schema: {$ref: "#/components/schemas/CostCenterList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createCostCenter
+      tags: [admin]
+      summary: Create a cost center
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateCostCenterRequest"}}}
+      responses:
+        "201": {$ref: "#/components/responses/CostCenterResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/cost-centers/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    patch:
+      operationId: updateCostCenter
+      tags: [admin]
+      summary: Rename, deactivate or reactivate a cost center
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateCostCenterRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/CostCenterResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/config-keys:
+    get:
+      operationId: listConfigKeys
+      tags: [admin]
+      summary: The whole configuration allow-list
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+        - {name: engine, in: query, schema: {$ref: "#/components/schemas/Engine"}}
+      responses:
+        "200":
+          description: One page of settings
+          content: {application/json: {schema: {$ref: "#/components/schemas/ConfigKeyList"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createConfigKey
+      tags: [admin]
+      summary: Allow a setting
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateConfigKeyRequest"}}}
+      responses:
+        "201": {$ref: "#/components/responses/ConfigKeyResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/config-keys/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    patch:
+      operationId: updateConfigKey
+      tags: [admin]
+      summary: Change a setting's constraints or disable it
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateConfigKeyRequest"}}}
+      responses:
+        "200": {$ref: "#/components/responses/ConfigKeyResponse"}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/users:
+    get:
+      operationId: listUsers
+      tags: [admin]
+      summary: Everyone who has signed in or been added to a team
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+        - {name: q, in: query, description: Part of the e-mail or name, schema: {type: string, maxLength: 100}}
+        - {name: isAdmin, in: query, schema: {type: boolean}}
+      responses:
+        "200":
+          description: One page of users
+          content: {application/json: {schema: {$ref: "#/components/schemas/UserList"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/users/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    patch:
+      operationId: updateUser
+      tags: [admin]
+      summary: Grant or withdraw platform administration
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UpdateUserRequest"}}}
+      responses:
+        "200":
+          description: The user
+          content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/audit:
+    get:
+      operationId: listAuditEntries
+      tags: [admin]
+      summary: The audit log, newest first
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PageSize"}
+        - {name: actor, in: query, description: Part of the e-mail, schema: {type: string, maxLength: 100}}
+        - {name: action, in: query, schema: {type: string, maxLength: 100}}
+        - {name: targetType, in: query, schema: {type: string, maxLength: 100}}
+        - {name: instanceId, in: query, schema: {type: string, format: uuid}}
+        - {name: teamId, in: query, schema: {type: string, format: uuid}}
+        - {name: outcome, in: query, schema: {$ref: "#/components/schemas/AuditOutcome"}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+      responses:
+        "200":
+          description: One page of entries
+          content: {application/json: {schema: {$ref: "#/components/schemas/AuditEntryList"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/gitops/status:
+    get:
+      operationId: getGitOpsStatus
+      tags: [admin]
+      summary: The state of the fleet repository
+      responses:
+        "200":
+          description: Connection, indexing and unresolved warnings
+          content: {application/json: {schema: {$ref: "#/components/schemas/GitOpsStatus"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/gitops/reindex:
+    post:
+      operationId: reindexFleetRepository
+      tags: [admin]
+      summary: Read the whole fleet repository again
+      responses:
+        "202": {description: Indexing will start shortly}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/gitops/warnings/{id}/resolve:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+    post:
+      operationId: resolveIndexerWarning
+      tags: [admin]
+      summary: Dismiss an indexer warning
+      responses:
+        "204": {description: The warning is no longer shown}
+        default: {$ref: "#/components/responses/Error"}
+  /admin/dragonfly-license:
+    get:
+      operationId: getDragonflyLicense
+      tags: [admin]
+      summary: Dragonfly vCPUs in use against the licence limit
+      responses:
+        "200":
+          description: Current usage
+          content: {application/json: {schema: {$ref: "#/components/schemas/DragonflyLicense"}}}
+        default: {$ref: "#/components/responses/Error"}
+
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: nanaki_session}
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    Page:
+      name: page
+      in: query
+      schema: {type: integer, minimum: 1, default: 1}
+    PageSize:
+      name: pageSize
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+
+  responses:
+    Error:
+      description: The request failed
+      content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+    ChangeRequestResponse:
+      description: The change request
+      content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}
+    TeamResponse:
+      description: The team
+      content: {application/json: {schema: {$ref: "#/components/schemas/TeamDetail"}}}
+    TeamMemberResponse:
+      description: The member
+      content: {application/json: {schema: {$ref: "#/components/schemas/TeamMember"}}}
+    ClusterResponse:
+      description: The cluster
+      content: {application/json: {schema: {$ref: "#/components/schemas/Cluster"}}}
+    EnvironmentResponse:
+      description: The environment
+      content: {application/json: {schema: {$ref: "#/components/schemas/Environment"}}}
+    VersionResponse:
+      description: The version
+      content: {application/json: {schema: {$ref: "#/components/schemas/Version"}}}
+    CostCenterResponse:
+      description: The cost center
+      content: {application/json: {schema: {$ref: "#/components/schemas/CostCenter"}}}
+    ConfigKeyResponse:
+      description: The setting
+      content: {application/json: {schema: {$ref: "#/components/schemas/ConfigKey"}}}
+
+  schemas:
+    # --------------------------------------------------------------- shared
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: {$ref: "#/components/schemas/ErrorDetail"}
+    ErrorDetail:
+      type: object
+      required: [code, message, requestId]
+      properties:
+        code: {$ref: "#/components/schemas/ErrorCode"}
+        message: {type: string, description: Safe to show to the user}
+        requestId: {type: string}
+        fields:
+          type: array
+          description: Only for validation_failed
+          items: {$ref: "#/components/schemas/FieldError"}
+        agentErrorCode: {type: string, description: Only for agent_operation_failed}
+    ErrorCode:
+      type: string
+      enum:
+        - bad_request
+        - unauthenticated
+        - forbidden
+        - csrf_failed
+        - not_found
+        - name_taken
+        - change_in_progress
+        - operation_in_progress
+        - cluster_offline
+        - manifest_drift
+        - invalid_state
+        - precondition_failed
+        - validation_failed
+        - confirmation_mismatch
+        - diagnostic_not_supported
+        - not_managed
+        - no_credentials
+        - dragonfly_vcpu_limit_exceeded
+        - precondition_required
+        - rate_limited
+        - internal
+        - agent_operation_failed
+        - operation_timed_out
+    FieldError:
+      type: object
+      required: [field, code, message]
+      properties:
+        field: {type: string, description: "JSON path, such as dragonfly.shards"}
+        code: {type: string, description: One of the codes in SPEC §6.5}
+        message: {type: string}
+    Warning:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+    PageInfo:
+      type: object
+      required: [page, pageSize, total]
+      properties:
+        page: {type: integer}
+        pageSize: {type: integer}
+        total: {type: integer}
+    Engine:
+      type: string
+      enum: [redis, dragonfly]
+    MergePolicy:
+      type: string
+      enum: [auto, approval]
+    UserRef:
+      type: object
+      required: [id, email, name]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string}
+        name: {type: string}
+    TeamRef:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id: {type: string, format: uuid}
+        slug: {type: string}
+        name: {type: string}
+    CostCenterRef:
+      type: object
+      required: [id, code, name]
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string}
+        name: {type: string}
+    ConfigSettings:
+      type: object
+      description: Engine settings from the allow-list
+      maxProperties: 32
+      additionalProperties: {type: string, maxLength: 256, pattern: '^[^\r\n]*$'}
+
+    # -------------------------------------------------------------- session
+    AuthConfig:
+      type: object
+      required: [issuerUrl, cliClientId, scopes, audience]
+      properties:
+        issuerUrl: {type: string}
+        cliClientId: {type: string}
+        scopes: {type: array, items: {type: string}}
+        audience: {type: string}
+    TeamRole:
+      type: string
+      enum: [member, owner]
+    Me:
+      type: object
+      required: [user, teams, csrfToken]
+      properties:
+        user:
+          type: object
+          required: [id, email, name, isAdmin]
+          properties:
+            id: {type: string, format: uuid}
+            email: {type: string}
+            name: {type: string}
+            isAdmin: {type: boolean}
+        teams:
+          type: array
+          items:
+            type: object
+            required: [id, slug, name, role]
+            properties:
+              id: {type: string, format: uuid}
+              slug: {type: string}
+              name: {type: string}
+              role: {$ref: "#/components/schemas/TeamRole"}
+        csrfToken: {type: string, nullable: true, description: Null when a bearer token was used}
+    Capabilities:
+      type: object
+      required: [engines, resourceKinds]
+      properties:
+        engines:
+          type: object
+          description: By engine
+          additionalProperties:
+            type: object
+            required: [diagnostics]
+            properties:
+              diagnostics: {type: array, items: {$ref: "#/components/schemas/DiagnosticKind"}}
+        resourceKinds:
+          type: object
+          description: By resource kind
+          additionalProperties:
+            type: object
+            required: [operations]
+            properties:
+              operations: {type: array, items: {$ref: "#/components/schemas/OperationKind"}}
+    StreamEvent:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string, description: ID of what changed; empty for resync}
+
+    # -------------------------------------------------------------- catalog
+    EngineLimits:
+      type: object
+      required: [enabled, namespace, minMemoryMb, maxMemoryMb, memoryStepMb, allowedReplicas, defaultReplicas]
+      properties:
+        enabled: {type: boolean}
+        namespace: {type: string}
+        minMemoryMb: {type: integer}
+        maxMemoryMb: {type: integer}
+        memoryStepMb: {type: integer}
+        allowedReplicas: {type: array, items: {type: integer}}
+        defaultReplicas: {type: integer}
+    DragonflyLimits:
+      allOf:
+        - $ref: "#/components/schemas/EngineLimits"
+        - type: object
+          required: [maxShards, minMemoryPerShardMb, tieringEnabled, maxTieringStorageGb]
+          properties:
+            maxShards: {type: integer}
+            minMemoryPerShardMb: {type: integer}
+            tieringEnabled: {type: boolean}
+            maxTieringStorageGb: {type: integer}
+    CatalogEnvironment:
+      type: object
+      required: [id, name, displayName, production, mergePolicy, cluster, tlsAvailable, keyVaultEnabled, redis, dragonfly]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        displayName: {type: string}
+        production: {type: boolean}
+        mergePolicy: {$ref: "#/components/schemas/MergePolicy"}
+        cluster:
+          type: object
+          required: [id, name, connected]
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+            connected: {type: boolean}
+        tlsAvailable: {type: boolean}
+        keyVaultEnabled: {type: boolean}
+        redis: {$ref: "#/components/schemas/EngineLimits"}
+        dragonfly: {$ref: "#/components/schemas/DragonflyLimits"}
+    CatalogEnvironmentList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/CatalogEnvironment"}}}
+    VersionStatus:
+      type: string
+      enum: [active, deprecated, disabled]
+    CatalogVersion:
+      type: object
+      required: [id, engine, version, status, isDefault, notes, licenseNote]
+      properties:
+        id: {type: string, format: uuid}
+        engine: {$ref: "#/components/schemas/Engine"}
+        version: {type: string}
+        status: {$ref: "#/components/schemas/VersionStatus"}
+        isDefault: {type: boolean}
+        notes: {type: string}
+        licenseNote: {type: string}
+    CatalogVersionList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/CatalogVersion"}}}
+    CatalogCostCenterList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/CostCenterRef"}}}
+    ConfigValueType:
+      type: string
+      enum: [string, int, bool, enum]
+    CatalogConfigKey:
+      type: object
+      required: [engine, key, valueType, enumValues, min, max, pattern, description]
+      properties:
+        engine: {$ref: "#/components/schemas/Engine"}
+        key: {type: string}
+        valueType: {$ref: "#/components/schemas/ConfigValueType"}
+        enumValues: {type: array, items: {type: string}}
+        min: {type: integer, format: int64, nullable: true}
+        max: {type: integer, format: int64, nullable: true}
+        pattern: {type: string, nullable: true}
+        description: {type: string}
+    CatalogConfigKeyList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/CatalogConfigKey"}}}
+
+    # ------------------------------------------------------------ instances
+    ResourceKind:
+      type: string
+      enum: [redis_instance, redis_ha_release, dragonfly]
+    InstanceStatus:
+      type: string
+      enum: [requested, provisioning, ready, updating, degraded, failed, deleting, deleted, missing, rejected]
+    InstanceSpec:
+      type: object
+      description: The desired state as stored in the fleet repository (SPEC §6.4)
+      additionalProperties: false
+      required: [specVersion, engine, name, environment, team, costCenter, version, memoryMb, replicas, tls]
+      properties:
+        specVersion: {type: integer}
+        engine: {$ref: "#/components/schemas/Engine"}
+        name: {type: string}
+        environment: {type: string}
+        team: {type: string}
+        costCenter: {type: string}
+        version: {type: string}
+        memoryMb: {type: integer}
+        replicas: {type: integer}
+        tls: {type: boolean}
+        config: {type: object, additionalProperties: {type: string}}
+        redis:
+          type: object
+          additionalProperties: false
+          required: [storageGb, storageClassName]
+          properties:
+            storageGb: {type: integer}
+            storageClassName: {type: string}
+        dragonfly:
+          type: object
+          additionalProperties: false
+          required: [shards]
+          properties:
+            shards: {type: integer}
+            snapshot:
+              type: object
+              additionalProperties: false
+              required: [cron, storageGb, storageClassName]
+              properties:
+                cron: {type: string}
+                storageGb: {type: integer}
+                storageClassName: {type: string}
+            tiering:
+              type: object
+              additionalProperties: false
+              required: [storageGb, storageClassName]
+              properties:
+                storageGb: {type: integer}
+                storageClassName: {type: string}
+    InstanceSummary:
+      type: object
+      required:
+        - id
+        - name
+        - engine
+        - resourceKind
+        - managed
+        - status
+        - statusMessage
+        - environment
+        - cluster
+        - namespace
+        - team
+        - costCenter
+        - version
+        - memoryMb
+        - replicas
+        - readyReplicas
+        - tls
+        - observedAt
+        - stale
+        - manifestDrift
+        - openChangeRequest
+        - createdAt
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        engine: {$ref: "#/components/schemas/Engine"}
+        resourceKind: {$ref: "#/components/schemas/ResourceKind"}
+        managed: {type: boolean}
+        status: {$ref: "#/components/schemas/InstanceStatus"}
+        statusMessage: {type: string}
+        environment:
+          nullable: true
+          description: Null if the cluster has no environment
+          allOf: [{$ref: "#/components/schemas/InstanceEnvironment"}]
+        cluster: {$ref: "#/components/schemas/InstanceCluster"}
+        namespace: {type: string}
+        team:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/TeamRef"}]
+        costCenter:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/CostCenterRef"}]
+        version: {type: string}
+        memoryMb: {type: integer}
+        replicas: {type: integer}
+        readyReplicas: {type: integer}
+        tls: {type: boolean}
+        observedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When a change to the instance was last recorded. Not a sign of life; see stale.
+        stale: {type: boolean, description: True exactly when the cluster is not connected}
+        manifestDrift: {type: boolean, description: The manifest was edited outside Nanaki}
+        openChangeRequest:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/ChangeRequestRef"}]
+        createdAt: {type: string, format: date-time}
+    InstanceEnvironment:
+      type: object
+      required: [id, name, displayName, production]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        displayName: {type: string}
+        production: {type: boolean}
+    InstanceCluster:
+      type: object
+      required: [id, name, connected, lastHeartbeatAt, disconnectedAt]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        connected: {type: boolean}
+        lastHeartbeatAt: {type: string, format: date-time, nullable: true}
+        disconnectedAt: {type: string, format: date-time, nullable: true}
+    InstanceList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/InstanceSummary"}}}
+    Endpoint:
+      type: object
+      required: [host, port]
+      properties:
+        host: {type: string}
+        port: {type: integer}
+    SentinelEndpoint:
+      type: object
+      required: [host, port, masterGroup]
+      properties:
+        host: {type: string}
+        port: {type: integer}
+        masterGroup: {type: string}
+    InstanceConnection:
+      type: object
+      required: [primary, readOnly, sentinel, tls, caPem, certificateNotAfter, authEnabled, keyVault]
+      properties:
+        primary:
+          nullable: true
+          description: Null for an unmanaged redis-ha release without HAProxy
+          allOf: [{$ref: "#/components/schemas/Endpoint"}]
+        readOnly:
+          nullable: true
+          description: Null for Dragonfly
+          allOf: [{$ref: "#/components/schemas/Endpoint"}]
+        sentinel:
+          nullable: true
+          description: Only for unmanaged redis-ha releases
+          allOf: [{$ref: "#/components/schemas/SentinelEndpoint"}]
+        tls: {type: boolean}
+        caPem: {type: string, nullable: true}
+        certificateNotAfter: {type: string, format: date-time, nullable: true}
+        authEnabled: {type: boolean}
+        keyVault:
+          type: object
+          required: [configured, synced, secretName, message]
+          properties:
+            configured: {type: boolean}
+            synced: {type: boolean}
+            secretName: {type: string}
+            message: {type: string, description: Why it is not synced}
+    InstanceCredentials:
+      type: object
+      description: About the password, never the password itself
+      required: [passwordVersion, rotationPhase, rotationFinalizeAfter, lastRotatedAt]
+      properties:
+        passwordVersion: {type: integer, format: int64}
+        rotationPhase: {type: string, description: Empty when no rotation is in progress}
+        rotationFinalizeAfter: {type: string, format: date-time, nullable: true}
+        lastRotatedAt: {type: string, format: date-time, nullable: true}
+    InstancePod:
+      type: object
+      required: [name, component, role, ready, restarts, node, startedAt, image, upToDate, waitingReason]
+      properties:
+        name: {type: string}
+        component: {type: string, enum: [engine, proxy]}
+        role: {type: string, nullable: true, enum: [master, replica, null]}
+        ready: {type: boolean}
+        restarts: {type: integer}
+        node: {type: string}
+        startedAt: {type: string, format: date-time, nullable: true}
+        image: {type: string}
+        upToDate: {type: boolean}
+        waitingReason: {type: string}
+    InstanceCondition:
+      type: object
+      required: [type, status, reason, message, lastTransitionTime]
+      properties:
+        type: {type: string}
+        status: {type: string, enum: ["True", "False", Unknown]}
+        reason: {type: string}
+        message: {type: string}
+        lastTransitionTime: {type: string, format: date-time, nullable: true}
+    InstanceRollout:
+      type: object
+      required: [inProgress, stalled, step, message, startedAt]
+      properties:
+        inProgress: {type: boolean}
+        stalled: {type: boolean}
+        step: {type: string}
+        message: {type: string}
+        startedAt: {type: string, format: date-time, nullable: true}
+    InstanceDragonfly:
+      type: object
+      required: [shards, snapshotCron, snapshotStorageGb, tieringStorageGb]
+      properties:
+        shards: {type: integer}
+        snapshotCron: {type: string, nullable: true, description: Empty for a volume without a schedule}
+        snapshotStorageGb: {type: integer, nullable: true, description: Null without a snapshot volume}
+        tieringStorageGb: {type: integer, nullable: true, description: Null without tiering}
+    InstancePermissions:
+      type: object
+      description: What the caller may do to this instance now
+      required: [update, delete, operate, revealCredentials, rotateCredentials, assignTeam]
+      properties:
+        update: {type: boolean}
+        delete: {type: boolean}
+        operate: {type: boolean}
+        revealCredentials: {type: boolean}
+        rotateCredentials: {type: boolean}
+        assignTeam: {type: boolean}
+    InstanceLinks:
+      type: object
+      required: [grafana, pullRequest, gitFile]
+      properties:
+        grafana: {type: string, nullable: true}
+        pullRequest: {type: string, nullable: true}
+        gitFile: {type: string, nullable: true}
+    ActiveOperation:
+      type: object
+      required: [id, kind, status, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {$ref: "#/components/schemas/OperationKind"}
+        status: {$ref: "#/components/schemas/OperationStatus"}
+        createdAt: {type: string, format: date-time}
+    InstanceDetail:
+      allOf:
+        - $ref: "#/components/schemas/InstanceSummary"
+        - type: object
+          required:
+            - desiredSpec
+            - desiredSpecEtag
+            - gitPath
+            - firstReadyAt
+            - activeOperation
+            - connection
+            - credentials
+            - pods
+            - conditions
+            - rollout
+            - dragonfly
+            - storageGb
+            - permissions
+            - links
+          properties:
+            desiredSpec:
+              nullable: true
+              description: Null for unmanaged instances
+              allOf: [{$ref: "#/components/schemas/InstanceSpec"}]
+            desiredSpecEtag: {type: string, nullable: true, description: Send as If-Match when updating}
+            gitPath: {type: string, nullable: true}
+            firstReadyAt: {type: string, format: date-time, nullable: true}
+            activeOperation:
+              nullable: true
+              description: The restart, flush or rotation in progress
+              allOf: [{$ref: "#/components/schemas/ActiveOperation"}]
+            connection: {$ref: "#/components/schemas/InstanceConnection"}
+            credentials: {$ref: "#/components/schemas/InstanceCredentials"}
+            pods: {type: array, items: {$ref: "#/components/schemas/InstancePod"}}
+            conditions: {type: array, items: {$ref: "#/components/schemas/InstanceCondition"}}
+            rollout: {$ref: "#/components/schemas/InstanceRollout"}
+            dragonfly:
+              nullable: true
+              description: Null for Redis
+              allOf: [{$ref: "#/components/schemas/InstanceDragonfly"}]
+            storageGb: {type: integer, nullable: true, description: Data volume per pod}
+            permissions: {$ref: "#/components/schemas/InstancePermissions"}
+            links: {$ref: "#/components/schemas/InstanceLinks"}
+    CreateInstanceRequest:
+      type: object
+      additionalProperties: false
+      required: [engine, name, environmentId, teamId, costCenterId, version, memoryMb, replicas]
+      properties:
+        engine: {$ref: "#/components/schemas/Engine"}
+        name:
+          type: string
+          maxLength: 100
+          description: At most 40 characters; longer names are reported as a field error
+        environmentId: {type: string, format: uuid}
+        teamId: {type: string, format: uuid}
+        costCenterId: {type: string, format: uuid}
+        version: {type: string, maxLength: 100}
+        memoryMb: {type: integer}
+        replicas: {type: integer}
+        tls: {type: boolean, default: false}
+        config: {$ref: "#/components/schemas/ConfigSettings"}
+        dragonfly:
+          nullable: true
+          description: Required for Dragonfly, not allowed for Redis
+          allOf: [{$ref: "#/components/schemas/CreateDragonflyOptions"}]
+        reason: {type: string, maxLength: 500, description: Shown to reviewers}
+    CreateDragonflyOptions:
+      type: object
+      additionalProperties: false
+      required: [shards]
+      properties:
+        shards: {type: integer}
+        snapshot:
+          nullable: true
+          description: Leave out for no snapshot volume. It cannot be added later.
+          allOf: [{$ref: "#/components/schemas/CreateSnapshotOptions"}]
+        tieringStorageGb: {type: integer, nullable: true, description: Leave out for no tiering}
+    CreateSnapshotOptions:
+      type: object
+      additionalProperties: false
+      required: [cron]
+      properties:
+        cron: {type: string, maxLength: 100, description: Empty to save only when a pod stops}
+        storageGb: {type: integer, nullable: true, description: Leave out for the default size}
+    UpdateInstanceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        version: {type: string, maxLength: 100}
+        memoryMb: {type: integer}
+        replicas: {type: integer}
+        tls: {type: boolean}
+        config:
+          description: Replaces all settings; an empty object removes them
+          allOf: [{$ref: "#/components/schemas/ConfigSettings"}]
+        teamId: {type: string, format: uuid}
+        costCenterId: {type: string, format: uuid}
+        dragonfly: {$ref: "#/components/schemas/UpdateDragonflyOptions"}
+        allowDowngrade: {type: boolean, default: false, description: Platform admins only}
+        overwriteManualEdits: {type: boolean, default: false, description: Must be true when manifestDrift is}
+        acknowledgeTlsChange: {type: boolean, default: false, description: Must be true when tls changes}
+        reason: {type: string, maxLength: 500, description: Shown to reviewers}
+    UpdateDragonflyOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        shards: {type: integer}
+        snapshotCron:
+          type: string
+          maxLength: 100
+          description: Empty to pause the schedule. Only for instances with a snapshot volume.
+    DeleteInstanceRequest:
+      type: object
+      additionalProperties: false
+      required: [confirmName]
+      properties:
+        confirmName: {type: string, maxLength: 100, description: Must equal the instance's name}
+        reason: {type: string, maxLength: 500}
+    AssignInstanceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        teamId:
+          type: string
+          format: uuid
+          nullable: true
+          x-go-type: nullable.Nullable[openapi_types.UUID]
+          x-go-type-import: {path: github.com/oapi-codegen/nullable}
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+        costCenterId:
+          type: string
+          format: uuid
+          nullable: true
+          x-go-type: nullable.Nullable[openapi_types.UUID]
+          x-go-type-import: {path: github.com/oapi-codegen/nullable}
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+    InstanceChange:
+      type: object
+      required: [instance, changeRequest, warnings]
+      properties:
+        instance: {$ref: "#/components/schemas/InstanceDetail"}
+        changeRequest:
+          nullable: true
+          description: Null when nothing changed
+          allOf: [{$ref: "#/components/schemas/ChangeRequest"}]
+        warnings: {type: array, items: {$ref: "#/components/schemas/Warning"}}
+    InstanceDeletion:
+      type: object
+      required: [changeRequest]
+      properties:
+        changeRequest: {$ref: "#/components/schemas/ChangeRequest"}
+    Consequence:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - rolling_restart
+            - storage_expansion
+            - tls_protocol_change
+            - manual_edits_overwritten
+            - downtime_single_replica
+            - ownership_restart
+        message: {type: string}
+    DerivedSpec:
+      type: object
+      description: What the request amounts to
+      required:
+        - cpuMillis
+        - memoryMb
+        - maxMemoryMb
+        - storageGbPerPod
+        - tieringStorageGbPerPod
+        - totalPods
+        - proxyPods
+        - vcpus
+        - mergePolicy
+        - namespace
+        - keyVaultSecretName
+        - endpoints
+        - changes
+      properties:
+        cpuMillis: {type: integer}
+        memoryMb: {type: integer}
+        maxMemoryMb: {type: integer}
+        storageGbPerPod: {type: integer, nullable: true}
+        tieringStorageGbPerPod: {type: integer, nullable: true}
+        totalPods: {type: integer}
+        proxyPods: {type: integer}
+        vcpus: {type: integer}
+        mergePolicy: {$ref: "#/components/schemas/MergePolicy"}
+        namespace: {type: string}
+        keyVaultSecretName: {type: string, nullable: true}
+        endpoints:
+          type: object
+          required: [primary, readOnly]
+          properties:
+            primary: {type: string, description: host:port}
+            readOnly: {type: string, nullable: true}
+        changes:
+          type: array
+          description: Consequences of an update; empty when creating
+          items: {$ref: "#/components/schemas/Consequence"}
+    ValidationResult:
+      type: object
+      required: [valid, fields, derived, warnings]
+      properties:
+        valid: {type: boolean}
+        fields: {type: array, items: {$ref: "#/components/schemas/FieldError"}}
+        derived:
+          nullable: true
+          description: Null when the request is too incomplete to derive anything
+          allOf: [{$ref: "#/components/schemas/DerivedSpec"}]
+        warnings: {type: array, items: {$ref: "#/components/schemas/Warning"}}
+    RevealedCredentials:
+      type: object
+      required: [username, password, passwordVersion]
+      properties:
+        username: {type: string}
+        password: {type: string}
+        passwordVersion: {type: integer, format: int64}
+    MetricSeries:
+      type: array
+      description: One value per timestamp; null where there is no data
+      items: {type: number, format: double, nullable: true}
+    InstanceMetrics:
+      type: object
+      required: [from, to, stepSeconds, timestamps, series]
+      properties:
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        stepSeconds: {type: integer}
+        timestamps:
+          type: array
+          description: Unix seconds
+          items: {type: integer, format: int64}
+        series:
+          type: object
+          required:
+            - usedMemoryBytes
+            - usedMemoryBytesMax
+            - maxMemoryBytes
+            - rssBytes
+            - connectedClients
+            - connectedClientsMax
+            - blockedClients
+            - opsPerSec
+            - hitRate
+            - keys
+            - evictedKeysPerSec
+            - expiredKeysPerSec
+            - netInputBytesPerSec
+            - netOutputBytesPerSec
+            - cpuCoresUsed
+            - maxReplicationLagBytes
+            - maxReplicationLagBytesMax
+            - connectedReplicas
+            - rejectedConnectionsPerSec
+            - memFragmentationRatio
+            - reachable
+          properties:
+            usedMemoryBytes: {$ref: "#/components/schemas/MetricSeries"}
+            usedMemoryBytesMax: {$ref: "#/components/schemas/MetricSeries"}
+            maxMemoryBytes: {$ref: "#/components/schemas/MetricSeries"}
+            rssBytes: {$ref: "#/components/schemas/MetricSeries"}
+            connectedClients: {$ref: "#/components/schemas/MetricSeries"}
+            connectedClientsMax: {$ref: "#/components/schemas/MetricSeries"}
+            blockedClients: {$ref: "#/components/schemas/MetricSeries"}
+            opsPerSec: {$ref: "#/components/schemas/MetricSeries"}
+            hitRate: {$ref: "#/components/schemas/MetricSeries"}
+            keys: {$ref: "#/components/schemas/MetricSeries"}
+            evictedKeysPerSec: {$ref: "#/components/schemas/MetricSeries"}
+            expiredKeysPerSec: {$ref: "#/components/schemas/MetricSeries"}
+            netInputBytesPerSec: {$ref: "#/components/schemas/MetricSeries"}
+            netOutputBytesPerSec: {$ref: "#/components/schemas/MetricSeries"}
+            cpuCoresUsed: {$ref: "#/components/schemas/MetricSeries"}
+            maxReplicationLagBytes: {$ref: "#/components/schemas/MetricSeries"}
+            maxReplicationLagBytesMax: {$ref: "#/components/schemas/MetricSeries"}
+            connectedReplicas: {$ref: "#/components/schemas/MetricSeries"}
+            rejectedConnectionsPerSec: {$ref: "#/components/schemas/MetricSeries"}
+            memFragmentationRatio: {$ref: "#/components/schemas/MetricSeries"}
+            reachable: {$ref: "#/components/schemas/MetricSeries"}
+    Activity:
+      type: object
+      required: [type, at, actor, summary, ref]
+      properties:
+        type: {type: string, enum: [change_request, operation, audit]}
+        at: {type: string, format: date-time}
+        actor:
+          type: object
+          required: [email, name]
+          properties:
+            email: {type: string}
+            name: {type: string}
+        summary: {type: string}
+        ref:
+          type: object
+          required: [id]
+          properties: {id: {type: string, format: uuid}}
+    ActivityList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/Activity"}}}
+
+    # ----------------------------------------------------------- operations
+    OperationKind:
+      type: string
+      enum: [restart, flush, diagnostic, reveal_credentials, rotate_credentials]
+    OperationStatus:
+      type: string
+      enum: [queued, dispatched, running, succeeded, failed, timed_out]
+    DiagnosticKind:
+      type: string
+      enum:
+        - info
+        - slowlog
+        - latency
+        - memory_stats
+        - memory_doctor
+        - client_list
+        - config
+        - sentinel
+        - ping
+        - events
+        - logs
+    OperationParams:
+      type: object
+      description: Which properties apply depends on the kind of operation and diagnostic
+      additionalProperties: false
+      properties:
+        db: {type: integer, minimum: 0, maximum: 15, description: "flush: one database instead of all"}
+        diagnostic: {$ref: "#/components/schemas/DiagnosticKind"}
+        pod: {type: string, maxLength: 253, description: "diagnostic: another pod than the master; required for logs"}
+        count: {type: integer, minimum: 1, maximum: 128, description: "slowlog: entries to return, 50 by default"}
+        event: {type: string, maxLength: 100, description: "latency: also return the history of this event"}
+        container: {type: string, maxLength: 63, description: "logs: another container than the main one"}
+        tailLines: {type: integer, minimum: 1, maximum: 1000, description: "logs: lines to return, 200 by default"}
+        previous: {type: boolean, description: "logs: of the container before its last restart"}
+    CreateOperationRequest:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          description: Credentials are revealed through their own endpoint
+          enum: [restart, flush, diagnostic, rotate_credentials]
+        params: {$ref: "#/components/schemas/OperationParams"}
+        confirmName:
+          type: string
+          maxLength: 253
+          description: |
+            The instance's name. Required to flush, to rotate the password, and to
+            restart in a production environment.
+    OperationProgress:
+      type: object
+      required: [at, message]
+      properties:
+        at: {type: string, format: date-time}
+        message: {type: string}
+    Operation:
+      type: object
+      required:
+        - id
+        - instanceId
+        - kind
+        - params
+        - status
+        - errorCode
+        - errorMessage
+        - result
+        - progress
+        - requestedBy
+        - createdAt
+        - startedAt
+        - finishedAt
+        - deadline
+      properties:
+        id: {type: string, format: uuid}
+        instanceId: {type: string, format: uuid}
+        kind: {$ref: "#/components/schemas/OperationKind"}
+        params: {$ref: "#/components/schemas/OperationParams"}
+        status: {$ref: "#/components/schemas/OperationStatus"}
+        errorCode: {type: string, nullable: true}
+        errorMessage: {type: string, nullable: true}
+        result:
+          nullable: true
+          description: Null until the operation has succeeded. The shape depends on its kind.
+          allOf: [{$ref: "#/components/schemas/OperationResult"}]
+        progress: {type: array, items: {$ref: "#/components/schemas/OperationProgress"}}
+        requestedBy:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/UserRef"}]
+        createdAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time, nullable: true}
+        finishedAt: {type: string, format: date-time, nullable: true}
+        deadline: {type: string, format: date-time}
+    OperationList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/Operation"}}}
+    OperationResult:
+      oneOf:
+        - $ref: "#/components/schemas/RestartResult"
+        - $ref: "#/components/schemas/FlushResult"
+        - $ref: "#/components/schemas/RotateCredentialsResult"
+        - $ref: "#/components/schemas/DiagnosticResult"
+    RestartResult:
+      type: object
+      required: [podsRestarted, durationSeconds]
+      properties:
+        podsRestarted: {type: integer}
+        durationSeconds: {type: integer}
+    FlushResult:
+      type: object
+      required: [masterPod, db, keysBefore]
+      properties:
+        masterPod: {type: string}
+        db: {type: integer, nullable: true, description: Null for all databases}
+        keysBefore: {type: integer, format: int64}
+    RotateCredentialsResult:
+      type: object
+      required: [passwordVersion, finalizeAfter, keyVaultSynced]
+      properties:
+        passwordVersion: {type: integer, format: int64}
+        finalizeAfter: {type: string, format: date-time, nullable: true}
+        keyVaultSynced: {type: boolean}
+
+    # Diagnostic results. "kind" says which one it is.
+    DiagnosticResult:
+      oneOf:
+        - $ref: "#/components/schemas/InfoDiagnostic"
+        - $ref: "#/components/schemas/SlowlogDiagnostic"
+        - $ref: "#/components/schemas/LatencyDiagnostic"
+        - $ref: "#/components/schemas/MemoryStatsDiagnostic"
+        - $ref: "#/components/schemas/MemoryDoctorDiagnostic"
+        - $ref: "#/components/schemas/ClientListDiagnostic"
+        - $ref: "#/components/schemas/ConfigDiagnostic"
+        - $ref: "#/components/schemas/SentinelDiagnostic"
+        - $ref: "#/components/schemas/PingDiagnostic"
+        - $ref: "#/components/schemas/EventsDiagnostic"
+        - $ref: "#/components/schemas/LogsDiagnostic"
+      discriminator:
+        propertyName: kind
+        mapping:
+          info: "#/components/schemas/InfoDiagnostic"
+          slowlog: "#/components/schemas/SlowlogDiagnostic"
+          latency: "#/components/schemas/LatencyDiagnostic"
+          memory_stats: "#/components/schemas/MemoryStatsDiagnostic"
+          memory_doctor: "#/components/schemas/MemoryDoctorDiagnostic"
+          client_list: "#/components/schemas/ClientListDiagnostic"
+          config: "#/components/schemas/ConfigDiagnostic"
+          sentinel: "#/components/schemas/SentinelDiagnostic"
+          ping: "#/components/schemas/PingDiagnostic"
+          events: "#/components/schemas/EventsDiagnostic"
+          logs: "#/components/schemas/LogsDiagnostic"
+    DiagnosticHeader:
+      type: object
+      required: [kind, collectedAt, pod]
+      properties:
+        kind: {$ref: "#/components/schemas/DiagnosticKind"}
+        collectedAt: {type: string, format: date-time}
+        pod: {type: string, nullable: true, description: Null when it concerns the whole instance}
+    InfoDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [sections, raw]
+              properties:
+                sections:
+                  type: object
+                  additionalProperties: {type: object, additionalProperties: {type: string}}
+                raw: {type: string}
+    SlowlogEntry:
+      type: object
+      required: [id, timestamp, durationMicros, command, clientAddr, clientName]
+      properties:
+        id: {type: integer, format: int64}
+        timestamp: {type: string, format: date-time}
+        durationMicros: {type: integer, format: int64}
+        command: {type: array, items: {type: string}, description: Credentials are redacted}
+        clientAddr: {type: string}
+        clientName: {type: string}
+    SlowlogDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [length, entries]
+              properties:
+                length: {type: integer, format: int64}
+                entries: {type: array, items: {$ref: "#/components/schemas/SlowlogEntry"}}
+    LatencyDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [latest, doctor, history]
+              properties:
+                latest:
+                  type: array
+                  items:
+                    type: object
+                    required: [event, timestamp, latestMs, maxMs]
+                    properties:
+                      event: {type: string}
+                      timestamp: {type: string, format: date-time}
+                      latestMs: {type: integer, format: int64}
+                      maxMs: {type: integer, format: int64}
+                doctor: {type: string}
+                history:
+                  type: array
+                  nullable: true
+                  items:
+                    type: object
+                    required: [timestamp, ms]
+                    properties:
+                      timestamp: {type: string, format: date-time}
+                      ms: {type: integer, format: int64}
+    MemoryStatsDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [stats]
+              properties:
+                stats: {type: object, additionalProperties: true, description: Numbers or nested objects}
+    MemoryDoctorDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [report]
+              properties: {report: {type: string}}
+    ClientConnection:
+      type: object
+      description: Engines report further fields, which are passed on as they are
+      required: [id, addr, name, ageSeconds, idleSeconds, db, cmd, flags]
+      properties:
+        id: {type: string}
+        addr: {type: string}
+        name: {type: string}
+        ageSeconds: {type: integer, format: int64}
+        idleSeconds: {type: integer, format: int64}
+        db: {type: integer}
+        cmd: {type: string}
+        flags: {type: string}
+      additionalProperties: {type: string}
+    ClientListDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [clients, total]
+              properties:
+                clients: {type: array, items: {$ref: "#/components/schemas/ClientConnection"}}
+                total: {type: integer}
+    ConfigDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [config]
+              properties:
+                config: {type: object, additionalProperties: {type: string}, description: Without credentials}
+    SentinelDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [master, replicas, sentinels, quorumOk]
+              properties:
+                master: {type: object, additionalProperties: {type: string}}
+                replicas: {type: array, items: {type: object, additionalProperties: {type: string}}}
+                sentinels: {type: array, items: {type: object, additionalProperties: {type: string}}}
+                quorumOk: {type: boolean}
+    PingDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [pods]
+              properties:
+                pods:
+                  type: array
+                  items:
+                    type: object
+                    required: [pod, role, reachable, latencyMicros]
+                    properties:
+                      pod: {type: string}
+                      role: {type: string}
+                      reachable: {type: boolean}
+                      latencyMicros: {type: integer, format: int64, nullable: true}
+    EventsDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  items:
+                    type: object
+                    required: [type, reason, message, object, count, firstSeen, lastSeen]
+                    properties:
+                      type: {type: string}
+                      reason: {type: string}
+                      message: {type: string}
+                      object: {type: string}
+                      count: {type: integer}
+                      firstSeen: {type: string, format: date-time, nullable: true}
+                      lastSeen: {type: string, format: date-time, nullable: true}
+    LogsDiagnostic:
+      allOf:
+        - $ref: "#/components/schemas/DiagnosticHeader"
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [pod, container, lines, truncated]
+              properties:
+                pod: {type: string}
+                container: {type: string}
+                lines: {type: array, items: {type: string}}
+                truncated: {type: boolean}
+
+    # -------------------------------------------------------------- changes
+    ChangeRequestType:
+      type: string
+      enum: [create, update, delete]
+    ChangeRequestStatus:
+      type: string
+      enum: [pending, pr_open, awaiting_approval, merged, applied, declined, cancelled, failed, superseded]
+    ChangeRequestRef:
+      type: object
+      required: [id, type, status]
+      properties:
+        id: {type: string, format: uuid}
+        type: {$ref: "#/components/schemas/ChangeRequestType"}
+        status: {$ref: "#/components/schemas/ChangeRequestStatus"}
+    ChangedField:
+      type: object
+      required: [field, from, to]
+      properties:
+        field: {type: string}
+        from: {nullable: true, description: Null when the field had no value}
+        to: {nullable: true, description: Null when the field has no value any more}
+    ChangeRequestApproval:
+      type: object
+      required: [source, by, at]
+      properties:
+        source: {type: string, enum: [portal, bitbucket]}
+        by: {type: string}
+        at: {type: string, format: date-time}
+    ChangeRequest:
+      type: object
+      required:
+        - id
+        - instance
+        - type
+        - source
+        - mergePolicy
+        - status
+        - pendingAction
+        - requestedBy
+        - reason
+        - diff
+        - specBefore
+        - specAfter
+        - pullRequest
+        - approval
+        - mergeBlockedReason
+        - error
+        - applyDelayed
+        - permissions
+        - createdAt
+        - updatedAt
+        - mergedAt
+        - appliedAt
+      properties:
+        id: {type: string, format: uuid}
+        instance:
+          type: object
+          required: [id, name, engine]
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+            engine: {$ref: "#/components/schemas/Engine"}
+        type: {$ref: "#/components/schemas/ChangeRequestType"}
+        source: {type: string, enum: [portal, git]}
+        mergePolicy: {$ref: "#/components/schemas/MergePolicy"}
+        status: {$ref: "#/components/schemas/ChangeRequestStatus"}
+        pendingAction:
+          type: string
+          nullable: true
+          enum: [cancel, reject, null]
+          description: Requested but not yet carried out
+        requestedBy:
+          nullable: true
+          description: Null for changes made in Git
+          allOf: [{$ref: "#/components/schemas/UserRef"}]
+        reason: {type: string}
+        diff: {type: array, items: {$ref: "#/components/schemas/ChangedField"}}
+        specBefore:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/InstanceSpec"}]
+        specAfter:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/InstanceSpec"}]
+        pullRequest:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/PullRequestRef"}]
+        approval:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/ChangeRequestApproval"}]
+        mergeBlockedReason: {type: string, nullable: true}
+        error: {type: string, nullable: true}
+        applyDelayed: {type: boolean, description: Merged a while ago but not seen in the cluster}
+        permissions:
+          type: object
+          required: [approve, reject, cancel, retry]
+          properties:
+            approve: {type: boolean}
+            reject: {type: boolean}
+            cancel: {type: boolean}
+            retry: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        mergedAt: {type: string, format: date-time, nullable: true}
+        appliedAt: {type: string, format: date-time, nullable: true}
+    PullRequestRef:
+      type: object
+      required: [id, url]
+      properties:
+        id: {type: integer, format: int64}
+        url: {type: string}
+    ChangeRequestList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/ChangeRequest"}}}
+    ApproveChangeRequestRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        comment: {type: string, maxLength: 1000}
+    RejectChangeRequestRequest:
+      type: object
+      additionalProperties: false
+      required: [comment]
+      properties:
+        comment: {type: string, minLength: 1, maxLength: 1000}
+
+    # ---------------------------------------------------------------- teams
+    Team:
+      type: object
+      required: [id, slug, name, defaultCostCenter, active, memberCount, instanceCount, myRole]
+      properties:
+        id: {type: string, format: uuid}
+        slug: {type: string}
+        name: {type: string}
+        defaultCostCenter:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/CostCenterRef"}]
+        active: {type: boolean}
+        memberCount: {type: integer}
+        instanceCount: {type: integer}
+        myRole:
+          nullable: true
+          description: Null for a platform admin who is not a member
+          allOf: [{$ref: "#/components/schemas/TeamRole"}]
+    TeamMember:
+      type: object
+      required: [userId, email, name, role, pending]
+      properties:
+        userId: {type: string, format: uuid}
+        email: {type: string}
+        name: {type: string}
+        role: {$ref: "#/components/schemas/TeamRole"}
+        pending: {type: boolean, description: Has never signed in}
+    TeamDetail:
+      allOf:
+        - $ref: "#/components/schemas/Team"
+        - type: object
+          required: [members]
+          properties: {members: {type: array, items: {$ref: "#/components/schemas/TeamMember"}}}
+    TeamList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/Team"}}}
+    CreateTeamRequest:
+      type: object
+      additionalProperties: false
+      required: [slug, name]
+      properties:
+        slug: {type: string, maxLength: 63, pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        defaultCostCenterId: {type: string, format: uuid, nullable: true}
+    UpdateTeamRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        defaultCostCenterId:
+          type: string
+          format: uuid
+          nullable: true
+          x-go-type: nullable.Nullable[openapi_types.UUID]
+          x-go-type-import: {path: github.com/oapi-codegen/nullable}
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+        active: {type: boolean}
+    AddTeamMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [email, role]
+      properties:
+        email: {type: string, maxLength: 254, pattern: '^[^@\s]+@[^@\s]+$'}
+        role: {$ref: "#/components/schemas/TeamRole"}
+    UpdateTeamMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role: {$ref: "#/components/schemas/TeamRole"}
+
+    # ---------------------------------------------------------------- admin
+    ClusterCapabilities:
+      type: object
+      required: [redisInstanceCrd, dragonflyCrd, certManagerCrd, watchNamespaces]
+      properties:
+        redisInstanceCrd: {type: boolean}
+        dragonflyCrd: {type: boolean}
+        certManagerCrd: {type: boolean}
+        watchNamespaces: {type: array, items: {type: string}, description: Empty means all namespaces}
+    Cluster:
+      type: object
+      required:
+        - id
+        - name
+        - displayName
+        - description
+        - connected
+        - connectedAt
+        - disconnectedAt
+        - lastHeartbeatAt
+        - agentVersion
+        - kubernetesVersion
+        - capabilities
+        - instanceCounts
+        - environment
+        - warnings
+        - createdAt
+        - updatedAt
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        displayName: {type: string}
+        description: {type: string}
+        connected: {type: boolean}
+        connectedAt: {type: string, format: date-time, nullable: true}
+        disconnectedAt: {type: string, format: date-time, nullable: true}
+        lastHeartbeatAt: {type: string, format: date-time, nullable: true}
+        agentVersion: {type: string, nullable: true}
+        kubernetesVersion: {type: string, nullable: true}
+        capabilities:
+          nullable: true
+          description: Null until an Agent has connected
+          allOf: [{$ref: "#/components/schemas/ClusterCapabilities"}]
+        instanceCounts:
+          type: object
+          required: [managed, unmanaged]
+          properties:
+            managed: {type: integer}
+            unmanaged: {type: integer}
+        environment:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/InstanceEnvironment"}]
+        warnings: {type: array, items: {$ref: "#/components/schemas/Warning"}}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    ClusterList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/Cluster"}}}
+    CreateClusterRequest:
+      type: object
+      additionalProperties: false
+      required: [name, displayName]
+      properties:
+        name: {type: string, maxLength: 63, pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
+        displayName: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 500}
+    UpdateClusterRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        # Accepted so that a different value is answered with immutable_field.
+        name: {type: string, maxLength: 100}
+        displayName: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 500}
+    ClusterToken:
+      type: object
+      required: [id, description, createdBy, createdAt, lastUsedAt, revokedAt]
+      properties:
+        id: {type: string, format: uuid}
+        description: {type: string}
+        createdBy:
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/UserRef"}]
+        createdAt: {type: string, format: date-time}
+        lastUsedAt: {type: string, format: date-time, nullable: true}
+        revokedAt: {type: string, format: date-time, nullable: true}
+    ClusterTokenList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/ClusterToken"}}}
+    CreateClusterTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [description]
+      properties:
+        description: {type: string, minLength: 1, maxLength: 500}
+    CreatedClusterToken:
+      type: object
+      required: [id, token, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        token: {type: string}
+        createdAt: {type: string, format: date-time}
+    EnvironmentSettings:
+      type: object
+      description: Every setting with its value (SPEC §6.12)
+      additionalProperties: false
+      required: [production, mergePolicy, networkPolicy, scheduling, redis, dragonfly]
+      properties:
+        production: {type: boolean}
+        mergePolicy: {$ref: "#/components/schemas/MergePolicy"}
+        networkPolicy:
+          type: object
+          additionalProperties: false
+          required: [enabled, monitoringNamespaces, nanakiNamespace, dragonflyOperatorNamespace]
+          properties:
+            enabled: {type: boolean}
+            monitoringNamespaces: {type: array, items: {type: string}}
+            monitoringPodSelector: {type: object, additionalProperties: {type: string}}
+            nanakiNamespace: {type: string}
+            dragonflyOperatorNamespace: {type: string}
+        tls:
+          type: object
+          description: Absent when TLS is not offered
+          additionalProperties: false
+          required: [issuerKind, issuerName, issuerGroup, duration, renewBefore]
+          properties:
+            issuerKind: {type: string}
+            issuerName: {type: string}
+            issuerGroup: {type: string}
+            duration: {type: string}
+            renewBefore: {type: string}
+        keyVault:
+          type: object
+          description: Absent when passwords are not published
+          additionalProperties: false
+          required: [vaultUrl, secretNamePrefix, deletionPolicy]
+          properties:
+            vaultUrl: {type: string}
+            secretNamePrefix: {type: string}
+            deletionPolicy: {type: string}
+        scheduling:
+          type: object
+          additionalProperties: false
+          properties:
+            nodeSelector: {type: object, additionalProperties: {type: string}}
+            tolerations:
+              type: array
+              description: Kubernetes tolerations
+              items: {type: object, additionalProperties: true}
+        redis:
+          type: object
+          additionalProperties: false
+          required:
+            - enabled
+            - namespace
+            - storageClassName
+            - minMemoryMb
+            - maxMemoryMb
+            - memoryStepMb
+            - allowedReplicas
+            - defaultReplicas
+            - grafanaUrlTemplate
+            - storageFactor
+            - maxMemoryPercent
+            - cpuRequestMillis
+            - cpuLimitMillis
+            - proxyReplicas
+          properties:
+            enabled: {type: boolean}
+            namespace: {type: string}
+            storageClassName: {type: string}
+            minMemoryMb: {type: integer}
+            maxMemoryMb: {type: integer}
+            memoryStepMb: {type: integer}
+            allowedReplicas: {type: array, items: {type: integer}}
+            defaultReplicas: {type: integer}
+            grafanaUrlTemplate: {type: string}
+            storageFactor: {type: number, format: double}
+            maxMemoryPercent: {type: integer}
+            cpuRequestMillis: {type: integer}
+            cpuLimitMillis: {type: integer, nullable: true}
+            proxyReplicas: {type: integer}
+        dragonfly:
+          type: object
+          additionalProperties: false
+          required:
+            - enabled
+            - namespace
+            - storageClassName
+            - minMemoryMb
+            - maxMemoryMb
+            - memoryStepMb
+            - allowedReplicas
+            - defaultReplicas
+            - grafanaUrlTemplate
+            - snapshotStorageFactor
+            - maxShards
+            - minMemoryPerShardMb
+            - tieringEnabled
+            - tieringStorageClassName
+            - maxTieringStorageGb
+          properties:
+            enabled: {type: boolean}
+            namespace: {type: string}
+            storageClassName: {type: string}
+            minMemoryMb: {type: integer}
+            maxMemoryMb: {type: integer}
+            memoryStepMb: {type: integer}
+            allowedReplicas: {type: array, items: {type: integer}}
+            defaultReplicas: {type: integer}
+            grafanaUrlTemplate: {type: string}
+            snapshotStorageFactor: {type: number, format: double}
+            maxShards: {type: integer}
+            minMemoryPerShardMb: {type: integer}
+            tieringEnabled: {type: boolean}
+            tieringStorageClassName: {type: string}
+            maxTieringStorageGb: {type: integer}
+    EnvironmentSettingsInput:
+      type: object
+      description: |
+        The document described by EnvironmentSettings, in which any property may be
+        left out to use its default. It is not described in detail here because the
+        server applies the defaults while reading it and reports every problem as a
+        field error.
+      maxProperties: 20
+      additionalProperties: true
+      x-go-type: json.RawMessage
+      x-go-type-import: {path: encoding/json}
+    Environment:
+      type: object
+      required: [id, name, displayName, cluster, active, sortOrder, settings, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        displayName: {type: string}
+        cluster:
+          type: object
+          required: [id, name]
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+        active: {type: boolean}
+        sortOrder: {type: integer}
+        settings: {$ref: "#/components/schemas/EnvironmentSettings"}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    EnvironmentList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/Environment"}}}
+    CreateEnvironmentRequest:
+      type: object
+      additionalProperties: false
+      required: [name, displayName, clusterId, settings]
+      properties:
+        name: {type: string, maxLength: 63, pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
+        displayName: {type: string, minLength: 1, maxLength: 100}
+        clusterId: {type: string, format: uuid}
+        active: {type: boolean, default: true}
+        sortOrder: {type: integer, default: 0}
+        settings: {$ref: "#/components/schemas/EnvironmentSettingsInput"}
+    UpdateEnvironmentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        # Accepted so that a different value is answered with immutable_field.
+        name: {type: string, maxLength: 100}
+        clusterId: {type: string, format: uuid}
+        displayName: {type: string, minLength: 1, maxLength: 100}
+        active: {type: boolean}
+        sortOrder: {type: integer}
+        settings: {$ref: "#/components/schemas/EnvironmentSettingsInput"}
+    Version:
+      allOf:
+        - $ref: "#/components/schemas/CatalogVersion"
+        - type: object
+          required: [image, countsTowardVcpuLimit, createdAt, updatedAt]
+          properties:
+            image: {type: string}
+            countsTowardVcpuLimit: {type: boolean}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+    VersionList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/Version"}}}
+    CreateVersionRequest:
+      type: object
+      additionalProperties: false
+      required: [engine, version, image]
+      properties:
+        engine: {$ref: "#/components/schemas/Engine"}
+        version: {type: string, minLength: 1, maxLength: 100, description: A semantic version}
+        image: {type: string, maxLength: 500, pattern: '^[^@\s]+:[^@:/\s]+$', description: "repository:tag"}
+        status: {$ref: "#/components/schemas/VersionStatus"}
+        isDefault: {type: boolean, default: false}
+        notes: {type: string, maxLength: 2000}
+        licenseNote: {type: string, maxLength: 2000}
+        countsTowardVcpuLimit: {type: boolean, default: false}
+    UpdateVersionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        # Accepted so that a different value is answered with immutable_field.
+        engine: {$ref: "#/components/schemas/Engine"}
+        version: {type: string, maxLength: 100}
+        image: {type: string, maxLength: 500}
+        status: {$ref: "#/components/schemas/VersionStatus"}
+        isDefault: {type: boolean}
+        notes: {type: string, maxLength: 2000}
+        licenseNote: {type: string, maxLength: 2000}
+        countsTowardVcpuLimit: {type: boolean}
+    CostCenter:
+      allOf:
+        - $ref: "#/components/schemas/CostCenterRef"
+        - type: object
+          required: [active, createdAt, updatedAt]
+          properties:
+            active: {type: boolean}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+    CostCenterList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/CostCenter"}}}
+    CreateCostCenterRequest:
+      type: object
+      additionalProperties: false
+      required: [code, name]
+      properties:
+        code: {type: string, maxLength: 63, pattern: "^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        active: {type: boolean, default: true}
+    UpdateCostCenterRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        # Accepted so that a different value is answered with immutable_field.
+        code: {type: string, maxLength: 100}
+        name: {type: string, minLength: 1, maxLength: 100}
+        active: {type: boolean}
+    ConfigKeyStatus:
+      type: string
+      enum: [active, disabled]
+    ConfigKey:
+      allOf:
+        - $ref: "#/components/schemas/CatalogConfigKey"
+        - type: object
+          required: [id, status, createdAt, updatedAt]
+          properties:
+            id: {type: string, format: uuid}
+            status: {$ref: "#/components/schemas/ConfigKeyStatus"}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+    ConfigKeyList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/ConfigKey"}}}
+    CreateConfigKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [engine, key, valueType]
+      properties:
+        engine: {$ref: "#/components/schemas/Engine"}
+        key: {type: string, minLength: 1, maxLength: 64}
+        valueType: {$ref: "#/components/schemas/ConfigValueType"}
+        enumValues: {type: array, maxItems: 100, items: {type: string, maxLength: 256}}
+        min: {type: integer, format: int64, nullable: true}
+        max: {type: integer, format: int64, nullable: true}
+        pattern: {type: string, maxLength: 500, nullable: true}
+        description: {type: string, maxLength: 500}
+        status: {$ref: "#/components/schemas/ConfigKeyStatus"}
+    UpdateConfigKeyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        # Accepted so that a different value is answered with immutable_field.
+        engine: {$ref: "#/components/schemas/Engine"}
+        key: {type: string, maxLength: 64}
+        valueType: {$ref: "#/components/schemas/ConfigValueType"}
+        enumValues: {type: array, maxItems: 100, items: {type: string, maxLength: 256}}
+        min:
+          type: integer
+          format: int64
+          nullable: true
+          x-go-type: nullable.Nullable[int64]
+          x-go-type-import: {path: github.com/oapi-codegen/nullable}
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+        max:
+          type: integer
+          format: int64
+          nullable: true
+          x-go-type: nullable.Nullable[int64]
+          x-go-type-import: {path: github.com/oapi-codegen/nullable}
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+        pattern:
+          type: string
+          maxLength: 500
+          nullable: true
+          x-go-type: nullable.Nullable[string]
+          x-go-type-import: {path: github.com/oapi-codegen/nullable}
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: true
+        description: {type: string, maxLength: 500}
+        status: {$ref: "#/components/schemas/ConfigKeyStatus"}
+    User:
+      type: object
+      required: [id, email, name, isAdmin, pending, lastLoginAt, teamCount]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string}
+        name: {type: string}
+        isAdmin: {type: boolean}
+        pending: {type: boolean, description: Has never signed in}
+        lastLoginAt: {type: string, format: date-time, nullable: true}
+        teamCount: {type: integer}
+    UserList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/User"}}}
+    UpdateUserRequest:
+      type: object
+      additionalProperties: false
+      required: [isAdmin]
+      properties:
+        isAdmin: {type: boolean}
+    AuditOutcome:
+      type: string
+      enum: [success, denied, error]
+    AuditEntry:
+      type: object
+      required:
+        - id
+        - at
+        - actor
+        - action
+        - targetType
+        - targetId
+        - targetName
+        - instanceId
+        - teamId
+        - clusterId
+        - outcome
+        - details
+        - requestId
+        - sourceIp
+      properties:
+        id: {type: string, format: uuid}
+        at: {type: string, format: date-time}
+        actor:
+          type: object
+          required: [id, email]
+          properties:
+            id: {type: string, format: uuid, nullable: true, description: Null for automatic actions}
+            email: {type: string}
+        action: {type: string}
+        targetType: {type: string}
+        targetId: {type: string, format: uuid, nullable: true}
+        targetName: {type: string}
+        instanceId: {type: string, format: uuid, nullable: true}
+        teamId: {type: string, format: uuid, nullable: true}
+        clusterId: {type: string, format: uuid, nullable: true}
+        outcome: {$ref: "#/components/schemas/AuditOutcome"}
+        details: {type: object, additionalProperties: true}
+        requestId: {type: string, nullable: true}
+        sourceIp: {type: string, nullable: true}
+    AuditEntryList:
+      allOf:
+        - $ref: "#/components/schemas/PageInfo"
+        - type: object
+          required: [items]
+          properties: {items: {type: array, items: {$ref: "#/components/schemas/AuditEntry"}}}
+    IndexerWarning:
+      type: object
+      required: [id, path, commit, message, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        path: {type: string}
+        commit: {type: string}
+        message: {type: string}
+        createdAt: {type: string, format: date-time}
+    GitOpsStatus:
+      type: object
+      required:
+        - provider
+        - repository
+        - branch
+        - head
+        - indexedCommit
+        - indexedAt
+        - lastError
+        - lastSuccessfulPushAt
+        - webhookEnabled
+        - lastWebhookAt
+        - lastVetoReason
+        - lastVetoAt
+        - warnings
+      properties:
+        provider: {type: string}
+        repository: {type: string}
+        branch: {type: string}
+        head: {type: string, nullable: true}
+        indexedCommit: {type: string, nullable: true}
+        indexedAt: {type: string, format: date-time, nullable: true}
+        lastError: {type: string, nullable: true}
+        lastSuccessfulPushAt: {type: string, format: date-time, nullable: true}
+        webhookEnabled: {type: boolean}
+        lastWebhookAt: {type: string, format: date-time, nullable: true}
+        lastVetoReason: {type: string, nullable: true}
+        lastVetoAt: {type: string, format: date-time, nullable: true}
+        warnings: {type: array, items: {$ref: "#/components/schemas/IndexerWarning"}}
+    DragonflyLicense:
+      type: object
+      required: [limit, used, reserved, enforced, instances]
+      properties:
+        limit: {type: integer, description: 0 when usage is not tracked}
+        used: {type: integer}
+        reserved: {type: integer, description: Needed by changes that are not merged yet}
+        enforced: {type: boolean}
+        instances:
+          type: array
+          items:
+            type: object
+            required: [id, name, cluster, version, vcpus, managed]
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
+              cluster: {type: string}
+              version: {type: string}
+              vcpus: {type: integer}
+              managed: {type: boolean}

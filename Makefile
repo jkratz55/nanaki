@@ -29,7 +29,11 @@ BUF := $(TOOLS)/buf-$(BUF_VERSION)
 
 # Everything "make generate" writes.
 CHART_CRDS := charts/nanaki-cluster/templates/crds
-GENERATED  := api/crds api/v1alpha1/zz_generated.deepcopy.go $(CHART_CRDS) internal/agentpb
+GENERATED  := api/crds api/v1alpha1/zz_generated.deepcopy.go $(CHART_CRDS) internal/agentpb \
+	internal/portal/httpapi/apigen internal/cli/apiclient web/src/api/generated
+
+# Written by npm, so it is newer than the lock file once that is installed.
+WEB_MODULES := web/node_modules/.package-lock.json
 
 IMAGE_REPOSITORY ?= nanaki
 IMAGE_TAG        ?= $(VERSION)
@@ -39,10 +43,18 @@ help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 .PHONY: generate
-generate: $(CONTROLLER_GEN) $(BUF) ## Regenerate all generated code
+generate: $(CONTROLLER_GEN) $(BUF) $(WEB_MODULES) ## Regenerate all generated code
 	$(CONTROLLER_GEN) object crd paths=./api/... output:crd:artifacts:config=api/crds
 	go run ./tools/crdwrap -in api/crds -out $(CHART_CRDS)
 	$(BUF) generate
+	go tool oapi-codegen -config api/openapi/server.cfg.yaml api/openapi/portal.yaml
+	go tool oapi-codegen -config api/openapi/client.cfg.yaml api/openapi/portal.yaml
+	npm --prefix web run generate
+
+# The result is committed. Only needed to change the chart version (SPEC §8.16).
+.PHONY: vendor-chart
+vendor-chart: ## Download the pinned redis-ha chart
+	go run ./tools/vendor-chart
 
 # Compares contents rather than "git status", which does not change when a file
 # that is already modified is modified again.
@@ -55,10 +67,10 @@ verify-generate: ## Fail if generated code is out of date
 	fi
 
 .PHONY: lint
-lint: lint-code lint-layout lint-rules lint-proto ## Check style and structure (faster with -j4)
+lint: lint-code lint-layout lint-rules lint-proto lint-web ## Check style and structure (faster with -j4)
 
 # The stages are independent of each other.
-.PHONY: lint-code lint-layout lint-rules lint-proto
+.PHONY: lint-code lint-layout lint-rules lint-proto lint-web
 lint-code: $(GOLANGCI_LINT)
 	$(GOLANGCI_LINT) run ./...
 lint-layout:
@@ -73,6 +85,8 @@ lint-proto: $(BUF)
 		echo "$(BUF) breaking --against .git#branch=main"; \
 		$(BUF) breaking --against '.git#branch=main'; \
 	fi
+lint-web: $(WEB_MODULES)
+	npm --prefix web run typecheck
 
 .PHONY: fmt
 fmt: $(GOLANGCI_LINT) ## Format the code
@@ -116,3 +130,7 @@ $(BUF):
 	@mkdir -p $(TOOLS)
 	GOBIN=$(abspath $(TOOLS)) go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 	mv $(TOOLS)/buf $@
+
+$(WEB_MODULES): web/package-lock.json
+	npm --prefix web ci --no-fund --no-audit
+	@touch $@
