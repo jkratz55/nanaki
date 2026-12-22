@@ -1,0 +1,21 @@
+# What "make dev-up" puts into the Portal's catalog (SPEC §13.1). Importing it again
+# undoes changes made to these entries in the Portal.
+formatVersion: 1
+costCenters:
+  - {code: CC-4411, name: Payments Platform}
+teams:
+  - slug: payments
+    name: Payments
+    defaultCostCenter: CC-4411
+    members:
+      - {email: dev@example.com, role: owner}
+clusters:
+  - {name: dev, displayName: Development}
+environments:
+  - name: dev
+    displayName: Development
+    cluster: dev
+    settings:
+      tls: {issuerName: internal-ca}
+      redis: {storageClassName: standard, cpuRequestMillis: 50}
+      dragonfly: {storageClassName: standard, tieringEnabled: true, tieringStorageClassName: standard}

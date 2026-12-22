@@ -6,20 +6,21 @@ Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
-WP-20 to WP-23, WP-30 to WP-32 and WP-40 of SPEC §21 are done: the foundations,
-the API contracts, and a Controller that creates, upgrades, resizes, restarts,
-scales and deletes Redis instances, with TLS and network policies, and grows
-their volumes. It also rotates the passwords of Redis and Dragonfly instances
-and publishes them to Azure Key Vault. The Portal has its database, background
-jobs, health checks, sign-in and permission rules, and an API for teams, users,
-clusters and the catalog, which can also be exported and imported from the
-command line. The Agent finds the Redis and Dragonfly instances in its cluster,
-including releases of the redis-ha chart that Nanaki did not create, and the
-Portal's API lists them with their status. It also samples their metrics, which
-the Portal keeps for a week and returns as time series. The files that describe
-instances in the fleet repository can be rendered and read back, but nothing
-writes them there yet. Creating or operating instances through the Portal is not
-possible yet, there is no web UI, and the CLI only answers `--version`.
+WP-20 to WP-23, WP-30 to WP-32, WP-40 and WP-41 of SPEC §21 are done: the
+foundations, the API contracts, and a Controller that creates, upgrades,
+resizes, restarts, scales and deletes Redis instances, with TLS and network
+policies, and grows their volumes. It also rotates the passwords of Redis and
+Dragonfly instances and publishes them to Azure Key Vault. The Portal has its
+database, background jobs, health checks, sign-in and permission rules, and an
+API for teams, users, clusters and the catalog, which can also be exported and
+imported from the command line. The Agent finds the Redis and Dragonfly
+instances in its cluster, including releases of the redis-ha chart that Nanaki
+did not create, and the Portal's API lists them with their status. It also
+samples their metrics, which the Portal keeps for a week and returns as time
+series. The files that describe instances in the fleet repository can be
+rendered, pushed to a branch and read back, but the Portal does not do so yet.
+Creating or operating instances through the Portal is not possible yet, there is
+no web UI, and the CLI only answers `--version`.
 
 ## Layout
 
@@ -31,7 +32,7 @@ possible yet, there is no web UI, and the CLI only answers `--version`.
 | `internal/` | Libraries shared by the binaries, and each binary's private code |
 | `web/` | The Portal's web application (so far only the generated API client) |
 | `charts/` | Helm charts (so far only the CRD templates) |
-| `tools/` | Developer tools: `filelint`, `lintcheck`, `crdwrap` and `vendor-chart` |
+| `tools/` | Developer tools: `filelint`, `lintcheck`, `crdwrap`, `vendor-chart` and `devsync` |
 | `build/` | Dockerfiles |
 | `deploy/` | Development services and their configuration |
 | `test/` | Fixtures, and tests of several components together |
@@ -40,7 +41,7 @@ SPEC §4.1 shows the complete planned tree.
 
 ## Working on the code
 
-You need Go 1.27.5, Node.js 26, Docker and `make`. Other tools are installed into
+You need Go 1.27.5, Node.js 26, Docker, Git and `make`. Other tools are installed into
 `bin/tools` at pinned versions the first time they are needed.
 
 ```bash
@@ -64,6 +65,9 @@ make dev-services
 go run ./cmd/portal serve --config deploy/dev/portal.yaml
 ```
 
+`make dev-up` instead of `make dev-services` also creates a Kubernetes cluster in
+Docker, with the Controller and the Agent running in it.
+
 Cost centers, teams, versions, clusters, environments and administrators can be
 edited as a file (SPEC §13.1):
 
@@ -82,7 +86,7 @@ Two conventions surprise people, and `make lint` enforces both (SPEC §4.2):
 
 ## Continuous integration
 
-No pipeline is defined yet. Whatever runs it needs only Go, Node.js, Docker and `make`:
+No pipeline is defined yet. Whatever runs it needs only Go, Node.js, Docker, Git and `make`:
 
 ```bash
 make verify-generate lint test build

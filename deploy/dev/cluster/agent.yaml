@@ -1,0 +1,50 @@
+# The Agent in the development cluster. up.sh replaces PORTAL_HOST by the address under
+# which containers reach this machine, and creates the Secret nanaki-agent.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: nanaki-agent, namespace: nanaki-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: nanaki-agent}
+rules:
+  - {apiGroups: [nanaki.jkratz55.github.io], resources: [redisinstances, instancecredentials], verbs: [get, list, watch, patch]}
+  - {apiGroups: [dragonflydb.io], resources: [dragonflies], verbs: [get, list, watch, patch]}
+  - {apiGroups: [apps], resources: [statefulsets], verbs: [get, list, watch, patch]}
+  - {apiGroups: [""], resources: [pods, services, configmaps, events], verbs: [get, list, watch]}
+  - {apiGroups: [""], resources: [pods/log, secrets], verbs: [get]}
+  - {apiGroups: [cert-manager.io], resources: [certificates], verbs: [get, list, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: nanaki-agent}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: nanaki-agent}
+subjects: [{kind: ServiceAccount, name: nanaki-agent, namespace: nanaki-system}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: nanaki-agent, namespace: nanaki-system}
+data:
+  config.yaml: |
+    clusterName: dev
+    portal: {address: "PORTAL_HOST:9090", tokenFile: /secret/token, tls: {enabled: false}}
+    log: {format: console}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: nanaki-agent, namespace: nanaki-system}
+spec:
+  strategy: {type: Recreate} # Two Agents of one cluster would take turns in replacing each other.
+  selector: {matchLabels: {app: nanaki-agent}}
+  template:
+    metadata: {labels: {app: nanaki-agent}}
+    spec:
+      serviceAccountName: nanaki-agent
+      containers:
+        - name: agent
+          image: nanaki-agent:dev
+          imagePullPolicy: Never
+          args: [--config=/config/config.yaml]
+          readinessProbe: {httpGet: {path: /readyz, port: 8081}}
+          volumeMounts: [{name: config, mountPath: /config}, {name: secret, mountPath: /secret}]
+      volumes: [{name: config, configMap: {name: nanaki-agent}}, {name: secret, secret: {secretName: nanaki-agent}}]

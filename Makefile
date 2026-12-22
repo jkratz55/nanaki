@@ -30,6 +30,9 @@ BUF := $(TOOLS)/buf-$(BUF_VERSION)
 SQLC_VERSION := v1.31.1
 SQLC := $(TOOLS)/sqlc-$(SQLC_VERSION)
 
+KIND_VERSION := v0.33.0
+KIND := $(TOOLS)/kind-$(KIND_VERSION)
+
 # Everything "make generate" writes.
 CHART_CRDS := charts/nanaki-cluster/templates/crds
 GENERATED  := api/crds api/v1alpha1/zz_generated.deepcopy.go $(CHART_CRDS) internal/agentpb \
@@ -123,6 +126,14 @@ dev-services: ## Start PostgreSQL and Keycloak for development
 dev-services-down: ## Stop them, but keep the database
 	docker compose --file deploy/dev/compose.yaml down
 
+# Can be run again at any time, for example to deploy a changed Controller or Agent. See
+# deploy/dev/README.md.
+.PHONY: dev-up dev-down
+dev-up: dev-services $(KIND) ## Start everything for development, including a kind cluster
+	KIND=$(KIND) deploy/dev/cluster/up.sh
+dev-down: dev-services-down $(KIND) ## Delete the cluster, but keep the database and the fleet repository
+	$(KIND) delete cluster --name nanaki-dev --kubeconfig .dev/kubeconfig
+
 .PHONY: clean
 clean: ## Remove build output
 	rm -rf $(BIN)
@@ -131,6 +142,11 @@ $(GOLANGCI_LINT):
 	@mkdir -p $(TOOLS)
 	GOBIN=$(abspath $(TOOLS)) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	mv $(TOOLS)/golangci-lint $@
+
+$(KIND):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(abspath $(TOOLS)) go install sigs.k8s.io/kind@$(KIND_VERSION)
+	mv $(TOOLS)/kind $@
 
 $(CONTROLLER_GEN):
 	@mkdir -p $(TOOLS)

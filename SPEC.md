@@ -419,6 +419,7 @@ nanaki/
 │   ├── cli/                        CLI commands (§16)
 │   └── testutil/                   Shared test helpers (regular packages, §4.2.3)
 │       ├── kubetest/               Runs a real API server for tests (envtest)
+│       ├── gittest/                Makes Git repositories for tests with the program git
 │       ├── postgrestest/           Runs a real PostgreSQL server for tests (container)
 │       ├── enginetest/             Runs real Redis, Sentinel and Dragonfly servers for tests (containers)
 │       └── redistest/              RedisInstances for tests
@@ -598,16 +599,16 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 | `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
 | `make test` | `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
 | `make test-e2e` | kind-based end-to-end suite (§20.4). |
-| `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack. Requires `make dev-up` and the three binaries running; the CI recipe starts them. |
+| `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack. Requires `make dev-up`, with the Portal and `tools/devsync` running; the CI recipe starts them. |
 | `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`: `nanaki-portal`, `nanaki-controller`, `nanaki-agent` and `nanaki` (the CLI). The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
 | `make docker` | Builds images `nanaki-portal`, `nanaki-controller`, `nanaki-agent` (multi-stage, distroless, non-root). The Portal image embeds `web/dist`. |
 | `make vendor-chart` | Fetches and verifies the pinned redis-ha chart (§8.3). |
 | `make dev-services` / `make dev-services-down` | PostgreSQL and Keycloak only, in containers (§19.6). |
-| `make dev-up` / `make dev-down` | Local stack: kind cluster, Postgres, Keycloak with a seeded realm (§19.6). |
+| `make dev-up` / `make dev-down` | Local stack: Postgres, Keycloak with a seeded realm, and a kind cluster with the Controller and the Agent (§19.6). |
 
 ### 4.6 Continuous integration
 
-A pipeline definition is out of scope for the code, but the repository **MUST** be buildable and testable with only: Go, Node, Docker, `make`. CI runs `make verify-generate lint test build` on every PR, and `make test-e2e` followed by `make test-ui-e2e` on merge to `main`.
+A pipeline definition is out of scope for the code, but the repository **MUST** be buildable and testable with only: Go, Node, Docker, Git, `make`. (`make dev-up` also needs `kubectl` and `openssl`.) CI runs `make verify-generate lint test build` on every PR, and `make test-e2e` followed by `make test-ui-e2e` on merge to `main`.
 
 ---
 
@@ -4059,7 +4060,7 @@ Package `internal/portal/gitops`. It owns the desired-state plane: turning chang
 
 #### 13.6.1 Provider interfaces
 
-Declared in `internal/portal/gitops` (the consumer), implemented in `gitops/gitrepo` and `gitops/bitbucketdc`. Tests use in-memory fakes of both.
+Declared in `internal/portal/gitops` (the consumer), implemented in `gitops/gitrepo` and `gitops/bitbucketdc`. Tests use in-memory fakes of both. A commit that is not in the clone, for example because somebody rewrote the history of the branch, gives `gitops.ErrUnknownCommit`; the indexer then does a full scan (§13.6.7).
 
 ```go
 // Repo reads from and pushes to the fleet repository using the Git protocol.
@@ -4072,6 +4073,7 @@ type Repo interface {
     // ChangedFiles lists paths under dir that differ between two commits.
     ChangedFiles(ctx context.Context, from, to, dir string) ([]FileChange, error)
     // PushBranch creates branch at base plus exactly one commit applying edits.
+    // It fails if the branch exists.
     PushBranch(ctx context.Context, req PushRequest) (commit string, err error)
     RemoteBranchHead(ctx context.Context, branch string) (commit string, found bool, err error)
     DeleteRemoteBranch(ctx context.Context, branch string) error
@@ -4082,6 +4084,11 @@ type PushRequest struct {
     Base    string        // commit the branch starts from
     Edits   []FileEdit    // Content == nil means delete the file
     Message string
+}
+
+type FileChange struct {
+    Path    string
+    Deleted bool          // the file is not in the later commit
 }
 
 // PullRequests is the Git host's pull request API.
@@ -4098,7 +4105,7 @@ type PullRequests interface {
 type PullRequest struct {
     ID          int64
     Version     int      // optimistic-locking version
-    State       string   // OPEN | MERGED | DECLINED
+    State       PullRequestState // OPEN | MERGED | DECLINED
     URL         string
     MergeCommit string
     Approvers   []Reviewer // reviewers and participants with status APPROVED
@@ -4121,14 +4128,15 @@ type Mergeability struct {
 
 #### 13.6.2 `gitrepo` (go-git)
 
-- One on-disk clone per replica under `gitops.workDir`, single branch (`SingleBranch: true`), `Tags: git.NoTags`. A mutex serialises all access to the clone within the process.
-- **The clone is disposable.** `workDir` is an `emptyDir`, which survives a container restart inside the same pod, so a crash in the middle of a checkout or commit can leave an `index.lock` or a half-written worktree behind. `gitrepo` therefore deletes `workDir` and clones afresh at every process start, and does the same whenever an operation fails with a lock or repository-corruption error (then retries the operation once).
+- One on-disk clone per replica, in `fleet.git` inside `gitops.workDir`, of the target branch only and without tags. Without `gitops.branch`, that is the branch which `HEAD` of the remote repository names. Access to the clone is serialised within the process; whoever waits for it gives up when their context ends. An operation may take a minute, and cloning ten.
+- **The clone has no worktree.** Commits are written straight into its object store: the trees along the path of each edit are replaced, everything else is shared with the base commit. So there is no checkout and no index that a crash could leave half done, the size of the rest of the repository hardly matters, and a symbolic link in the repository cannot lead a write or a read elsewhere (links count as absent).
+- **The clone is disposable.** `workDir` is an `emptyDir`, which survives a container restart inside the same pod, and a crash can leave damaged files behind. `gitrepo` therefore deletes the clone and makes a new one when it is first used in a process, and whenever an operation fails for a reason that may lie in the clone (then it repeats the operation once). go-git has many different errors for damaged files, so every error counts as such unless it is known to come from the remote repository or from the request itself; otherwise an unreachable Git host would cause a new clone every few seconds. Only `fleet.git` is ever deleted, never `workDir`, which can be a mount point.
 - `RemoteBranchHead` asks the remote directly (`Remote.List`, the equivalent of `git ls-remote`); it does not depend on what the single-branch clone has fetched. `DeleteRemoteBranch` pushes an empty source refspec (`:refs/heads/<branch>`) and treats "branch does not exist" as success. Neither uses the Git host's REST API, which keeps `Repo` host-agnostic.
-- `Sync` fetches the target branch and hard-resets the worktree to it. Every public method that needs current data calls `Sync` first.
-- `PushBranch`: check out `Base` (detached), apply the edits to the worktree, stage them, commit with the configured author and committer, push with refspec `HEAD:refs/heads/<branch>`, then return to the target branch. Nothing is ever pushed to the target branch directly.
-- Authentication: `gitAuth: bearer` uses `http.TokenAuth{Token}` (sends `Authorization: Bearer`); `gitAuth: basic` uses `http.BasicAuth{Username, Password: token}`. Both are documented by Atlassian for personal tokens; `bearer` is the default.
+- `Sync` fetches the target branch, also if its history was rewritten, and returns its head. The other methods work on the commit they are given; whoever needs current data calls `Sync` first.
+- `PushBranch`: write the commit on top of `Base` with the configured author and committer, check that the remote repository does not have the branch (Git itself would move it forward, and it would have two commits), push with refspec `<commit>:refs/heads/<branch>`. It refuses edits that change nothing or delete a file that does not exist. Neither it nor `DeleteRemoteBranch` accepts the target branch, so nothing is ever pushed there directly.
+- Authentication: `gitAuth: bearer` uses `http.TokenAuth{Token}` (sends `Authorization: Bearer`); `gitAuth: basic` uses `http.BasicAuth{Username, Password: token}`. Both are documented by Atlassian for personal tokens; `bearer` is the default. `gitrepo.InstallTransport` makes go-git use the HTTP client of `internal/outbound` (§13.2); go-git keeps its transports in a global variable, so `cmd/portal` calls it once.
 - Not shallow by default. go-git speaks pack protocol v1 and shallow pushes have server-side caveats; correctness is preferred over clone size. If the fleet repo is very large, operators can dedicate a repository to Nanaki.
-- **VERIFY** in a contract test against a real Bitbucket Data Center (or the `atlassian/bitbucket` container in CI where licensing allows; otherwise a manual pre-release check): clone, branch push, file delete, branch delete.
+- The tests run against the program `git`, also as an HTTPS server with both kinds of authentication. **VERIFY** in a contract test against a real Bitbucket Data Center (or the `atlassian/bitbucket` container in CI where licensing allows; otherwise a manual pre-release check): clone, branch push, file delete, branch delete.
 
 #### 13.6.3 Bitbucket service user
 
@@ -5536,11 +5544,19 @@ Any PostgreSQL ≥ 15 works; the reference deployment is a CloudNativePG `Cluste
 
 Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the repository includes development stand-ins. They are compiled in but refused unless `devMode: true` is set in the Portal config.
 
-- **`gitops.provider: local`** (`internal/portal/gitops/localprovider`): `Repo` runs against a bare Git repository on the local filesystem; `PullRequests` is an in-memory implementation whose `Merge` fast-forwards the target branch in that repository. It supports approve, decline and "merged externally" through a small dev-only endpoint (`POST /dev/pull-requests/{id}/{action}`) so that every change request path can be exercised.
-- **`tools/devsync`**: a small Go program that stands in for Argo CD. It watches the bare repository's target branch and, for one cluster directory, applies every manifest with server-side apply and prunes what has disappeared, against the current kube context. It does **not** shell out to `kubectl apply --prune`: that mode needs different flags in different `kubectl` versions and cannot prune across the two engine namespaces in one invocation. Instead it reuses the Controller's `internal/controller/apply` package (server-side apply plus an inventory), keeping its inventory in a ConfigMap `devsync-inventory` in `nanaki-system`. Like Argo CD with the recommended settings, it never touches fields owned by another field manager.
+- **`gitops.provider: local`** (`internal/portal/gitops/localprovider`): `Repo` is `gitrepo` with a bare Git repository on the local filesystem. `PullRequests` merges with a merge commit in that repository, like Bitbucket does by default, so two pull requests that were opened from the same commit can both be merged unless they conflict. It needs the program `git` (2.38 or later), which the Portal's image does not have. The pull requests are kept in `nanaki-pull-requests.json` inside the repository: after a restart their numbers would otherwise start again at 1, and stored change requests would refer to somebody else's. What people do on the pages of a Git host goes through a dev-only endpoint without sign-in: `GET /dev/pull-requests`, and `POST /dev/pull-requests/{id}/{action}` with the actions `approve` and `needs-work` (both with `?user=<e-mail>`), `merge` and `decline`.
+- **`tools/devsync`**: a small Go program that stands in for Argo CD. It watches the bare repository's target branch and, for one cluster directory, applies every manifest with server-side apply and prunes what has disappeared. It uses the kubeconfig that `make dev-up` writes to `.dev/kubeconfig`, and **not** the current context of `kubectl`, which may well be a cluster that matters. It does **not** shell out to `kubectl apply --prune`: that mode needs different flags in different `kubectl` versions and cannot prune across the two engine namespaces in one invocation. It applies with the Controller's `internal/controller/apply` package, and keeps an inventory in a ConfigMap `devsync-inventory` in `nanaki-system`. It behaves like Argo CD with the recommended settings: it never touches fields that only others set; undoes manual changes, every 30 seconds; changes nothing while a file cannot be read; applies the other files if one is refused, but then deletes nothing; and refuses to delete the last object (§10.4).
 - **`make dev-services`**: starts only PostgreSQL and Keycloak in containers (`deploy/dev/compose.yaml`, on `127.0.0.1:15432` and `127.0.0.1:18080`) with the seeded realm described below, and returns when both are ready. It needs no Kubernetes cluster, so the Portal can be developed and its login tested from the first Portal work package (WP-20). `make dev-services-down` stops them and keeps the database. The Portal's configuration for these services is `deploy/dev/portal.yaml`; it is in the repository because nothing in it differs between machines.
-- **`make dev-up`**: runs `dev-services`, then creates a kind cluster (three workers, so anti-affinity is satisfiable). kind's built-in `kindnet` enforces NetworkPolicy (checked with kind 0.33), so the policies of §8.11 and §9.4 are exercised without another CNI. It installs cert-manager with a self-signed CA `ClusterIssuer`, the Dragonfly operator and the Nanaki CRDs (from `api/crds/`). It then initialises the bare fleet repository and writes ready-to-use config files for the Controller and the Agent under `.dev/`. The seeded Keycloak realm has `admin@example.com` as bootstrap admin and `dev@example.com` as a regular user, both with verified e-mail addresses (a bootstrap admin needs `email_verified: true`, §13.3.3); passwords are in `deploy/dev/README.md`. Their user IDs are fixed in the realm file: Keycloak would otherwise invent new ones each time its container is created, and a returning user would no longer match the `users` row of the database, which is kept.
-- Then `go run ./cmd/portal serve --config deploy/dev/portal.yaml`, `go run ./cmd/controller --config .dev/controller.yaml`, `go run ./cmd/agent --config .dev/agent.yaml`, `go run ./tools/devsync`, and `npm run dev` in `web/`. Key Vault is disabled in development (`keyVault.enabled: false`).
+- **`make dev-up`**: runs `dev-services`, then `deploy/dev/cluster/up.sh`, which can be run again at any time and brings everything up to date. It
+  1. creates the kind cluster `nanaki-dev` (three workers, so anti-affinity is satisfiable). kind's built-in `kindnet` enforces NetworkPolicy (checked with kind 0.33), so the policies of §8.11 and §9.4 are exercised without another CNI. The developer's own kubeconfig is neither read nor changed;
+  2. installs cert-manager with a self-signed CA `ClusterIssuer` `internal-ca`, the Dragonfly operator and the Nanaki CRDs (from `api/crds/`);
+  3. initialises the bare fleet repository `.dev/fleet.git`;
+  4. migrates the Portal's database and imports `deploy/dev/cluster/catalog.yaml`: a cost center, a team, the cluster `dev` and its environment;
+  5. builds the images of the Controller and the Agent and runs both **in the cluster**. They have to talk to pods, and from a Mac the addresses of a kind cluster's pods cannot be reached. The Agent gets a token, whose hash the script writes to the Portal's database, and connects to the Portal on the developer's machine.
+
+  `make dev-down` deletes the cluster and stops the services, but keeps the database and the fleet repository.
+- The seeded Keycloak realm has `admin@example.com` as bootstrap admin and `dev@example.com` as a regular user, both with verified e-mail addresses (a bootstrap admin needs `email_verified: true`, §13.3.3); passwords are in `deploy/dev/README.md`. Their user IDs are fixed in the realm file: Keycloak would otherwise invent new ones each time its container is created, and a returning user would no longer match the `users` row of the database, which is kept.
+- Then `go run ./cmd/portal serve --config deploy/dev/portal.yaml`, `go run ./tools/devsync`, and `npm run dev` in `web/`. The environment `dev` has no `keyVault` section, so nothing is published to a Key Vault.
 
 ### 19.7 Versioning and upgrades
 
@@ -5629,7 +5645,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `portal/gitops` | `Approved`: a requester's own Bitbucket approval does not count; a non-admin's does not count; any `NeedsWork` blocks, even with a Portal approval | Approval bypass through Bitbucket |
 | `portal/gitops` | Applying a `delete` sets `deleted_at`, frees the name, and marks earlier `merged` change requests `superseded` | Instances stuck in `deleting`; change requests stuck in `merged` |
 | `portal/gitops` | `update` whose `spec_before` no longer matches the file at head fails with `stale_base` | Overwriting a change that landed in between |
-| `portal/gitops/gitrepo` | A leftover `index.lock` in `workDir` does not prevent the next operation | A crash wedging all GitOps work until the pod is replaced |
+| `portal/gitops/gitrepo` | A clone that a crash left behind, or whose files are deleted or damaged while the Portal runs, does not prevent the next operation; an unreachable Git host does not cause a new clone | A crash wedging all GitOps work until the pod is replaced |
 | `portal/hub` | An `InstanceUpdate` carrying the `instance-id` of a deleted row is dropped | A late report resurrecting a deleted instance |
 | `portal/hub` | A heartbeat from a superseded session closes that session | Two replicas each believing they hold a cluster |
 | `portal/hub` | A batch with one sample dated a year ahead inserts the others | One bad timestamp discarding a whole batch |
