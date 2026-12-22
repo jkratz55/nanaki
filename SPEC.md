@@ -360,6 +360,7 @@ nanaki/
 │   │   ├── grpclog/                Bridge: grpc-go's logger into zap
 │   │   └── redislog/               Bridge: go-redis's logger into zap
 │   ├── secret/                     Value: a string that redacts itself when formatted or encoded (§4.2.7 rule 9)
+│   ├── outbound/                   HTTP client for other systems: extra CAs, proxies, no redirects (§13.2)
 │   ├── naming/                     Instance name rules, derived resource names, label/annotation keys
 │   ├── instancespec/               InstanceSpec type, validation, sizing formulas (§6)
 │   ├── manifest/                   InstanceSpec → fleet repo YAML, and the reverse parse (§10)
@@ -394,6 +395,7 @@ nanaki/
 │   │   │   ├── dbgen/              (generated)
 │   │   │   └── dbtest/             A database with the schema, for tests
 │   │   ├── auth/                   OIDC login, sessions, bearer validation, CSRF
+│   │   │   └── authtest/           An identity provider for tests
 │   │   ├── authz/                  Permission checks
 │   │   ├── catalog/                Versions, environments, cost centers, config keys
 │   │   ├── teams/
@@ -3534,7 +3536,7 @@ log: {level: info, format: json}
 
 **Validation.** All problems are reported together, by key and never with the value. Outside `devMode`, `http.publicUrl`, `auth.oidc.issuerUrl` and `gitops.bitbucket.baseUrl` must use `https`, and `auth.session.secureCookie` must be true. `portal migrate` only needs the sections `db` and `log`, so that a migration Job does not have to mount the other secrets. `db.maxConns` must be at least 10: a running singleton job holds one connection for its lock and needs another to work with (§13.12), so a pool no larger than the number of such jobs could block itself.
 
-**Private certificate authorities and proxies.** Self-hosted Keycloak and Bitbucket are normally served with certificates from an internal CA, and the Portal image contains only public roots. `tls.extraCaFile` is appended to the system pool, and the resulting pool is used by **every** outbound TLS client the Portal creates: OIDC discovery and token exchange (through the `http.Client` passed in `oidc.ClientContext`), the Bitbucket REST client, and go-git's HTTPS transport (installed once at startup with a client built on the same pool). PostgreSQL uses its own setting: add `sslmode=verify-full&sslrootcert=<path>` to `db.url`. All HTTP clients honour `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. Startup fails with a clear message if `extraCaFile` is set but unreadable or contains no certificate.
+**Private certificate authorities and proxies.** Self-hosted Keycloak and Bitbucket are normally served with certificates from an internal CA, and the Portal image contains only public roots. `tls.extraCaFile` is appended to the system pool, and the resulting pool is used by **every** outbound TLS client the Portal creates: OIDC discovery and token exchange (through the `http.Client` passed in `oidc.ClientContext`), the Bitbucket REST client, and go-git's HTTPS transport (installed once at startup with a client built on the same pool). PostgreSQL uses its own setting: add `sslmode=verify-full&sslrootcert=<path>` to `db.url`. All HTTP clients honour `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. Startup fails with a clear message if `extraCaFile` is set but unreadable or contains no certificate. `internal/outbound` makes this client for the Portal and the Controller. It does not follow redirects, because the requests carry secrets.
 
 ### 13.3 Authentication
 
@@ -3544,15 +3546,17 @@ Package `internal/portal/auth`.
 
 | Route | Behaviour |
 |---|---|
-| `GET /auth/login?returnTo=<path>` | Validate `returnTo` with `auth.SafeReturnTo` (rules below; anything that fails becomes `/`). Generate `state`, `nonce` and a PKCE verifier (32 random bytes each). Insert a `login_states` row (expires in 10 minutes). Redirect to the authorization endpoint with `response_type=code`, `code_challenge_method=S256`. |
-| `GET /auth/callback?code&state` | Load and delete the `login_states` row (missing or expired: redirect to `/auth/login`). Exchange the code with the verifier. Verify the ID token (issuer, audience = `clientId`, expiry, nonce). Require claims `sub` and `email`. Resolve the user (13.3.3). Create a session. Set the cookie. Redirect to `returnTo`. |
-| `POST /auth/logout` | Requires a valid session **and** the `X-CSRF-Token` header, exactly like an API mutation (the route is outside `/api/v1`, so this is stated explicitly). Delete the session row, clear the cookie, close the user's event streams (§13.13), respond `{"logoutUrl": "<end_session_endpoint>?id_token_hint=...&post_logout_redirect_uri=<publicUrl>/signed-out"}`. The SPA navigates there. |
+| `GET /auth/login?returnTo=<path>` | Validate `returnTo` with `auth.SafeReturnTo` (rules below; anything that fails becomes `/`). Generate `state`, `nonce` and a PKCE verifier (32 random bytes each). Insert a `login_states` row (expires in 10 minutes). Set the login cookie (below). Redirect to the authorization endpoint with `response_type=code`, `code_challenge_method=S256`. |
+| `GET /auth/callback?code&state` | Refuse if the browser does not have the login cookie for `state`. Load and delete the `login_states` row (missing or expired: redirect to `/auth/login` with the same `returnTo`). Exchange the code with the verifier. Verify the ID token (issuer, audience = `clientId`, expiry, nonce). Require claims `sub` and `email`. Resolve the user (13.3.3). Create a session. Set the cookie. Redirect to `returnTo`. A login that fails shows a small static page that says why and links to `/auth/login`; it never starts again by itself, which could go round in circles. |
+| `POST /auth/logout` | Requires a valid session **and** the `X-CSRF-Token` header, exactly like an API mutation (the route is outside `/api/v1`, so this is stated explicitly). Delete the session row, clear the cookie, close the user's event streams (§13.13), respond `{"logoutUrl": "<end_session_endpoint>?id_token_hint=...&post_logout_redirect_uri=<publicUrl>/signed-out"}`. The SPA navigates there. If the session row is gone already, `client_id` replaces `id_token_hint`. A bearer token cannot sign out (`401`). |
 
 **`/signed-out`.** The post-logout redirect goes to `/signed-out`, a route of the SPA that renders without a session and without calling the API: a "You have signed out" message and a "Sign in" button. Redirecting to `/` instead would make the SPA call `/api/v1/me`, receive `401` and start a new login at once; where Keycloak brokers to a corporate identity provider with a live session, the user would be signed straight back in and could never sign out.
 
-**`returnTo` rules** (`auth.SafeReturnTo`, table-tested). The value is accepted only if all of these hold: it starts with exactly one `/`; its second character is neither `/` nor `\`; it contains no backslash and no control character anywhere; and `url.Parse` yields an empty scheme and an empty host. Browsers treat `\` as `/`, so `/\evil.example` is as dangerous as `//evil.example`.
+**Login cookie.** `state` alone does not protect against login CSRF, because the `login_states` row is not tied to a browser: an attacker could start a login, stop before the callback, and send that callback URL to somebody else, who would then work in the attacker's account. `/auth/login` therefore also sets the cookie `<cookieName>_login_<first 12 characters of state>` with `state` as its value (`HttpOnly; Secure; SameSite=Lax; Path=/auth`, 1 hour), and the callback compares the two in constant time. One cookie per login lets several tabs sign in at the same time. It lives longer than the row, so that somebody who was too slow is recognised and sent to the provider again.
 
-**Provider endpoints.** `end_session_endpoint` and, for the CLI, `device_authorization_endpoint` are not fields of `go-oidc`'s `Provider`. They are read once at startup from the discovery document with `provider.Claims(&struct{...})`. Startup fails if `end_session_endpoint` is missing.
+**`returnTo` rules** (`auth.SafeReturnTo`, table-tested). The value is accepted only if all of these hold: it starts with exactly one `/`; its second character is neither `/` nor `\`; it contains no backslash and no control character anywhere; `url.Parse` yields an empty scheme and an empty host; it is at most 2,048 bytes long; and it is not below `/auth/`. Browsers treat `\` as `/`, so `/\evil.example` is as dangerous as `//evil.example`.
+
+**Provider endpoints.** `end_session_endpoint` and, for the CLI, `device_authorization_endpoint` are not fields of `go-oidc`'s `Provider`. They are read once at startup from the discovery document with `provider.Claims(&struct{...})`. Startup fails if `end_session_endpoint` is missing or the issuer is a different one. If the provider does not answer, the Portal tries again every 2 seconds for a minute before it gives up, because after an outage everything starts at the same time.
 
 Session cookie: value is 32 random bytes, base64url. Attributes `HttpOnly; Secure; SameSite=Lax; Path=/`. The database stores only `SHA-256(value)` as `sessions.id_hash`, so a database leak does not yield usable sessions. A request is authenticated when the row exists, `expires_at > now()` and `last_seen_at > now() - idleTtl`. `last_seen_at` is refreshed at most once per minute per session.
 
@@ -3560,16 +3564,16 @@ Session cookie: value is 32 random bytes, base64url. Attributes `HttpOnly; Secur
 
 #### 13.3.2 Bearer tokens (CLI)
 
-`Authorization: Bearer <access token>` is verified with `go-oidc`: `provider.Verifier(&oidc.Config{ClientID: cfg.Audience})`, which checks signature (JWKS cached and rotated by the library), issuer, audience and expiry. Required claims: `sub`, `email`. `name` or `preferred_username` is used for display. The user is resolved exactly as for the browser flow.
+`Authorization: Bearer <access token>` is verified with `go-oidc`: `provider.Verifier(&oidc.Config{ClientID: cfg.Audience})`, which checks signature (JWKS cached and rotated by the library), issuer, audience and expiry. Required claims: `sub`, `email`. `name` or `preferred_username` is used for display. ID tokens are refused although their audience may match (by default the Portal's client ID is the audience of both): a token with `typ: ID` (Keycloak) or with `azp` equal to the Portal's own `clientId` is no credential, because signing out puts such a token into a URL. The user is resolved exactly as for the browser flow.
 
-If both a session cookie and a bearer token are present, the bearer token wins.
+If both a session cookie and a bearer token are present, the bearer token wins, even if it is invalid.
 
 #### 13.3.3 User resolution
 
-1. Find by `subject`. If found, update `email` and `display_name` if they changed.
-2. Else find by `email` where `subject IS NULL` (a user pre-provisioned by adding them to a team before their first login); set `subject`.
-3. Else insert a new user.
-4. If the e-mail is in `auth.bootstrapAdmins` (case-insensitive) **and the token carries `email_verified: true`**, set `is_admin = true`. A missing claim counts as not verified: an absent claim must never grant platform admin. This is evaluated at every resolution, so the list is authoritative for the users it names; to demote a bootstrap admin, remove them from the list.
+1. Find by `subject`. If found, update `email` and `display_name` if they changed. If another user has the new e-mail address, the old one stays, and a warning is logged.
+2. Else, **if the token carries `email_verified: true`**, find by `email` where `subject IS NULL` (a user pre-provisioned by adding them to a team before their first login); set `subject`. Without a verified address, anybody could enter somebody else's address at the provider and take over their memberships. Pre-provisioning therefore needs a provider that sends this claim.
+3. Else insert a new user. If the e-mail address belongs to another user (or to a placeholder that step 2 did not hand over), the login is refused: the page says to ask the platform team, an audit row `login` with `outcome = denied` is written, and a bearer token gets `401`.
+4. If the e-mail is in `auth.bootstrapAdmins` (case-insensitive) **and the token carries `email_verified: true`**, set `is_admin = true`. A missing claim counts as not verified: an absent claim must never grant platform admin. This is evaluated at every resolution, so the list is authoritative for the users it names. Being absent from the list takes nothing away, because admins are also appointed in the Portal: to demote a bootstrap admin, remove them from the list **and** revoke the role in the Portal. Granting the role this way writes an audit row `user.update` by `system`.
 5. Set `last_login_at`.
 
 **Write throttling.** A browser login resolves the user once, in the callback. A bearer-authenticated request resolves the user on every request, so it must not write on every request: the `users` row is updated only when `subject`, `email`, `display_name` or `is_admin` actually changes, and `last_login_at` is refreshed at most once every 5 minutes per user. Otherwise it is a read.
@@ -3583,11 +3587,11 @@ type Identity struct {
     Name    string
     IsAdmin bool
     Teams   map[string]TeamRole // team ID → "member" | "owner"
-    Via     string              // "session" | "bearer"
+    Via     Method              // "session" | "bearer"
 }
 ```
 
-It is loaded with one query per request and stored on the Echo context under a typed key. There is no cache, so membership changes take effect immediately.
+It is loaded with one query per request and stored, as part of `auth.Caller` (which adds the CSRF token), in the request's `context.Context` under a private key; `auth.CallerFrom(ctx)` returns it. The Echo context would not do: the generated strict handlers receive only the request's context. There is no cache, so membership changes take effect immediately.
 
 ### 13.4 Authorisation
 
@@ -3595,12 +3599,14 @@ Package `internal/portal/authz`. A single function decides everything; handlers 
 
 ```go
 // Authorize returns nil if the identity may perform the action on the resource,
-// ErrForbidden otherwise. It performs no I/O.
-func Authorize(id auth.Identity, action Action, res Resource) error
+// ErrForbidden otherwise. It performs no I/O. An unknown action is forbidden.
+func (p Policy) Authorize(caller auth.Identity, action Action, resource Resource) error
+
+func NewPolicy(allowSelfApproval bool) Policy // gitops.allowSelfApproval
 
 type Resource struct {
     TeamID      string // owning team of the instance, or the team itself; "" if none
-    RequesterID string // for change requests
+    RequesterID string // for change requests; "" if it came from Git
 }
 ```
 
@@ -4449,8 +4455,8 @@ Audited: every successful or denied state-changing API call; every credentials r
 Package `internal/portal/httpapi`.
 
 - **Routing.** Server interface and request/response types are generated by oapi-codegen (`echo5-server`, `strict-server`) from `api/openapi/portal.yaml` into `httpapi/apigen` (generated). `httpapi.Server` implements the strict interface; each resource group's handlers live in their own file with their own type (`InstancesHandler`, `TeamsHandler`, ...) embedded in or delegated from `Server`, so no type's methods span files (§4.2.1).
-- **Middleware order:** request ID → recover → request-scoped logger (a zap child with `request_id` stored in the context, §4.2.7 rule 4) → request logger (one zap entry per request; never logs bodies or the `Authorization` and `Cookie` headers) → body limit 1 MiB → secure headers → IP rate limit (`/auth/*` only, §17.7) → authentication → per-identity rate limit (keyed by session or, for bearer tokens, by user ID; `429 rate_limited` with `Retry-After`) → CSRF → OpenAPI request validation → handler.
-- **Public API routes.** Exactly one route under `/api/v1` is exempt from authentication: `GET /api/v1/auth/config`, which the CLI needs before it can sign in. It is listed explicitly in the authentication middleware's skip list; there is no prefix-based exemption.
+- **Middleware order:** request ID → recover → request-scoped logger (a zap child with `request_id` stored in the context, §4.2.7 rule 4) → request logger (one zap entry per request; never logs bodies or the `Authorization` and `Cookie` headers) → body limit 1 MiB → secure headers → IP rate limit (`/auth/*` only, §17.7) → authentication and CSRF (one middleware, `Authenticator.Middleware`, so that no route can have one without the other) → per-identity rate limit (keyed by session or, for bearer tokens, by user ID; `429 rate_limited` with `Retry-After`) → OpenAPI request validation → handler.
+- **Public API routes.** Exactly one route under `/api/v1` is exempt from authentication: `GET /api/v1/auth/config`, which the CLI needs before it can sign in. It is registered explicitly without the authentication middleware; there is no prefix-based exemption.
 - **Non-API routes** registered by hand: `/auth/*`, `/webhooks/bitbucket`, `/api/v1/events` (SSE, excluded from request validation and timeouts), static SPA with HTML5 fallback for every path not starting with `/api/`, `/auth/` or `/webhooks/` (this is what serves the SPA's own unauthenticated `/signed-out` page). `POST /auth/logout` goes through the authentication and CSRF middleware like an API mutation (§13.3.1).
 - **Static assets.** A Go file cannot embed a path outside its own directory (`go:embed` rejects `..`), so the embedding lives next to the assets, in the `web/` directory:
 
@@ -5554,7 +5560,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `portal/hub` | A batch with one sample dated a year ahead inserts the others | One bad timestamp discarding a whole batch |
 | `portal/operations` | A `dispatched` operation with no ack is re-queued after `ackTimeout`; a mutating operation is failed, not re-run, when the Agent process changed | A lost command blocking an instance for 30 minutes; a restart executed twice |
 | `portal/operations` | Two concurrent Dragonfly creates that together exceed the vCPU limit: exactly one succeeds | The licence limit exceeded by a race |
-| `portal/auth` | A bootstrap admin e-mail without `email_verified: true` is not made admin; `SafeReturnTo` rejects `//x`, `/\x` and control characters | Privilege from an unverified claim; open redirect |
+| `portal/auth` | A bootstrap admin e-mail without `email_verified: true` is not made admin, and does not get a placeholder's account; `SafeReturnTo` rejects `//x`, `/\x` and control characters; a callback in another browser than the one that started the login is refused; an ID token is refused as a bearer token | Privilege from an unverified claim; open redirect; login CSRF; leaked ID token |
 | `portal/events` | A stream is closed within one keepalive interval of its session being deleted, and stops delivering a team's events after the user leaves the team | Access outliving its authorisation |
 | `portal/audit` | A denied request leaves an audit row although its transaction rolled back | Lost audit records for refused actions |
 | `portal/jobs` | A job whose unlock fails does not return its connection to the pool | A singleton job blocked on every replica |
@@ -5638,9 +5644,9 @@ Packages are sized for one implementer (or agent) each. "Depends on" lists hard 
 | ID | Package | Scope | Depends on | Acceptance |
 |---|---|---|---|---|
 | WP-20 | Portal skeleton | `portal/config`, `portal/db` (migrations, sqlc), `portal/jobs`, `portal/events`, `portal/audit` (`Record`, which every later Portal package calls), ops listener, `cmd/portal` with the subcommands `serve` and `migrate`, and `make dev-services` with the seeded Keycloak realm (§19.6) | WP-00 | Migrations apply; `LISTEN/NOTIFY` integration test; health endpoints; `dev-services` starts PostgreSQL and Keycloak; the `portal/audit`, `portal/jobs` and `portal/db` regression cases of §20.2 |
-| WP-21 | Auth | `portal/auth`, `portal/authz` | WP-20 | Browser login against the dev Keycloak; bearer verification; authz matrix test |
+| WP-21 | Auth | `portal/auth`, `portal/authz`, `internal/outbound`; the start of `portal/httpapi`: listener, request IDs, client addresses, error envelope, `/auth/*`, `GET /auth/config` and `GET /me` (signing out needs the CSRF token that it returns) | WP-20 | Browser login against the dev Keycloak; bearer verification; authz matrix test |
 | WP-22 | Catalog and teams | `portal/catalog`, `portal/teams`, catalog import/export (`portal catalog`) | WP-20, WP-01 | CRUD with validation; export → import round trip on an empty database |
-| WP-23 | HTTP API | `portal/httpapi`: server wiring, middleware, error mapping, static assets; handlers for §14.2, §14.3, §14.8, §14.9 (catalog, teams, users, clusters, tokens, environments) | WP-04, WP-21, WP-22 | Contract tests: every implemented endpoint returns responses valid against the OpenAPI document |
+| WP-23 | HTTP API | `portal/httpapi`: the remaining middleware of §13.15 (request log, body limit, security headers, rate limits, request validation), the remaining error codes, static assets; handlers for §14.2, §14.3, §14.8, §14.9 (catalog, teams, users, clusters, tokens, environments) | WP-04, WP-21, WP-22 | Contract tests: every implemented endpoint returns responses valid against the OpenAPI document |
 
 ### M3: Agent and hub
 

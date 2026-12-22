@@ -7,6 +7,16 @@ Keycloak, in containers. It needs Docker, but no Kubernetes cluster. Then run th
 go run ./cmd/portal serve --config deploy/dev/portal.yaml
 ```
 
+The configuration expects the web application's development server on port 5173. Without
+it, sign in through the Portal itself:
+
+```bash
+NANAKI_HTTP__PUBLICURL=http://localhost:8080 go run ./cmd/portal serve --config deploy/dev/portal.yaml
+```
+
+Then open <http://localhost:8080/auth/login?returnTo=/api/v1/me>, which ends at what the
+Portal knows about you.
+
 `make dev-services-down` stops the services and keeps the database.
 `docker compose -f deploy/dev/compose.yaml down --volumes` also deletes the database.
 

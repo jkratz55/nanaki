@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -17,12 +18,18 @@ import (
 	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/naming"
+	"github.com/jkratz55/nanaki/internal/outbound"
+	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/events"
+	"github.com/jkratz55/nanaki/internal/portal/httpapi"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
 	"github.com/jkratz55/nanaki/internal/portal/ops"
 )
+
+// providerTimeout limits every request to the identity provider.
+const providerTimeout = 10 * time.Second
 
 func newServeCommand(configFile *string) *cobra.Command {
 	return &cobra.Command{
@@ -79,7 +86,7 @@ func serve(ctx context.Context, settings config.Config, level http.Handler, logg
 	return errors.Join(err, <-opsStopped)
 }
 
-// run does everything that needs the database.
+// run does everything that needs the database and the identity provider.
 func run(
 	ctx context.Context, settings config.Config, health *ops.Health, registry *prometheus.Registry, logger *zap.Logger,
 ) error {
@@ -97,16 +104,34 @@ func run(
 	if err := prepareSchema(ctx, settings.DB, store, logger); err != nil {
 		return err
 	}
+	authenticator, err := newAuthenticator(ctx, settings, store, logger)
+	if err != nil {
+		return err
+	}
 	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
 	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger,
-		jobs.NewRetention(store, settings.Retention, clock.System{}, logger))
+		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob())
+	if err != nil {
+		return err
+	}
+	server, err := httpapi.NewServer(ctx, settings, httpapi.Dependencies{
+		Store: store, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator), Logger: logger,
+	})
 	if err != nil {
 		return err
 	}
 
+	// If the HTTP server fails, everything else stops too.
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	var background sync.WaitGroup
 	background.Go(func() { listener.Run(ctx) })
 	background.Go(func() { runner.Run(ctx) })
+	served := make(chan error, 1)
+	background.Go(func() {
+		defer stop()
+		served <- server.Run(ctx)
+	})
 	health.Started(
 		ops.Check{Name: "database", Run: store.Ping},
 		ops.Check{Name: "notifications", Run: func(context.Context) error {
@@ -120,7 +145,22 @@ func run(
 	health.Stopping()
 	logger.Info("stopping")
 	background.Wait()
-	return nil
+	return <-served
+}
+
+// newAuthenticator waits for the identity provider, without which nobody could sign in.
+func newAuthenticator(
+	ctx context.Context, settings config.Config, store *db.Store, logger *zap.Logger,
+) (*auth.Authenticator, error) {
+	client, err := outbound.NewClient(settings.TLS.ExtraCAFile, providerTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("tls.extraCaFile: %w", err)
+	}
+	provider, err := auth.Discover(ctx, settings.Auth.OIDC, settings.HTTP.PublicURL, client, clock.System{}, logger.Named("auth"))
+	if err != nil {
+		return nil, err
+	}
+	return auth.NewAuthenticator(provider, store, settings.Auth, clock.System{}, logger), nil
 }
 
 // prepareSchema applies migrations, or checks that somebody else has.

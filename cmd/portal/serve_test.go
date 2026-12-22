@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 
+	"github.com/jkratz55/nanaki/internal/portal/auth/authtest"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/secret"
 	"github.com/jkratz55/nanaki/internal/testutil/postgrestest"
@@ -22,7 +23,10 @@ func newSettings(t *testing.T) config.Config {
 	t.Helper()
 	settings := config.Default()
 	settings.DB.URL = secret.New(postgrestest.NewDatabase(t))
-	settings.Ops.Address = freeAddress(t)
+	settings.Ops.Address, settings.HTTP.Address = freeAddress(t), freeAddress(t)
+	settings.HTTP.PublicURL = "http://" + settings.HTTP.Address
+	settings.Auth.OIDC.IssuerURL = authtest.NewProvider(t).IssuerURL()
+	settings.Auth.OIDC.ClientSecret = secret.New(authtest.ClientSecret)
 	return settings
 }
 
@@ -63,9 +67,12 @@ func TestServe_BecomesReadyAndStops(t *testing.T) {
 	}, 30*time.Second, 50*time.Millisecond)
 	status, _ := get(t, base+"/healthz")
 	assert.Equal(t, http.StatusOK, status)
+	status, _ = get(t, settings.HTTP.PublicURL+"/api/v1/auth/config")
+	assert.Equal(t, http.StatusOK, status)
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		_, body := get(t, base+"/metrics")
 		assert.Contains(c, body, `nanaki_portal_job_runs_total{job="retention",result="succeeded"} 1`)
+		assert.Contains(c, body, `nanaki_portal_job_runs_total{job="session-cleanup",result="succeeded"} 1`)
 	}, 10*time.Second, 50*time.Millisecond)
 
 	stop()

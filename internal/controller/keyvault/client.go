@@ -2,12 +2,7 @@ package keyvault
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"errors"
-	"fmt"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -18,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
 
+	"github.com/jkratz55/nanaki/internal/outbound"
 	"github.com/jkratz55/nanaki/internal/secret"
 )
 
@@ -48,7 +44,7 @@ type Client struct {
 // identity is reported when the Client is used, because a cluster whose instances
 // do not use Key Vault needs none.
 func New(options Options) (*Client, error) {
-	transport, err := newTransport(options.ExtraCAFile)
+	transport, err := outbound.NewClient(options.ExtraCAFile, 0) // Every call has its own time limit.
 	if err != nil {
 		return nil, err
 	}
@@ -69,35 +65,6 @@ func New(options Options) (*Client, error) {
 		return azidentity.NewWorkloadIdentityCredential(&azidentity.WorkloadIdentityCredentialOptions{ClientOptions: client.options})
 	})
 	return client, nil
-}
-
-// newTransport honours HTTPS_PROXY and NO_PROXY, like the transport it is copied
-// from.
-func newTransport(extraCAFile string) (*http.Client, error) {
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		return nil, fmt.Errorf("read the system's certificate authorities: %w", err)
-	}
-	if extraCAFile != "" {
-		bundle, err := os.ReadFile(extraCAFile) //nolint:gosec // The path comes from the Controller's own configuration.
-		if err != nil {
-			return nil, fmt.Errorf("read the extra certificate authorities: %w", err)
-		}
-		if !roots.AppendCertsFromPEM(bundle) {
-			return nil, fmt.Errorf("%s contains no certificate", extraCAFile)
-		}
-	}
-	original, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil, errors.New("the default HTTP transport has been replaced")
-	}
-	transport := original.Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	return &http.Client{
-		Transport: transport,
-		// Azure does not redirect. Whoever does must not be sent a password.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, nil
 }
 
 // Set adds a version to a secret, creating the secret if necessary, and returns Key

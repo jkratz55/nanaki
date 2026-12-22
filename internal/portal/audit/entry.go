@@ -49,6 +49,12 @@ type Origin struct {
 	UserAgent string
 }
 
+// NewOrigin describes a request. An address that cannot be read is left out.
+func NewOrigin(requestID, sourceIP, userAgent string) Origin {
+	address, _ := netip.ParseAddr(sourceIP)
+	return Origin{RequestID: requestID, SourceIP: address, UserAgent: userAgent}
+}
+
 // Detail is a named fact about an entry. Value and Change create it.
 type Detail struct {
 	key   string

@@ -247,7 +247,7 @@ type Operation struct {
 type Session struct {
 	IDHash     []byte
 	UserID     string
-	CsrfToken  string
+	CSRFToken  string
 	IDToken    string
 	CreatedAt  time.Time
 	LastSeenAt time.Time
