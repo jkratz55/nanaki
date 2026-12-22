@@ -29,6 +29,8 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/config"
 	"github.com/jkratz55/nanaki/internal/controller/credential"
 	"github.com/jkratz55/nanaki/internal/controller/redisinstance"
+	"github.com/jkratz55/nanaki/internal/controller/tlssecret"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/naming"
 )
 
@@ -61,7 +63,7 @@ func newManager(options options, controllerConfig config.ControllerConfig, level
 
 	manager, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                        newScheme(),
-		Cache:                         cacheOptions(controllerConfig.WatchNamespaces),
+		Cache:                         cacheOptions(controllerConfig.WatchNamespaces, capabilities),
 		Metrics:                       server.Options{BindAddress: options.metricsAddress, ExtraHandlers: map[string]http.Handler{"/loglevel": level}},
 		HealthProbeBindAddress:        options.probeAddress,
 		LeaderElection:                options.leaderElection,
@@ -72,16 +74,7 @@ func newManager(options options, controllerConfig config.ControllerConfig, level
 	if err != nil {
 		return nil, err
 	}
-	recorder := manager.GetEventRecorder(name)
-	instances := redisinstance.NewReconciler(redisinstance.Dependencies{
-		Client: manager.GetClient(), Live: manager.GetAPIReader(), Builder: chart.NewBuilder(embedded, options.namespace), Config: controllerConfig,
-		Capabilities: capabilities, Recorder: recorder, Metrics: metrics.Registry, Clock: clock.System{}, Logger: logger,
-	})
-	if err := instances.SetupWithManager(manager); err != nil {
-		return nil, err
-	}
-	credentials := credential.NewReconciler(manager.GetClient(), manager.GetAPIReader(), recorder, logger)
-	if err := credentials.SetupWithManager(manager); err != nil {
+	if err := addReconcilers(manager, embedded, options, controllerConfig, capabilities, logger); err != nil {
 		return nil, err
 	}
 	if err := manager.Add(chart.NewCapabilityMonitor(discoveryClient, capabilities, capabilityCheckInterval, logger)); err != nil {
@@ -93,6 +86,28 @@ func newManager(options options, controllerConfig config.ControllerConfig, level
 	return manager, manager.AddReadyzCheck("ping", healthz.Ping)
 }
 
+func addReconcilers(
+	manager ctrl.Manager, embedded *chart.Chart, options options, controllerConfig config.ControllerConfig,
+	capabilities chart.Capabilities, logger *zap.Logger,
+) error {
+	recorder := manager.GetEventRecorder(name)
+	instances := redisinstance.NewReconciler(redisinstance.Dependencies{
+		Client: manager.GetClient(), Live: manager.GetAPIReader(), Builder: chart.NewBuilder(embedded, options.namespace), Config: controllerConfig,
+		Capabilities: capabilities, Recorder: recorder, Metrics: metrics.Registry, Clock: clock.System{}, Logger: logger,
+	})
+	if err := instances.SetupWithManager(manager); err != nil {
+		return err
+	}
+	credentials := credential.NewReconciler(manager.GetClient(), manager.GetAPIReader(), recorder, logger)
+	if err := credentials.SetupWithManager(manager); err != nil {
+		return err
+	}
+	if !capabilities.Certificates {
+		return nil
+	}
+	return tlssecret.NewJanitor(manager.GetClient(), manager.GetAPIReader(), clock.System{}, logger).SetupWithManager(manager)
+}
+
 func newScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -102,7 +117,7 @@ func newScheme() *runtime.Scheme {
 
 // cacheOptions keeps other people's objects out of memory. That matters most for
 // Secrets, which the Controller has no business holding.
-func cacheOptions(namespaces []string) cache.Options {
+func cacheOptions(namespaces []string, capabilities chart.Capabilities) cache.Options {
 	managed := cache.ByObject{Label: labels.SelectorFromSet(labels.Set{naming.LabelManagedBy: naming.ManagedByNanaki})}
 	belongsToInstance, err := labels.NewRequirement(naming.LabelInstance, selection.Exists, nil)
 	utilruntime.Must(err)
@@ -120,6 +135,9 @@ func cacheOptions(namespaces []string) cache.Options {
 			// Pods get their labels from the chart, which does not know managed-by.
 			&corev1.Pod{}: {Label: labels.NewSelector().Add(*belongsToInstance)},
 		},
+	}
+	if capabilities.Certificates { // An unknown kind would be an error.
+		options.ByObject[foreignapi.NewCertificate()] = managed
 	}
 	if len(namespaces) > 0 {
 		options.DefaultNamespaces = map[string]cache.Config{}

@@ -5,23 +5,20 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
-	"github.com/jkratz55/nanaki/internal/controller/apply"
-	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/naming"
 )
 
 // terminator deletes what Kubernetes would not delete by itself, or not in the
 // right order (SPEC §8.12).
 type terminator struct {
-	client  client.Client
-	lookup  lookup
-	applier *apply.Applier
+	client    client.Client
+	lookup    lookup
+	certifier *certifier
 }
 
 // terminate goes one step further. It returns the step it waits for, or "" if
@@ -93,25 +90,8 @@ func (t *terminator) deleteCredential(ctx context.Context, instance *v1alpha1.Re
 	return false, t.deleteOwned(ctx, instance, credential, metav1.DeletePropagationBackground)
 }
 
-// deleteCertificate deletes the certificate before its Secret, which cert-manager
-// would create again.
 func (t *terminator) deleteCertificate(ctx context.Context, instance *v1alpha1.RedisInstance) (done bool, err error) {
-	err = t.applier.Prune(ctx, instance.Namespace, instance.UID, []apply.Reference{
-		{Group: foreignapi.CertificateGVK.Group, Kind: foreignapi.CertificateGVK.Kind, Name: naming.Certificate(instance.Name)},
-		{Kind: "Secret", Name: naming.RedisProxyCertificateSecret(instance.Name)},
-	})
-	if err != nil {
-		return false, err
-	}
-	issued := &corev1.Secret{}
-	err = t.client.Get(ctx, client.ObjectKey{Namespace: instance.Namespace, Name: naming.CertificateSecret(instance.Name)}, issued)
-	if err != nil {
-		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
-	}
-	if issued.Labels[naming.LabelInstance] != instance.Name {
-		return true, nil
-	}
-	return true, client.IgnoreNotFound(t.client.Delete(ctx, issued))
+	return true, t.certifier.remove(ctx, instance)
 }
 
 // deleteOwned deletes an object if the instance controls it.

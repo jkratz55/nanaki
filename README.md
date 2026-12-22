@@ -5,11 +5,11 @@ provision and operate their own Redis (Sentinel HA) and DragonflyDB instances on
 Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md)
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
-**Status:** early implementation. Work packages WP-00 to WP-04 and WP-10 to WP-14
+**Status:** early implementation. Work packages WP-00 to WP-04 and WP-10 to WP-15
 of SPEC §21 are done: the foundations, the API contracts, and a Controller that
-creates, upgrades, resizes, restarts, scales and deletes Redis instances without
-TLS. It cannot yet issue certificates, grow volumes, rotate passwords or use Azure
-Key Vault. The other three binaries only answer `--version`.
+creates, upgrades, resizes, restarts, scales and deletes Redis instances, with TLS
+and network policies. It cannot yet grow volumes, rotate passwords or use Azure Key
+Vault. The other three binaries only answer `--version`.
 
 ## Layout
 

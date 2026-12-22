@@ -49,6 +49,7 @@ type converger struct {
 	lookup       lookup
 	builder      *chart.Builder
 	applier      *apply.Applier
+	certifier    *certifier
 	scaler       *scaler
 	config       config.ControllerConfig
 	capabilities chart.Capabilities
@@ -76,9 +77,9 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 	if err != nil {
 		return err
 	}
-	if instance.Spec.TLS != nil {
-		// Serving plain text instead would be worse than not serving at all.
-		return &halt{reason: "WaitingForCertificate", needsHuman: true, message: "TLS is not implemented yet"}
+	certificate, err := c.certifier.ensure(ctx, instance)
+	if err != nil {
+		return err
 	}
 	if err := c.scaler.prepare(ctx, instance, statefulSet); err != nil {
 		return err
@@ -89,6 +90,7 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 		CredentialsSecret:    naming.CredentialsSecret(instance.Name),
 		FinalizedCredVersion: credential.Status.FinalizedVersion,
 		AcceptedCredVersion:  credential.Status.AcceptedVersion,
+		Certificate:          certificate,
 		EffectiveStorage:     effectiveStorage(instance, statefulSet),
 		KubeVersion:          c.capabilities.KubeVersion,
 		ServiceMonitors:      c.wantsServiceMonitors(),
@@ -96,7 +98,13 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 	if err != nil {
 		return &halt{reason: reasonRenderFailed, message: err.Error(), needsHuman: true}
 	}
-	return c.applyObjects(ctx, instance, objects)
+	if err := c.applyObjects(ctx, instance, objects); err != nil {
+		return err
+	}
+	if instance.Spec.TLS == nil {
+		return c.certifier.remove(ctx, instance)
+	}
+	return nil
 }
 
 // validate repeats what the API server and the Portal check. A setting becomes a

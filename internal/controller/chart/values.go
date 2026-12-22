@@ -23,6 +23,10 @@ const (
 	// would hide the container's temporary directory.
 	proxyCertificateDir = "/etc/nanaki/tls/"
 	proxyCertificateKey = "tls.pem"
+
+	// proxyDrainSeconds is how long a proxy that is going away goes on accepting
+	// connections. The nodes need a moment to stop sending it any.
+	proxyDrainSeconds = 5
 )
 
 // values are Helm values.
@@ -157,6 +161,7 @@ func proxyValues(in ValuesInput) (values, error) {
 		"resources":           resources,
 		"hardAntiAffinity":    in.Config.Proxy.HardAntiAffinity,
 		"podDisruptionBudget": values{"maxUnavailable": int64(1)},
+		"lifecycle":           values{"preStop": values{"sleep": values{"seconds": int64(proxyDrainSeconds)}}},
 		"metrics": values{
 			"enabled":        in.Config.Proxy.MetricsEnabled,
 			"serviceMonitor": values{"enabled": in.ServiceMonitors},

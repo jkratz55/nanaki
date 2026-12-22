@@ -2199,6 +2199,10 @@ spec:
               name: orders-cache-credentials
         image: public.ecr.aws/docker/library/haproxy:3.5.0-alpine
         imagePullPolicy: IfNotPresent
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         livenessProbe:
           httpGet:
             path: /healthz

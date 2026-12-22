@@ -23,3 +23,15 @@ func TestCertificate_IsReady(t *testing.T) {
 	assert.False(t, ready)
 	assert.NotEmpty(t, message)
 }
+
+func TestCertificate_Failure(t *testing.T) {
+	ready := CertificateCondition{Type: "Ready", Status: "True"}
+	for want, issuing := range map[string]CertificateCondition{
+		"":              {Type: "Issuing", Status: "True", Message: "Renewing certificate"},
+		"issuer denied": {Type: "Issuing", Status: "False", Reason: "Denied", Message: "issuer denied"},
+	} {
+		assert.Equal(t, want, Certificate{Status: CertificateStatus{Conditions: []CertificateCondition{ready, issuing}}}.Failure())
+	}
+	succeeded := CertificateCondition{Type: "Issuing", Status: "False", Reason: "Issued", Message: "The certificate has been issued"}
+	assert.Empty(t, Certificate{Status: CertificateStatus{Conditions: []CertificateCondition{ready, succeeded}}}.Failure())
+}

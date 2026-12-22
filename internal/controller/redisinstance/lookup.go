@@ -10,13 +10,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/naming"
 )
 
 // lookup reads the objects of an instance.
 type lookup struct {
 	client client.Reader // may be behind by a moment
-	// live is for the StatefulSet and the pods. Right after a change, an old copy
+	// live is for the StatefulSet, the pods and the Certificate. Right after a change, an old copy
 	// would look as if the change had already reached every pod.
 	live client.Reader
 }
@@ -51,6 +52,19 @@ func (l lookup) dataVolumeClaims(ctx context.Context, instance *v1alpha1.RedisIn
 		claims = append(claims, claim)
 	}
 	return claims, nil
+}
+
+// certificate returns the instance's Certificate, or nil if there is none.
+func (l lookup) certificate(ctx context.Context, instance *v1alpha1.RedisInstance) (*foreignapi.Certificate, error) {
+	result := foreignapi.NewCertificate()
+	key := client.ObjectKey{Namespace: instance.Namespace, Name: naming.Certificate(instance.Name)}
+	if err := l.live.Get(ctx, key, result); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read the Certificate: %w", err)
+	}
+	return foreignapi.FromUnstructured[foreignapi.Certificate](result)
 }
 
 // pods returns the pods of a component, or all pods of the instance if component

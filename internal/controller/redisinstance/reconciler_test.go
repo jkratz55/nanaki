@@ -30,6 +30,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/config"
 	"github.com/jkratz55/nanaki/internal/controller/credential"
 	"github.com/jkratz55/nanaki/internal/engine/sentinel"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/testutil/kubetest"
 	"github.com/jkratz55/nanaki/internal/testutil/redistest"
@@ -61,7 +62,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{kube: kube, events: recorder.Events, engine: &fakeEngine{}, credential: credential.NewReconciler(kube, kube, recorder, logger)}
 	f.reconciler = newReconciler(Dependencies{
 		Client: kube, Live: kube, Builder: chart.NewBuilder(embedded, "nanaki-system"), Config: config.Default(),
-		Capabilities: chart.Capabilities{KubeVersion: "v1.37.0"},
+		Capabilities: chart.Capabilities{KubeVersion: "v1.37.0", Certificates: true},
 		Recorder:     recorder, Metrics: prometheus.NewRegistry(), Clock: clock.NewFake(testTime), Logger: logger,
 	}, f.engine)
 	return f
@@ -128,7 +129,6 @@ func TestReconciler_Reconcile(t *testing.T) {
 	t.Run("refuses invalid specs", func(t *testing.T) { testInvalidSpecs(t, f) })
 	t.Run("refuses the volumes of an earlier instance", func(t *testing.T) { testStaleVolumes(t, f) })
 	t.Run("does nothing while paused", func(t *testing.T) { testPaused(t, f) })
-	t.Run("does not serve plain text instead of TLS", func(t *testing.T) { testTLS(t, f) })
 	t.Run("deletes in order", func(t *testing.T) { testDeletion(t, f) })
 }
 
@@ -254,6 +254,40 @@ func (f *fixture) run(t *testing.T, name, revision string) {
 			f.createClaim(t, name, ordinal)
 		}
 	}
+}
+
+// issue plays the part of cert-manager. An empty certificate means that nothing
+// was written.
+func (f *fixture) issue(t *testing.T, instance, certificate string, conditions ...map[string]any) {
+	t.Helper()
+	object := foreignapi.NewCertificate()
+	require.True(t, f.exists(t, object, naming.Certificate(instance)))
+	values := make([]any, len(conditions))
+	for i := range conditions {
+		values[i] = conditions[i]
+	}
+	object.Object["status"] = map[string]any{"conditions": values}
+	require.NoError(t, f.kube.Status().Update(t.Context(), object))
+	if certificate == "" {
+		return
+	}
+	issued := &corev1.Secret{}
+	exists := f.exists(t, issued, naming.CertificateSecret(instance))
+	issued.Namespace, issued.Name = namespace, naming.CertificateSecret(instance)
+	issued.Labels, issued.Type = naming.ObjectLabels(instance, "redis"), corev1.SecretTypeTLS
+	issued.Data = map[string][]byte{corev1.TLSCertKey: []byte(certificate), corev1.TLSPrivateKeyKey: []byte("key of " + certificate)}
+	if exists {
+		require.NoError(t, f.kube.Update(t.Context(), issued))
+		return
+	}
+	require.NoError(t, f.kube.Create(t.Context(), issued))
+}
+
+func (f *fixture) assertNoCertificate(t *testing.T, instance string) {
+	t.Helper()
+	assert.False(t, f.exists(t, foreignapi.NewCertificate(), naming.Certificate(instance)))
+	assert.False(t, f.exists(t, &corev1.Secret{}, naming.RedisProxyCertificateSecret(instance)))
+	assert.False(t, f.exists(t, &corev1.Secret{}, naming.CertificateSecret(instance)))
 }
 
 // drainEvents forgets the events so far and returns their reasons.
@@ -438,17 +472,6 @@ func testPaused(t *testing.T, f *fixture) {
 	assert.False(t, f.exists(t, &v1alpha1.InstanceCredential{}, "paused"))
 }
 
-func testTLS(t *testing.T, f *fixture) {
-	f.create(t, "encrypted", redistest.WithTLS)
-	f.reconcile(t, "encrypted")
-	_, err := f.credential.Reconcile(t.Context(), request("encrypted"))
-	require.NoError(t, err)
-	instance, _ := f.reconcile(t, "encrypted")
-	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionFalse, "WaitingForCertificate")
-	assert.False(t, f.exists(t, &appsv1.Deployment{}, "encrypted-haproxy"))
-	assert.Contains(t, <-f.events, "TLS is not implemented yet")
-}
-
 // testDeletion deletes the instance "creates", which has pods and volumes.
 func testDeletion(t *testing.T, f *fixture) {
 	instance := &v1alpha1.RedisInstance{}
@@ -488,4 +511,13 @@ func TestInstanceOfPod(t *testing.T) {
 	assert.Equal(t, []reconcile.Request{request("orders-cache")}, instanceOfPod(t.Context(), pod))
 	pod.Labels[naming.LabelEngine] = "dragonfly"
 	assert.Empty(t, instanceOfPod(t.Context(), pod))
+}
+
+func TestInstanceOfCertificateSecret(t *testing.T) {
+	issued := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Namespace: namespace, Name: "orders-cache-tls", Labels: naming.ObjectLabels("orders-cache", "redis"),
+	}}
+	assert.Equal(t, []reconcile.Request{request("orders-cache")}, instanceOfCertificateSecret(t.Context(), issued))
+	issued.Name = "orders-cache-credentials"
+	assert.Empty(t, instanceOfCertificateSecret(t.Context(), issued))
 }

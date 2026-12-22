@@ -27,7 +27,7 @@ func summarise(instance *v1alpha1.RedisInstance, observed observation, now time.
 	summariseCounts(instance, observed)
 	summariseMaster(instance, observed, now)
 	summariseEndpoints(instance, observed)
-	summariseCertificate(instance)
+	summariseCertificate(instance, observed)
 	summariseVolumes(instance, observed)
 	summariseRollout(instance, observed)
 	summariseAvailability(instance, observed)
@@ -78,12 +78,23 @@ func summariseEndpoints(instance *v1alpha1.RedisInstance, observed observation) 
 	}
 }
 
-func summariseCertificate(instance *v1alpha1.RedisInstance) {
-	if instance.Spec.TLS == nil {
-		setCondition(instance, v1alpha1.ConditionCertificateReady, metav1.ConditionTrue, "NotRequired", "")
-		return
+func summariseCertificate(instance *v1alpha1.RedisInstance, observed observation) {
+	set := func(status metav1.ConditionStatus, reason, message string) {
+		setCondition(instance, v1alpha1.ConditionCertificateReady, status, reason, message)
 	}
-	setCondition(instance, v1alpha1.ConditionCertificateReady, metav1.ConditionFalse, "NotImplemented", "TLS is not implemented yet")
+	isReady, message := certificateState(observed.certificate)
+	switch {
+	case instance.Spec.TLS == nil:
+		set(metav1.ConditionTrue, "NotRequired", "")
+	case !observed.hasCertManager:
+		set(metav1.ConditionFalse, "CertManagerNotInstalled", certManagerMissing)
+	case isReady: // If the last renewal failed, the message says why.
+		set(metav1.ConditionTrue, "Issued", message)
+	case observed.certificate != nil && observed.certificate.Failure() != "":
+		set(metav1.ConditionFalse, "Failed", message)
+	default:
+		set(metav1.ConditionFalse, "Issuing", message)
+	}
 }
 
 func summariseVolumes(instance *v1alpha1.RedisInstance, observed observation) {

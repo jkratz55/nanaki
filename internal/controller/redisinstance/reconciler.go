@@ -32,6 +32,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/chart"
 	"github.com/jkratz55/nanaki/internal/controller/config"
 	"github.com/jkratz55/nanaki/internal/controller/rollout"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/naming"
@@ -68,6 +69,7 @@ type Dependencies struct {
 // Reconciler keeps the objects of every RedisInstance as its spec wants them.
 type Reconciler struct {
 	client     client.Client
+	certifier  *certifier
 	converger  *converger
 	observer   *observer
 	rollouts   *rollout.Manager
@@ -89,7 +91,14 @@ func newReconciler(dependencies Dependencies, engine engine) *Reconciler {
 	kube := dependencies.Client
 	reader := lookup{client: kube, live: dependencies.Live}
 	applier := apply.NewApplier(kube, fieldManager)
-	observer := &observer{lookup: reader, engine: engine, clusterDomain: dependencies.Config.ClusterDomain}
+	observer := &observer{
+		lookup: reader, engine: engine, clusterDomain: dependencies.Config.ClusterDomain,
+		hasCertManager: dependencies.Capabilities.Certificates,
+	}
+	certifier := &certifier{
+		client: kube, lookup: reader, builder: dependencies.Builder, applier: applier,
+		clusterDomain: dependencies.Config.ClusterDomain, hasCertManager: dependencies.Capabilities.Certificates,
+	}
 	rollouts := rollout.NewManager(rollout.Dependencies{
 		Client: kube, Failover: engine.Failover, Config: dependencies.Config.Rollout, Recorder: dependencies.Recorder,
 		Metrics: dependencies.Metrics, Clock: dependencies.Clock, Logger: dependencies.Logger,
@@ -99,16 +108,17 @@ func newReconciler(dependencies Dependencies, engine engine) *Reconciler {
 		retryInterval: dependencies.Config.Rollout.StallRetryInterval,
 	}
 	return &Reconciler{
-		client: kube,
+		client:    kube,
+		certifier: certifier,
 		converger: &converger{
-			client: kube, lookup: reader, builder: dependencies.Builder, applier: applier, scaler: scaler,
+			client: kube, lookup: reader, builder: dependencies.Builder, applier: applier, certifier: certifier, scaler: scaler,
 			config: dependencies.Config, capabilities: dependencies.Capabilities,
 		},
 		observer:   observer,
 		rollouts:   rollouts,
 		scaler:     scaler,
 		stallRetry: dependencies.Config.Rollout.StallRetryInterval,
-		terminator: &terminator{client: kube, lookup: reader, applier: applier},
+		terminator: &terminator{client: kube, lookup: reader, certifier: certifier},
 		recorder:   dependencies.Recorder,
 		metrics:    newMetrics(dependencies.Metrics, dependencies.Builder.ChartVersion()),
 		clock:      dependencies.Clock,
@@ -120,7 +130,7 @@ func newReconciler(dependencies Dependencies, engine engine) *Reconciler {
 func (r *Reconciler) SetupWithManager(manager ctrl.Manager) error {
 	// Changes of the status are the Reconciler's own.
 	relevant := predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{})
-	return ctrl.NewControllerManagedBy(manager).
+	setup := ctrl.NewControllerManagedBy(manager).
 		For(&v1alpha1.RedisInstance{}, builder.WithPredicates(relevant)).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&appsv1.Deployment{}).
@@ -132,8 +142,12 @@ func (r *Reconciler) SetupWithManager(manager ctrl.Manager) error {
 		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&v1alpha1.InstanceCredential{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(instanceOfPod)).
-		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
-		Complete(r)
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(instanceOfCertificateSecret)).
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles})
+	if r.certifier.hasCertManager { // The API server refuses to watch a kind it does not know.
+		setup = setup.Owns(foreignapi.NewCertificate())
+	}
+	return setup.Complete(r)
 }
 
 // Reconcile implements reconcile.Reconciler.
@@ -311,10 +325,24 @@ func (r *Reconciler) saveStatus(ctx context.Context, before, after *v1alpha1.Red
 // instanceOfPod finds the instance a pod belongs to by its labels, since the pod
 // is owned by the StatefulSet and not by the instance.
 func instanceOfPod(_ context.Context, pod client.Object) []reconcile.Request {
-	labels := pod.GetLabels()
+	return instanceOf(pod)
+}
+
+// instanceOfCertificateSecret finds the instance whose certificate cert-manager
+// has written. cert-manager labels the Secret, but does not make it an owned one.
+func instanceOfCertificateSecret(_ context.Context, issued client.Object) []reconcile.Request {
+	if issued.GetName() != naming.CertificateSecret(issued.GetLabels()[naming.LabelInstance]) {
+		return nil
+	}
+	return instanceOf(issued)
+}
+
+// instanceOf returns the Redis instance that an object's labels name.
+func instanceOf(object client.Object) []reconcile.Request {
+	labels := object.GetLabels()
 	name := labels[naming.LabelInstance]
 	if name == "" || labels[naming.LabelEngine] != string(instancespec.EngineRedis) {
 		return nil
 	}
-	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.GetNamespace(), Name: name}}}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: object.GetNamespace(), Name: name}}}
 }

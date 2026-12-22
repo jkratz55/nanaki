@@ -15,6 +15,7 @@ import (
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
 	"github.com/jkratz55/nanaki/internal/engine/sentinel"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/secret"
 )
@@ -31,17 +32,21 @@ type observation struct {
 	claims        []corev1.PersistentVolumeClaim
 	cluster       sentinel.Cluster // how to reach the pods
 	roles         sentinel.View
+
+	hasCertManager bool
+	certificate    *foreignapi.Certificate // nil if there is none
 }
 
 // observer finds out how an instance is doing.
 type observer struct {
-	lookup        lookup
-	engine        engine
-	clusterDomain string
+	lookup         lookup
+	engine         engine
+	clusterDomain  string
+	hasCertManager bool
 }
 
 func (o *observer) observe(ctx context.Context, instance *v1alpha1.RedisInstance) (observation, error) {
-	result := observation{clusterDomain: o.clusterDomain}
+	result := observation{clusterDomain: o.clusterDomain, hasCertManager: o.hasCertManager}
 	var err error
 	if result.statefulSet, err = o.lookup.statefulSet(ctx, instance); err != nil {
 		return observation{}, err
@@ -60,6 +65,11 @@ func (o *observer) observe(ctx context.Context, instance *v1alpha1.RedisInstance
 	slices.SortFunc(result.pods, func(a, b corev1.Pod) int { return cmp.Compare(naming.PodOrdinal(a.Name), naming.PodOrdinal(b.Name)) })
 	if result.claims, err = o.lookup.dataVolumeClaims(ctx, instance, int(instance.Spec.Replicas)); err != nil {
 		return observation{}, err
+	}
+	if instance.Spec.TLS != nil && o.hasCertManager {
+		if result.certificate, err = o.lookup.certificate(ctx, instance); err != nil {
+			return observation{}, err
+		}
 	}
 	if result.cluster, err = o.cluster(ctx, instance, result.pods); err != nil {
 		return observation{}, err
