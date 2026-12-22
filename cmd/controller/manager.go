@@ -74,7 +74,7 @@ func newManager(options options, controllerConfig config.ControllerConfig, level
 	}
 	recorder := manager.GetEventRecorder(name)
 	instances := redisinstance.NewReconciler(redisinstance.Dependencies{
-		Client: manager.GetClient(), Builder: chart.NewBuilder(embedded, options.namespace), Config: controllerConfig,
+		Client: manager.GetClient(), Live: manager.GetAPIReader(), Builder: chart.NewBuilder(embedded, options.namespace), Config: controllerConfig,
 		Capabilities: capabilities, Recorder: recorder, Metrics: metrics.Registry, Clock: clock.System{}, Logger: logger,
 	})
 	if err := instances.SetupWithManager(manager); err != nil {

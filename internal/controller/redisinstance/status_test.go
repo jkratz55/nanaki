@@ -132,6 +132,20 @@ func TestSummarise_NamesTheProblem(t *testing.T) {
 			},
 			reason: "InProgress", phase: v1alpha1.PhaseUpdating,
 		},
+		"a stalled rollout": {
+			change: func(i *v1alpha1.RedisInstance, o *observation) {
+				wasReady(i, o)
+				i.Status.Rollout = &v1alpha1.RolloutStatus{State: v1alpha1.RolloutStalled, Message: "pod 2 is not ready"}
+			},
+			reason: "Stalled", phase: v1alpha1.PhaseDegraded,
+		},
+		"scaling down": {
+			change: func(i *v1alpha1.RedisInstance, o *observation) {
+				wasReady(i, o)
+				setCondition(i, v1alpha1.ConditionReconciled, metav1.ConditionFalse, reasonScalingDown, "")
+			},
+			reason: reasonScalingDown, phase: v1alpha1.PhaseUpdating,
+		},
 		"no master, new": {
 			change: func(_ *v1alpha1.RedisInstance, o *observation) { o.roles = sentinel.View{} },
 			reason: "NoMaster", phase: v1alpha1.PhaseProvisioning,

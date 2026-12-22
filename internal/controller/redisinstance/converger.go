@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -28,6 +29,7 @@ const (
 	reasonInvalidSpec       = "InvalidSpec"
 	reasonRenderFailed      = "RenderFailed"
 	reasonStaleVolumesFound = "StaleVolumesFound"
+	reasonScalingDown       = "ScalingDown"
 )
 
 // halt ends converging without being a failure that trying again soon could fix.
@@ -35,7 +37,8 @@ const (
 type halt struct {
 	reason     string
 	message    string
-	needsHuman bool // nothing will change until someone acts
+	needsHuman bool          // nothing will change until someone acts
+	retryAfter time.Duration // if it differs from the usual interval
 }
 
 func (h *halt) Error() string { return h.message }
@@ -46,6 +49,7 @@ type converger struct {
 	lookup       lookup
 	builder      *chart.Builder
 	applier      *apply.Applier
+	scaler       *scaler
 	config       config.ControllerConfig
 	capabilities chart.Capabilities
 }
@@ -75,6 +79,9 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 	if instance.Spec.TLS != nil {
 		// Serving plain text instead would be worse than not serving at all.
 		return &halt{reason: "WaitingForCertificate", needsHuman: true, message: "TLS is not implemented yet"}
+	}
+	if err := c.scaler.prepare(ctx, instance, statefulSet); err != nil {
+		return err
 	}
 	objects, err := c.builder.Build(ctx, chart.ValuesInput{
 		Instance:             instance,

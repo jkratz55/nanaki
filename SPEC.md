@@ -1875,41 +1875,44 @@ Package `internal/controller/rollout`. Because the StatefulSet uses `OnDelete` (
 The manager is a **pure decision function** plus a thin executor:
 
 ```go
-// Snapshot is the complete observed state the decision needs. It is built
-// fresh on every reconcile from the API server and from Redis/Sentinel.
+// Snapshot is everything a decision depends on. It is built fresh on every
+// reconcile from the API server and from Redis and Sentinel.
 type Snapshot struct {
-    DesiredReplicas    int32
-    Generation         int64       // StatefulSet.metadata.generation
-    ObservedGeneration int64       // StatefulSet.status.observedGeneration
-    UpdateRevision     string      // StatefulSet.status.updateRevision
-    Pods               []PodState  // one per existing pod, by ordinal
-    Master             *MasterView // nil when Sentinels do not agree
-    MastersReported    int         // reachable pods whose own role is "master"
     Now                time.Time
-    StepStartedAt      time.Time   // status.rollout.stepStartedAt, zero if none
+    DesiredReplicas    int
+    Generation         int64  // of the StatefulSet
+    ObservedGeneration int64  // of the StatefulSet
+    UpdateRevision     string // of the StatefulSet
+    Pods               []Pod  // those that exist
+    Elected            string // the pod most Sentinels take for the master, or ""
+    Master             string // the pod that is the master beyond doubt, or ""
+    MastersReported    int    // pods that call themselves master
+    WasReady           bool   // status.firstReadyAt is set
+    Current            Step   // from status.rollout: name, pod, since when, stalled
 }
 
-type PodState struct {
-    Name            string
-    Ordinal         int
-    UID             types.UID
-    Revision        string  // label controller-revision-hash
-    Ready           bool
-    Terminating     bool
-    Role            string  // "master" | "replica" | "" (unreachable)
-    LinkUp          bool    // replica: master_link_status == up && master_sync_in_progress == 0
-    ReplOffset      int64
+type Pod struct {
+    Name         string
+    UID          types.UID
+    Ordinal      int
+    Revision     string // label controller-revision-hash
+    Ready        bool
+    UnreadySince time.Time
+    Terminating  bool
+    Replication  redisconn.Replication // role, link, offset; zero if the pod does not answer
 }
 
 // Decide returns the single next action. It never performs I/O.
-func Decide(s Snapshot, cfg Config) Action
+func Decide(s Snapshot, limits Limits) Action
 ```
 
-`Action` is one of: `None` (rollout complete), `Wait{Reason}`, `DeletePod{Name, UID}`, `Failover{OldMaster}`, `Stall{Reason}`.
+A pod is *in sync* when it is the master, or a replica whose link is up and whose first copy has finished.
+
+`Action` is one of `None` (no rollout, or complete), `Wait`, `DeletePod` (with the UID as a precondition), `Failover` and `Stall`. Each except `None` names its step (`WaitingForStatefulSet`, `WaitingForPods`, `WaitingForPod`, `WaitingForSingleMaster`, `WaitingForMaster`, `WaitingForReplica`, `ReplacingPod`, `FailingOver`), the pod it concerns, and a message.
 
 The executor performs the action and returns; the reconciler requeues after 5 seconds. Nothing but `status.rollout` (informational) is persisted, so a Controller restart at any point is safe: the next reconcile observes the cluster and decides again.
 
-**Two timestamps.** `status.rollout.startedAt` is set once, when a rollout begins (the first decision other than `None` while no rollout is recorded), and is what the duration metric and the UI use. `status.rollout.stepStartedAt` is reset by the executor whenever the `(step, pod)` pair it is about to record differs from the stored one. Every timeout below is measured from `stepStartedAt`. Measuring them from the rollout start would stall a healthy five-pod rollout on its fourth pod.
+**Two timestamps.** `status.rollout.startedAt` is set once, when a rollout begins (the first decision other than `None` **with an outdated pod**; a new instance whose pods are still starting has no rollout), and is what the duration metric and the UI use. `status.rollout.stepStartedAt` is reset by the executor whenever the `(step, pod)` pair it is about to record differs from the stored one. Every timeout below is measured from `stepStartedAt`, **and applies only if the recorded step and pod are those now decided on**: otherwise a pod that took nine minutes to start would make the next step, with a limit of one minute, stall at once. Measuring them from the rollout start would stall a healthy five-pod rollout on its fourth pod.
 
 #### 8.7.2 Decision rules
 
@@ -1918,15 +1921,16 @@ Evaluated top to bottom; the first match is returned. "Outdated" means `Revision
 | # | Condition | Action |
 |---|---|---|
 | 0 | `ObservedGeneration < Generation`, or `UpdateRevision` is empty | `Wait{"statefulset controller has not observed the latest spec"}`. Without this rule, the reconcile that has just applied a new pod template still sees the previous `updateRevision`, finds no outdated pod, and would report the rollout complete before it began. |
-| 1 | No pod is outdated | `None` |
+| 1 | No pod is outdated, and either no rollout is recorded, or the right number of pods exists and all are Ready and in sync | `None`. The second half keeps the rollout open until the last pod is back. |
+| 1a | Pods are missing, none is `Terminating`, and an outdated pod is not Ready, and either the instance was never ready, or that pod is not (and is not taken for) the master and has been unready for a minute | `DeletePod` that pod. With `OrderedReady` Kubernetes creates no further pods while an earlier one is not Ready, and with `OnDelete` it never replaces that one. Without this rule, correcting a wrong image or too little memory on a new or growing instance would have no effect. |
 | 2 | `len(Pods) != DesiredReplicas` (the StatefulSet is scaling, or a deleted pod has not been recreated yet) | `Wait{"waiting for pods"}`; becomes `Stall` once `Now - StepStartedAt > podReadyTimeout` |
 | 3 | `MastersReported > 1` | `Wait{"more than one pod reports itself as master"}`; becomes `Stall` after `failoverTimeout`. Nothing is deleted while the instance may be split-brained, because one of those pods may hold the only copy of recent writes. The chart's split-brain sidecar resolves the condition and the rollout then resumes. |
-| 4 | Any pod is `Terminating`, or any **up-to-date** pod is not Ready, or any up-to-date replica has `LinkUp == false` | `Wait{"pod <name> not ready"}`; becomes `Stall` once `Now - StepStartedAt > podReadyTimeout` |
-| 5 | An outdated pod is not Ready, is not `Master`, and does not itself report role `master` | `DeletePod` that pod. If several, the highest ordinal first. It is already not serving, so replacing it is the lowest-risk action, and it is what recovers a pod stuck on a bad earlier revision. The master is excluded on purpose: a master that is only failing its readiness probe (a slow fork, probe jitter) is still accepting writes and must be handed over, not deleted. |
+| 4 | Any pod is `Terminating`, or any **up-to-date** pod is not Ready, or any up-to-date pod is not in sync (which includes one that does not answer) | `Wait{"pod <name> not ready"}`; becomes `Stall` once `Now - StepStartedAt > podReadyTimeout` |
+| 5 | An outdated pod is not Ready, is neither `Master` nor `Elected`, and does not itself report role `master` | `DeletePod` that pod. If several, those not in sync first, then the highest ordinal. It is already not serving, so replacing it is the lowest-risk action, and it is what recovers a pod stuck on a bad earlier revision. The master is excluded on purpose: a master that is only failing its readiness probe (a slow fork, probe jitter) is still accepting writes and must be handed over, not deleted. |
 | 6 | `Master == nil` | `Wait{"no sentinel majority"}`; becomes `Stall` after `failoverTimeout` |
-| 7 | At least one outdated pod is not the master | `DeletePod` the outdated non-master pod with the highest ordinal |
-| 8 | Only the master is outdated, and at least one up-to-date replica has `LinkUp` | `Failover{OldMaster: master}` |
-| 9 | Only the master is outdated, no replica has `LinkUp` | `Wait{"no healthy replica"}`; `Stall` after `podReadyTimeout` |
+| 7 | At least one outdated pod is not the master | `DeletePod` one of them: those not in sync first, since they add no redundancy, then the highest ordinal |
+| 8 | Only the master is outdated, and at least one replica is Ready and in sync | `Failover` away from it. If the last attempt failed, `Stall` until `stallRetryInterval` has passed since: every attempt makes writing clients wait. |
+| 9 | Only the master is outdated, no replica is Ready and in sync | `Wait{"no replica can take over"}`; `Stall` after `podReadyTimeout` |
 
 After a successful `Failover`, the old master is an outdated **non-master** pod, so rule 7 deletes it on the next pass. Rule 4 guarantees that at most one pod is unavailable at a time.
 
@@ -1941,7 +1945,7 @@ After a successful `Failover`, the old master is an outdated **non-master** pod,
 
 `internal/engine/sentinel` and `internal/engine/redisconn` provide the engine access:
 
-- **StatefulSet**: `Generation`, `ObservedGeneration` and `UpdateRevision` are read from the live object in the same reconcile, after step 12 has applied it.
+- **StatefulSet and pods** are read from the API server and not from the cache, in the same reconcile, after step 12 has applied the StatefulSet. A cached copy could still be the one from before the change, in which generation and observed generation agree and no pod is outdated.
 - **Pods**: list pods with labels `nanaki.jkratz55.github.io/instance=<name>`, `nanaki.jkratz55.github.io/component=redis`. Ordinal from the pod name suffix.
 - **Role, link, offset**: for each pod with an IP, connect to `<podIP>:6379` (plaintext, password from the credentials Secret; try `password`, then `previous-password`), run `INFO replication`. Per-pod timeout 2 seconds. An unreachable pod has `Role == ""`. `MastersReported` is the number of pods whose `Role` is `master`.
 - **Master**: for each pod, connect to Sentinel at `<podIP>:26379` and run `SENTINEL GET-MASTER-ADDR-BY-NAME mymaster`. The returned IP is the ClusterIP of an announce Service; map it to an ordinal by listing Services `<name>-announce-<i>`. `Master` is set only when a strict majority of `DesiredReplicas` Sentinels return the same ordinal, **and** that pod reports `Role == "master"`, **and** `MastersReported == 1`.
@@ -1953,11 +1957,12 @@ After a successful `Failover`, the old master is an outdated **non-master** pod,
 1. `CLIENT PAUSE <clientPauseMs> WRITE` on the old master. Writes block; reads continue.
 2. Poll every 100 ms, up to `catchUpTimeout`, until some replica's `slave_repl_offset` equals the master's `master_repl_offset`. Proceed after the timeout even if not equal (the pause bounds the loss to in-flight replication).
 3. Send `SENTINEL FAILOVER mymaster` to the Sentinel in a pod that is not the old master.
-4. Poll every second, up to `failoverTimeout`, until a majority of Sentinels report a different master.
-5. `CLIENT UNPAUSE` on the old master. Best effort; errors are ignored because the node may already be a replica and the pause expires on its own.
-6. On timeout in step 4: `CLIENT UNPAUSE`, return an error. The decision function will retry on the next pass; after `failoverTimeout` of consecutive failures rule 6 or rule 9 of §8.7.2 stalls.
+4. Poll every 250 ms, up to `failoverTimeout`, until a majority of Sentinels report a different master.
+5. `REPLICAOF` the new master on the old one, **before** the pause ends. Sentinel demotes the old master only at its next check, up to ten seconds later. Without this step it would go on calling itself master, HAProxy would go on sending it clients, and writes it accepted would be lost; in practice `min-replicas-to-write` refused them, which made the outage ten seconds long.
+6. `CLIENT UNPAUSE` on the old master. Best effort; errors are ignored because the node may already be a replica and the pause expires on its own.
+7. On timeout in step 4: `CLIENT UNPAUSE`, return an error. The rollout is recorded as stalled with the error, and rule 8 tries again after `stallRetryInterval`.
 
-Clients connected through HAProxy see writes pause for roughly one to three seconds and are then routed to the new master. Clients still holding a connection to the old master are disconnected when that pod is deleted in the next step.
+Clients connected through HAProxy cannot write for about four seconds (measured on kind: about one second of pause, then `READONLY` errors until HAProxy notices the new master) and are then routed to the new master. No acknowledged write was lost in that test. Clients still holding a connection to the old master are disconnected when that pod is deleted in the next step.
 
 #### 8.7.5 What triggers a rollout
 
@@ -1971,17 +1976,20 @@ Scale-down is the one change in which pods disappear without the rollout manager
 
 **Pre-step, before anything is applied.** It works from the pods that exist, never from the StatefulSet's replica count, because the StatefulSet can be briefly absent during a volume expansion (§8.8). A pod is *doomed* when its ordinal is `≥ spec.replicas`.
 
-1. On every doomed pod, `CONFIG SET replica-priority 0`, so that Sentinel will not promote it.
-2. If the current master is doomed, run a coordinated failover (§8.7.4) and requeue. Continue only once the master's ordinal is `< spec.replicas`.
+1. On every doomed pod that answers, `CONFIG SET replica-priority 0`, so that Sentinel will not promote it.
+2. If the current master is doomed, wait until every Sentinel lists those pods with priority 0 (`SENTINEL REPLICAS`). Sentinel asks the replicas only every ten seconds, and a failover before that could promote another doomed pod. Then run a coordinated failover (§8.7.4) and requeue. Continue only once the master's ordinal is `< spec.replicas`. A failed attempt is repeated after `stallRetryInterval`.
+3. If it is unclear which pod is the master, wait, unless the instance was never ready.
+
+Meanwhile the instance reports `Reconciled=False/ScalingDown` and phase `Updating`. The pre-step is skipped once the StatefulSet has the lower replica count. While more pods exist than desired, majorities are counted against the pods that exist, because all their Sentinels still vote. If the scale-down is withdrawn during the pre-step, the pods keep priority 0 until their next restart.
 
 Only then is the StatefulSet with fewer replicas applied. The replica-count change alters Sentinel configuration, so a full rollout of the remaining pods follows.
 
 **Clean-up, after the doomed pods are gone.**
 
 1. For each ordinal `i ≥ spec.replicas` that no longer has a pod, delete `Service/<name>-announce-<i>` and PVC `data-<name>-server-<i>`. Announce Services are deliberately **not** removed by the inventory prune in step 12: at that point the doomed pods can still be terminating, and their announce address must stay valid until they are gone.
-2. **Reset stale Sentinel membership.** Sentinel never forgets a removed replica or Sentinel on its own, and keeps counting the removed ones toward the majority it needs to authorise a failover. Whenever the instance is otherwise stable (no rollout in progress, all pods Ready) and some Sentinel's `SENTINEL MASTER mymaster` reports `num-slaves` or `num-other-sentinels` greater than `spec.replicas - 1`, run `SENTINEL RESET mymaster` on that Sentinel. Reset one Sentinel at a time and wait (up to 30 seconds) until it again reports exactly `spec.replicas - 1` replicas and `spec.replicas - 1` other Sentinels before moving to the next. The check is stateless, so it also repairs membership left stale by anything other than a Nanaki scale-down.
+2. **Reset stale Sentinel membership.** Sentinel never forgets a removed replica or Sentinel on its own, and keeps counting the removed ones toward the majority it needs to authorise a failover. Whenever the instance is otherwise stable (no rollout in progress, all pods Ready) and some Sentinel's `SENTINEL MASTER mymaster` reports `num-slaves` or `num-other-sentinels` greater than `spec.replicas - 1`, run `SENTINEL RESET mymaster` on that Sentinel. Reset one Sentinel per reconcile, none while a Sentinel is carrying out a failover (`flags` contains `failover_in_progress`) or while they name different masters, and none while any Sentinel reports fewer than `spec.replicas - 1` replicas or other Sentinels, because it is still finding them again; requeue after 5 seconds until all report exactly that. A Sentinel that is reset in the middle of its own failover names the old master for ever: it already has the new configuration epoch, so it ignores what the others tell it (observed with Redis 8.12). The check is stateless, so it also repairs membership left stale by anything other than a Nanaki scale-down.
 
-**VERIFY** in the e2e scale-down test that after 5 → 3 every remaining Sentinel reports two replicas and two other Sentinels, and that a failover still succeeds.
+Checked by hand on kind: after 5 → 3 with the master on pod 4, every remaining Sentinel reported two replicas and two other Sentinels, and the failover of the rollout that follows succeeded. The e2e suite repeats this.
 
 ### 8.8 Volume expansion
 
@@ -2159,7 +2167,7 @@ For **Dragonfly** there is no Nanaki finalizer on the primary resource: Argo CD 
 
 | Condition | `True` when | `False` reasons |
 |---|---|---|
-| `Reconciled` | All objects for `metadata.generation` were applied | `Paused`, `InvalidSpec`, `RenderFailed`, `ApplyFailed`, `WaitingForCredentials`, `WaitingForCertificate` |
+| `Reconciled` | All objects for `metadata.generation` were applied | `Paused`, `InvalidSpec`, `RenderFailed`, `ApplyFailed`, `WaitingForCredentials`, `WaitingForCertificate`, `ScalingDown` |
 | `CredentialsReady` | The `InstanceCredential` has `SecretReady=True` | `Pending`, `SecretOwnedByOther`, `SecretCorrupt`, `SecretMissing`. (Still `True` during a rotation, with `RotationInProgress` in the message.) |
 | `CertificateReady` | TLS is off (reason `NotRequired`) or the Certificate is Ready | `Issuing`, `CertManagerNotInstalled`, `Failed` |
 | `VolumesReady` | Every PVC is Bound at the requested size | `Pending`, `Expanding`, `ExpansionNotSupported`, `StaleVolumesFound` |
@@ -2178,7 +2186,7 @@ Phase, first match wins:
 | `Updating` | `VolumesReady=False/Expanding`. Checked before `Pending`, because the StatefulSet is absent for a few seconds during an expansion (§8.8) |
 | `Pending` | No StatefulSet exists yet |
 | `Provisioning` | `firstReadyAt` is unset and `Ready` is not True |
-| `Updating` | `RolloutComplete=False/InProgress`, or the HAProxy Deployment is mid-rollout (its `status.observedGeneration` is behind its generation, or `updatedReplicas`, `availableReplicas` and `replicas` are not all equal) |
+| `Updating` | `RolloutComplete=False/InProgress`, or `Reconciled=False/ScalingDown`, or the HAProxy Deployment is mid-rollout (its `status.observedGeneration` is behind its generation, or `updatedReplicas`, `availableReplicas` and `replicas` are not all equal) |
 | `Degraded` | `firstReadyAt` is set and `Ready` is not True (includes a stalled rollout) |
 | `Ready` | `Ready=True` |
 
@@ -2193,8 +2201,8 @@ Prometheus metrics, in addition to controller-runtime's defaults:
 | Metric | Type | Labels |
 |---|---|---|
 | `nanaki_redisinstance_phase` | gauge (1 for the current phase). Exactly one series exists per instance: on every phase change the reconciler deletes the previous label set (`DeleteLabelValues`), and finalization deletes all of the instance's series. Otherwise stale `phase="..."` series would accumulate for ever. | `namespace`, `name`, `phase` |
-| `nanaki_controller_rollout_duration_seconds` | histogram | `result` |
-| `nanaki_controller_failovers_total` | counter | `result` |
+| `nanaki_controller_rollout_duration_seconds` | histogram; completed rollouts only, stalled ones are visible as a phase and an event | none |
+| `nanaki_controller_failovers_total` | counter | `result`: `succeeded`, `failed` |
 | `nanaki_controller_keyvault_requests_total` | counter | `operation`, `result` |
 | `nanaki_controller_chart_info` | gauge (always 1) | `chart_version` |
 

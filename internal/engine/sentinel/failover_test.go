@@ -30,6 +30,9 @@ type fakePod struct {
 	down        bool
 	replication redisconn.Replication
 	vote        int // the ordinal its Sentinel takes for the master
+	membership  Membership
+	unwilling   bool           // the server has priority 0
+	priorities  map[string]int // what its Sentinel knows
 }
 
 func newFakeCluster() *fakeCluster {
@@ -101,10 +104,15 @@ func (c fakeConnection) ResumeWrites(ctx context.Context) error {
 	return nil
 }
 
-func (c fakeConnection) MasterHost(context.Context) (string, error) {
+func (c fakeConnection) Follow(_ context.Context, master Address) error {
+	c.cluster.record("%d follows %s:%s", c.ordinal, master.Host, master.Port)
+	return nil
+}
+
+func (c fakeConnection) MasterAddress(context.Context) (Address, error) {
 	c.cluster.mu.Lock()
 	defer c.cluster.mu.Unlock()
-	return announced(c.cluster.pods[c.ordinal].vote), nil
+	return Address{Host: announced(c.cluster.pods[c.ordinal].vote), Port: "6379"}, nil
 }
 
 func (c fakeConnection) StartFailover(context.Context) error {
@@ -122,16 +130,34 @@ func (c fakeConnection) StartFailover(context.Context) error {
 	return nil
 }
 
+func (c fakeConnection) PreventPromotion(context.Context) error {
+	c.cluster.pods[c.ordinal].unwilling = true
+	return nil
+}
+
+func (c fakeConnection) Priorities(context.Context) (map[string]int, error) {
+	return c.cluster.pods[c.ordinal].priorities, nil
+}
+
+func (c fakeConnection) Membership(context.Context) (Membership, error) {
+	return c.cluster.pods[c.ordinal].membership, nil
+}
+
+func (c fakeConnection) Reset(context.Context) error {
+	c.cluster.record("reset %d", c.ordinal)
+	return nil
+}
+
 func (fakeConnection) Close() error { return nil }
 
 func TestCoordinatedFailover_PausesOnlyAsLongAsNecessary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fake := newFakeCluster()
-		fake.failoverTakes = 1500 * time.Millisecond
+		fake.failoverTakes = 1400 * time.Millisecond
 		started := time.Now()
 		require.NoError(t, coordinatedFailover(t.Context(), fake, fake.cluster(), Member{Ordinal: 0}, testLimits))
-		assert.Equal(t, []string{"pause 0 for 15s", "failover through 1", "resume 0"}, fake.log)
-		assert.Equal(t, 2*time.Second, time.Since(started))
+		assert.Equal(t, []string{"pause 0 for 15s", "failover through 1", "0 follows 10.0.0.1:6379", "resume 0"}, fake.log)
+		assert.Equal(t, 1500*time.Millisecond, time.Since(started))
 	})
 }
 

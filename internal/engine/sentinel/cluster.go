@@ -33,12 +33,21 @@ type View struct {
 	// Servers has what each Redis server says about itself, by ordinal. A server
 	// that could not be asked is missing.
 	Servers map[int]redisconn.Replication
+	// Elected is the pod that most Sentinels take for the master, or nil. It may
+	// not answer, or not be the master any more.
+	Elected *Member
 	// Master is the pod that is the master beyond doubt, or nil: most Sentinels
 	// name it, it says so itself, and no other pod does.
 	Master *Member
 	// MastersReported is the number of servers that call themselves master.
 	// More than one means that writes are being accepted in two places.
 	MastersReported int
+}
+
+// Address is where the pods of an instance reach one of its servers.
+type Address struct {
+	Host string
+	Port string
 }
 
 // connector opens connections. Tests replace it.
@@ -51,12 +60,17 @@ type serverConnection interface {
 	Replication(ctx context.Context) (redisconn.Replication, error)
 	PauseWrites(ctx context.Context, duration time.Duration) error
 	ResumeWrites(ctx context.Context) error
+	Follow(ctx context.Context, master Address) error
+	PreventPromotion(ctx context.Context) error
 	Close() error
 }
 
 type sentinelConnection interface {
-	MasterHost(ctx context.Context) (string, error)
+	MasterAddress(ctx context.Context) (Address, error)
 	StartFailover(ctx context.Context) error
+	Priorities(ctx context.Context) (map[string]int, error)
+	Membership(ctx context.Context) (Membership, error)
+	Reset(ctx context.Context) error
 	Close() error
 }
 
@@ -104,13 +118,16 @@ func observe(ctx context.Context, connect connector, cluster Cluster) View {
 		}
 	}
 	elected, ok := majority(votes, cluster.Replicas)
-	if !ok || view.MastersReported != 1 || view.Servers[elected].Role != redisconn.RoleMaster {
+	if !ok {
 		return view
 	}
 	for _, member := range cluster.Members {
 		if member.Ordinal == elected {
-			view.Master = &member
+			view.Elected = &member
 		}
+	}
+	if view.MastersReported == 1 && view.Servers[elected].Role == redisconn.RoleMaster {
+		view.Master = view.Elected
 	}
 	return view
 }
@@ -133,34 +150,39 @@ func askServer(ctx context.Context, connect connector, cluster Cluster, member M
 // askSentinels returns the ordinals of the masters the Sentinels name. Sentinels
 // that do not answer, or name a host nobody knows, have no vote.
 func askSentinels(ctx context.Context, connect connector, cluster Cluster) []int {
-	hosts := make([]string, len(cluster.Members))
-	var group sync.WaitGroup
-	for i, member := range cluster.Members {
-		group.Go(func() { hosts[i] = askSentinel(ctx, connect, cluster, member) })
-	}
-	group.Wait()
 	var votes []int
-	for _, host := range hosts {
-		if ordinal, known := cluster.Announced[host]; known {
+	for _, address := range masterAddresses(ctx, connect, cluster) {
+		if ordinal, known := cluster.Announced[address.Host]; known {
 			votes = append(votes, ordinal)
 		}
 	}
 	return votes
 }
 
-func askSentinel(ctx context.Context, connect connector, cluster Cluster, member Member) (host string) {
+// masterAddresses returns what each Sentinel says, or zero values.
+func masterAddresses(ctx context.Context, connect connector, cluster Cluster) []Address {
+	addresses := make([]Address, len(cluster.Members))
+	var group sync.WaitGroup
+	for i, member := range cluster.Members {
+		group.Go(func() { addresses[i] = askSentinel(ctx, connect, cluster, member) })
+	}
+	group.Wait()
+	return addresses
+}
+
+func askSentinel(ctx context.Context, connect connector, cluster Cluster, member Member) Address {
 	ctx, cancel := context.WithTimeout(ctx, cluster.Timeout)
 	defer cancel()
 	connection, err := connect.openSentinel(ctx, cluster, member)
 	if err != nil {
-		return ""
+		return Address{}
 	}
 	defer func() { _ = connection.Close() }() // Nothing was written.
-	host, err = connection.MasterHost(ctx)
+	address, err := connection.MasterAddress(ctx)
 	if err != nil {
-		return ""
+		return Address{}
 	}
-	return host
+	return address
 }
 
 // majority returns the ordinal named by more than half of the pods there should

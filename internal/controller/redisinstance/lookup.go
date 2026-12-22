@@ -15,14 +15,17 @@ import (
 
 // lookup reads the objects of an instance.
 type lookup struct {
-	client client.Reader
+	client client.Reader // may be behind by a moment
+	// live is for the StatefulSet and the pods. Right after a change, an old copy
+	// would look as if the change had already reached every pod.
+	live client.Reader
 }
 
 // statefulSet returns the instance's StatefulSet, or nil if there is none.
 func (l lookup) statefulSet(ctx context.Context, instance *v1alpha1.RedisInstance) (*appsv1.StatefulSet, error) {
 	result := &appsv1.StatefulSet{}
 	key := client.ObjectKey{Namespace: instance.Namespace, Name: naming.RedisStatefulSet(instance.Name)}
-	if err := l.client.Get(ctx, key, result); err != nil {
+	if err := l.live.Get(ctx, key, result); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
@@ -58,7 +61,7 @@ func (l lookup) pods(ctx context.Context, instance *v1alpha1.RedisInstance, comp
 		labels[naming.LabelComponent] = component
 	}
 	list := &corev1.PodList{}
-	if err := l.client.List(ctx, list, client.InNamespace(instance.Namespace), labels); err != nil {
+	if err := l.live.List(ctx, list, client.InNamespace(instance.Namespace), labels); err != nil {
 		return nil, fmt.Errorf("list the pods: %w", err)
 	}
 	return list.Items, nil

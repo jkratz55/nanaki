@@ -31,17 +31,14 @@ func TestConnection_WorksWithRealSentinels(t *testing.T) {
 		t.Cleanup(func() { assert.NoError(t, connection.Close()) })
 		return connection
 	}
-	complete := Membership{Replicas: 2, OtherSentinels: 2}
-	hasFoundEverything := func(ordinal int) {
-		connection := sentinel(ordinal)
+	// Every Sentinel knows everybody, agrees on the master, and is at rest.
+	settle := func() {
 		require.Eventually(t, func() bool {
-			membership, err := connection.Membership(t.Context())
-			return err == nil && membership == complete
+			busy, err := ResetStaleMembership(t.Context(), cluster)
+			return assert.NoError(t, err) && !busy
 		}, time.Minute, 200*time.Millisecond)
 	}
-	for i := range set.Sentinels {
-		hasFoundEverything(i)
-	}
+	settle()
 
 	view := Observe(t.Context(), cluster)
 	require.NotNil(t, view.Master)
@@ -51,13 +48,28 @@ func TestConnection_WorksWithRealSentinels(t *testing.T) {
 
 	limits := FailoverLimits{PauseWrites: 15 * time.Second, CatchUp: 5 * time.Second, Failover: 30 * time.Second}
 	require.NoError(t, CoordinatedFailover(t.Context(), cluster, *view.Master, limits))
-	require.Eventually(t, func() bool {
-		view = Observe(t.Context(), cluster)
-		return view.Master != nil && view.Servers[0].Role == redisconn.RoleReplica
-	}, 30*time.Second, 200*time.Millisecond, "the old master follows the new one")
+	view = Observe(t.Context(), cluster)
+	assert.Equal(t, redisconn.RoleReplica, view.Servers[0].Role, "the old master must not accept writes any more")
+	assert.Equal(t, 1, view.MastersReported)
+	require.NotNil(t, view.Master)
 	assert.NotEqual(t, 0, view.Master.Ordinal)
 
+	// Every remaining replica but one is ruled out, so there is only one choice.
+	willing := (view.Master.Ordinal + 1) % 3
+	unwilling := []Member{*view.Master, cluster.Members[3-willing-view.Master.Ordinal]}
+	require.Eventually(t, func() bool {
+		known, err := PreventPromotion(t.Context(), cluster, unwilling)
+		return assert.NoError(t, err) && known
+	}, 30*time.Second, 500*time.Millisecond)
+	require.NoError(t, CoordinatedFailover(t.Context(), cluster, *view.Master, limits))
+	require.Eventually(t, func() bool {
+		view = Observe(t.Context(), cluster)
+		return view.Master != nil && view.Master.Ordinal == willing
+	}, 30*time.Second, 200*time.Millisecond)
+
 	require.NoError(t, sentinel(0).SetPassword(t.Context(), secret.New(set.Password)))
+	settle()
 	require.NoError(t, sentinel(0).Reset(t.Context()))
-	hasFoundEverything(0)
+	settle()
+	assert.Equal(t, willing, Observe(t.Context(), cluster).Master.Ordinal)
 }

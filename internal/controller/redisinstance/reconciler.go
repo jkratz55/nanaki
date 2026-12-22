@@ -31,7 +31,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/apply"
 	"github.com/jkratz55/nanaki/internal/controller/chart"
 	"github.com/jkratz55/nanaki/internal/controller/config"
-	"github.com/jkratz55/nanaki/internal/engine/sentinel"
+	"github.com/jkratz55/nanaki/internal/controller/rollout"
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/naming"
@@ -48,12 +48,14 @@ const (
 	readyInterval         = time.Minute
 	unreadyInterval       = 10 * time.Second
 	deletionInterval      = 5 * time.Second
+	stepInterval          = 5 * time.Second // between the steps of a rollout
 	conflictRetryInterval = time.Second
 )
 
 // Dependencies is what a Reconciler works with.
 type Dependencies struct {
 	Client       client.Client
+	Live         client.Reader // bypasses the cache of Client
 	Builder      *chart.Builder
 	Config       config.ControllerConfig
 	Capabilities chart.Capabilities
@@ -68,25 +70,44 @@ type Reconciler struct {
 	client     client.Client
 	converger  *converger
 	observer   *observer
+	rollouts   *rollout.Manager
+	scaler     *scaler
 	terminator *terminator
 	recorder   events.EventRecorder
 	metrics    *metrics
 	clock      clock.Clock
 	logger     *zap.Logger
+	stallRetry time.Duration
 }
 
 // NewReconciler returns a Reconciler.
 func NewReconciler(dependencies Dependencies) *Reconciler {
+	return newReconciler(dependencies, sentinelEngine{})
+}
+
+func newReconciler(dependencies Dependencies, engine engine) *Reconciler {
 	kube := dependencies.Client
-	reader := lookup{client: kube}
+	reader := lookup{client: kube, live: dependencies.Live}
 	applier := apply.NewApplier(kube, fieldManager)
+	observer := &observer{lookup: reader, engine: engine, clusterDomain: dependencies.Config.ClusterDomain}
+	rollouts := rollout.NewManager(rollout.Dependencies{
+		Client: kube, Failover: engine.Failover, Config: dependencies.Config.Rollout, Recorder: dependencies.Recorder,
+		Metrics: dependencies.Metrics, Clock: dependencies.Clock, Logger: dependencies.Logger,
+	})
+	scaler := &scaler{
+		client: kube, lookup: reader, observer: observer, applier: applier, engine: engine, rollouts: rollouts,
+		retryInterval: dependencies.Config.Rollout.StallRetryInterval,
+	}
 	return &Reconciler{
 		client: kube,
 		converger: &converger{
-			client: kube, lookup: reader, builder: dependencies.Builder, applier: applier,
+			client: kube, lookup: reader, builder: dependencies.Builder, applier: applier, scaler: scaler,
 			config: dependencies.Config, capabilities: dependencies.Capabilities,
 		},
-		observer:   &observer{lookup: reader, clusterDomain: dependencies.Config.ClusterDomain, observeRoles: sentinel.Observe},
+		observer:   observer,
+		rollouts:   rollouts,
+		scaler:     scaler,
+		stallRetry: dependencies.Config.Rollout.StallRetryInterval,
 		terminator: &terminator{client: kube, lookup: reader, applier: applier},
 		recorder:   dependencies.Recorder,
 		metrics:    newMetrics(dependencies.Metrics, dependencies.Builder.ChartVersion()),
@@ -149,17 +170,52 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha1.RedisInst
 	if err != nil {
 		return ctrl.Result{}, errors.Join(convergeErr, err)
 	}
+	var advanceErr error
+	if convergeErr == nil {
+		advanceErr = r.advance(ctx, instance, observed)
+	}
 	summarise(instance, observed, r.clock.Now())
 	if err := r.saveStatus(ctx, before, instance); err != nil {
 		return ctrl.Result{}, err
 	}
-
-	if _, halted := errors.AsType[*halt](convergeErr); convergeErr != nil && !halted {
-		return ctrl.Result{}, convergeErr
+	r.rollouts.Report(ctx, instance, before.Status.Rollout)
+	if advanceErr != nil {
+		return ctrl.Result{}, advanceErr
 	}
+	isCleaningUp := false
+	if convergeErr == nil {
+		if isCleaningUp, err = r.scaler.cleanUp(ctx, instance, observed); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return r.next(instance, convergeErr, isCleaningUp)
+}
+
+// advance replaces outdated pods, one step at a time.
+func (r *Reconciler) advance(ctx context.Context, instance *v1alpha1.RedisInstance, observed observation) error {
+	if observed.statefulSet == nil {
+		return nil
+	}
+	return r.rollouts.Advance(ctx, instance, rollout.Observation{
+		StatefulSet: observed.statefulSet, Pods: observed.pods, Roles: observed.roles, Cluster: observed.cluster,
+	})
+}
+
+// next says when to look at the instance again.
+func (r *Reconciler) next(instance *v1alpha1.RedisInstance, convergeErr error, isCleaningUp bool) (ctrl.Result, error) {
+	stopped, halted := errors.AsType[*halt](convergeErr)
+	rollout := instance.Status.Rollout
 	switch {
+	case convergeErr != nil && !halted:
+		return ctrl.Result{}, convergeErr
 	case instance.Spec.Paused:
 		return ctrl.Result{}, nil
+	case halted && stopped.retryAfter > 0:
+		return ctrl.Result{RequeueAfter: stopped.retryAfter}, nil
+	case rollout != nil && rollout.State == v1alpha1.RolloutStalled:
+		return ctrl.Result{RequeueAfter: r.stallRetry}, nil
+	case rollout != nil || isCleaningUp:
+		return ctrl.Result{RequeueAfter: stepInterval}, nil
 	case meta.IsStatusConditionTrue(instance.Status.Conditions, v1alpha1.ConditionReady):
 		return ctrl.Result{RequeueAfter: readyInterval}, nil
 	default:

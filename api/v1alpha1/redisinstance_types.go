@@ -291,7 +291,7 @@ const (
 type RolloutStatus struct {
 	State          RolloutState `json:"state"`
 	TargetRevision string       `json:"targetRevision"`
-	// Step is what the rollout is doing, such as "ReplacingReplica".
+	// Step is what the rollout is doing, such as "ReplacingPod".
 	Step string `json:"step"`
 	// Pod is the pod the step concerns, if it concerns one.
 	// +optional

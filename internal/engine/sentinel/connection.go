@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -44,16 +45,16 @@ func Open(ctx context.Context, address, group string, timeout time.Duration) (*C
 	return &Connection{client: client, group: group}, nil
 }
 
-// MasterHost returns the host this Sentinel believes to be the master.
-func (c *Connection) MasterHost(ctx context.Context) (string, error) {
+// MasterAddress returns the server this Sentinel believes to be the master.
+func (c *Connection) MasterAddress(ctx context.Context) (Address, error) {
 	address, err := c.client.GetMasterAddrByName(ctx, c.group).Result()
 	if err != nil {
-		return "", fmt.Errorf("SENTINEL GET-MASTER-ADDR-BY-NAME: %w", err)
+		return Address{}, fmt.Errorf("SENTINEL GET-MASTER-ADDR-BY-NAME: %w", err)
 	}
 	if len(address) != 2 {
-		return "", errors.New("the Sentinel does not know the group")
+		return Address{}, errors.New("the Sentinel does not know the group")
 	}
-	return address[0], nil
+	return Address{Host: address[0], Port: address[1]}, nil
 }
 
 // StartFailover asks the Sentinel to make a replica the master. It returns before
@@ -69,11 +70,30 @@ func (c *Connection) StartFailover(ctx context.Context) error {
 	return nil
 }
 
+// Priorities returns how willing the Sentinel is to promote each replica, by
+// host. It never promotes one with priority 0. The Sentinel asks the replicas
+// every ten seconds, so a change takes that long to show.
+func (c *Connection) Priorities(ctx context.Context) (map[string]int, error) {
+	replicas, err := c.client.Replicas(ctx, c.group).Result()
+	if err != nil {
+		return nil, fmt.Errorf("SENTINEL REPLICAS: %w", err)
+	}
+	priorities := map[string]int{}
+	for _, replica := range replicas {
+		if priorities[replica["ip"]], err = strconv.Atoi(replica["slave-priority"]); err != nil {
+			return nil, fmt.Errorf("SENTINEL REPLICAS: %w", err)
+		}
+	}
+	return priorities, nil
+}
+
 // Membership says how many other servers and Sentinels a Sentinel knows. It keeps
 // counting those that were removed.
 type Membership struct {
 	Replicas       int
 	OtherSentinels int
+	Master         Address
+	FailingOver    bool // the Sentinel is carrying out a failover
 }
 
 // Membership returns what the Sentinel knows about the group.
@@ -90,11 +110,17 @@ func (c *Connection) Membership(ctx context.Context) (Membership, error) {
 	if err != nil {
 		return Membership{}, fmt.Errorf("SENTINEL MASTER: %w", err)
 	}
-	return Membership{Replicas: replicas, OtherSentinels: sentinels}, nil
+	return Membership{
+		Replicas: replicas, OtherSentinels: sentinels,
+		Master:      Address{Host: master["ip"], Port: master["port"]},
+		FailingOver: strings.Contains(master["flags"], "failover_in_progress"),
+	}, nil
 }
 
 // Reset makes the Sentinel forget every replica and Sentinel and discover them
-// again, which takes it a few seconds.
+// again, which takes it a few seconds. It must not be carrying out a failover: it
+// would take the old master for the master for ever, because it believes to know
+// already what the others tell it.
 func (c *Connection) Reset(ctx context.Context) error {
 	if err := c.client.Reset(ctx, c.group).Err(); err != nil {
 		return fmt.Errorf("SENTINEL RESET: %w", err)
@@ -136,6 +162,24 @@ func (s server) PauseWrites(ctx context.Context, duration time.Duration) error {
 
 func (s server) ResumeWrites(ctx context.Context) error {
 	return s.client.Do(ctx, "CLIENT", "UNPAUSE").Err()
+}
+
+// Follow makes the server a replica of another. Its writing clients, including
+// those a pause holds back, get an error instead of an answer that is worth nothing.
+func (s server) Follow(ctx context.Context, master Address) error {
+	if err := s.client.Do(ctx, "REPLICAOF", master.Host, master.Port).Err(); err != nil {
+		return fmt.Errorf("REPLICAOF: %w", err)
+	}
+	return nil
+}
+
+// PreventPromotion tells the Sentinels never to make this server the master. It
+// lasts until the server is restarted.
+func (s server) PreventPromotion(ctx context.Context) error {
+	if err := s.client.ConfigSet(ctx, "replica-priority", "0").Err(); err != nil {
+		return fmt.Errorf("CONFIG SET replica-priority: %w", err)
+	}
+	return nil
 }
 
 func (s server) Close() error { return s.client.Close() }

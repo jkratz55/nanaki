@@ -1,8 +1,8 @@
 package redisinstance
 
 import (
-	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +29,6 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/chart"
 	"github.com/jkratz55/nanaki/internal/controller/config"
 	"github.com/jkratz55/nanaki/internal/controller/credential"
-	"github.com/jkratz55/nanaki/internal/engine/redisconn"
 	"github.com/jkratz55/nanaki/internal/engine/sentinel"
 	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/testutil/kubetest"
@@ -45,8 +44,7 @@ type fixture struct {
 	reconciler *Reconciler
 	credential *credential.Reconciler
 	events     chan string
-	cluster    sentinel.Cluster // what the last observation asked for
-	roles      sentinel.View    // the answer
+	engine     *fakeEngine
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -60,16 +58,12 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, err)
 	recorder := events.NewFakeRecorder(100)
 	logger := zaptest.NewLogger(t)
-	f := &fixture{kube: kube, events: recorder.Events, credential: credential.NewReconciler(kube, kube, recorder, logger)}
-	f.reconciler = NewReconciler(Dependencies{
-		Client: kube, Builder: chart.NewBuilder(embedded, "nanaki-system"), Config: config.Default(),
+	f := &fixture{kube: kube, events: recorder.Events, engine: &fakeEngine{}, credential: credential.NewReconciler(kube, kube, recorder, logger)}
+	f.reconciler = newReconciler(Dependencies{
+		Client: kube, Live: kube, Builder: chart.NewBuilder(embedded, "nanaki-system"), Config: config.Default(),
 		Capabilities: chart.Capabilities{KubeVersion: "v1.37.0"},
 		Recorder:     recorder, Metrics: prometheus.NewRegistry(), Clock: clock.NewFake(testTime), Logger: logger,
-	})
-	f.reconciler.observer.observeRoles = func(_ context.Context, cluster sentinel.Cluster) sentinel.View {
-		f.cluster = cluster
-		return f.roles
-	}
+	}, f.engine)
 	return f
 }
 
@@ -129,6 +123,8 @@ func TestReconciler_Reconcile(t *testing.T) {
 	t.Run("creates everything", func(t *testing.T) { testCreates(t, f) })
 	t.Run("becomes ready", func(t *testing.T) { testBecomesReady(t, f) })
 	t.Run("undoes drift and prunes", func(t *testing.T) { testDriftAndPrune(t, f) })
+	t.Run("restarts", func(t *testing.T) { testRestart(t, f) })
+	t.Run("scales down", func(t *testing.T) { testScaleDown(t, f) })
 	t.Run("refuses invalid specs", func(t *testing.T) { testInvalidSpecs(t, f) })
 	t.Run("refuses the volumes of an earlier instance", func(t *testing.T) { testStaleVolumes(t, f) })
 	t.Run("does nothing while paused", func(t *testing.T) { testPaused(t, f) })
@@ -167,34 +163,19 @@ func testCreates(t *testing.T, f *fixture) {
 
 // testBecomesReady plays the part of Kubernetes for the instance "creates".
 func testBecomesReady(t *testing.T, f *fixture) {
-	statefulSet, proxy := &appsv1.StatefulSet{}, &appsv1.Deployment{}
-	require.True(t, f.exists(t, statefulSet, "creates-server"))
-	statefulSet.Status = appsv1.StatefulSetStatus{ObservedGeneration: statefulSet.Generation, UpdateRevision: "r1", Replicas: 3}
-	require.NoError(t, f.kube.Status().Update(t.Context(), statefulSet))
-	require.True(t, f.exists(t, proxy, "creates-haproxy"))
-	proxy.Status = appsv1.DeploymentStatus{
-		ObservedGeneration: proxy.Generation, Replicas: 3, UpdatedReplicas: 3, ReadyReplicas: 3, AvailableReplicas: 3,
-	}
-	require.NoError(t, f.kube.Status().Update(t.Context(), proxy))
-	for ordinal := range 3 {
-		f.createPod(t, "creates", ordinal, statefulSet)
-		f.createClaim(t, "creates", ordinal)
-	}
-	f.roles = sentinel.View{
-		Master: &sentinel.Member{Ordinal: 0}, MastersReported: 1,
-		Servers: map[int]redisconn.Replication{0: {Role: redisconn.RoleMaster}},
-	}
+	f.run(t, "creates", "r1")
+	f.engine.setMaster(0, 3)
 	instance, result := f.reconcile(t, "creates")
 	assertCondition(t, instance, v1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")
 	assert.Equal(t, v1alpha1.PhaseReady, instance.Status.Phase)
 	assert.Equal(t, "creates-server-0", instance.Status.Master.Pod)
 	assert.Equal(t, readyInterval, result.RequeueAfter)
 
-	assert.Len(t, f.cluster.Members, 3)
-	assert.Equal(t, "10.0.0.1:26379", f.cluster.Members[1].SentinelAddress)
-	assert.Len(t, f.cluster.Announced, 3, "Sentinel names the Services, not the pods")
-	assert.Len(t, f.cluster.Passwords, 1)
-	f.roles = sentinel.View{}
+	assert.Len(t, f.engine.cluster.Members, 3)
+	assert.Equal(t, "10.0.0.1:26379", f.engine.cluster.Members[1].SentinelAddress)
+	assert.Len(t, f.engine.cluster.Announced, 3, "Sentinel names the Services, not the pods")
+	assert.Len(t, f.engine.cluster.Passwords, 1)
+	f.engine.roles = sentinel.View{}
 }
 
 func (f *fixture) createPod(t *testing.T, instance string, ordinal int, statefulSet *appsv1.StatefulSet) {
@@ -205,7 +186,8 @@ func (f *fixture) createPod(t *testing.T, instance string, ordinal int, stateful
 		},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "redis", Image: "redis"}}},
 	}
-	pod.Labels[appsv1.ControllerRevisionHashLabelKey] = "r1"
+	pod.Annotations = statefulSet.Spec.Template.Annotations
+	pod.Labels[appsv1.ControllerRevisionHashLabelKey] = statefulSet.Status.UpdateRevision
 	require.NoError(t, f.kube.Create(t.Context(), pod))
 	address := fmt.Sprintf("10.0.0.%d", ordinal)
 	pod.Status = corev1.PodStatus{
@@ -249,6 +231,140 @@ func testDriftAndPrune(t *testing.T, f *fixture) {
 	}
 	assert.False(t, f.exists(t, &networkingv1.NetworkPolicy{}, "drift-redis"))
 	assert.True(t, f.exists(t, &corev1.Service{}, "drift-announce-4"), "pod 4 may still be running")
+}
+
+// run plays the part of Kubernetes: it processes the StatefulSet and creates the
+// pods that are missing.
+func (f *fixture) run(t *testing.T, name, revision string) {
+	t.Helper()
+	statefulSet, proxy := &appsv1.StatefulSet{}, &appsv1.Deployment{}
+	require.True(t, f.exists(t, statefulSet, name+"-server"))
+	statefulSet.Status = appsv1.StatefulSetStatus{ObservedGeneration: statefulSet.Generation, UpdateRevision: revision}
+	require.NoError(t, f.kube.Status().Update(t.Context(), statefulSet))
+	require.True(t, f.exists(t, proxy, name+"-haproxy"))
+	proxy.Status = appsv1.DeploymentStatus{
+		ObservedGeneration: proxy.Generation, Replicas: 3, UpdatedReplicas: 3, ReadyReplicas: 3, AvailableReplicas: 3,
+	}
+	require.NoError(t, f.kube.Status().Update(t.Context(), proxy))
+	for ordinal := range int(*statefulSet.Spec.Replicas) {
+		if !f.exists(t, &corev1.Pod{}, naming.RedisPod(name, ordinal)) {
+			f.createPod(t, name, ordinal, statefulSet)
+		}
+		if !f.exists(t, &corev1.PersistentVolumeClaim{}, naming.RedisDataVolumeClaim(name, ordinal)) {
+			f.createClaim(t, name, ordinal)
+		}
+	}
+}
+
+// drainEvents forgets the events so far and returns their reasons.
+func (f *fixture) drainEvents() []string {
+	var reasons []string
+	for len(f.events) > 0 {
+		reasons = append(reasons, strings.Fields(<-f.events)[1])
+	}
+	return reasons
+}
+
+func testRestart(t *testing.T, f *fixture) {
+	f.create(t, "restarts")
+	f.converge(t, "restarts")
+	f.run(t, "restarts", "r1")
+	f.engine.setMaster(0, 3)
+	instance, _ := f.reconcile(t, "restarts")
+	require.Equal(t, v1alpha1.PhaseReady, instance.Status.Phase)
+	f.drainEvents()
+
+	const requested = "2026-12-21T15:30:00Z"
+	instance.Annotations = map[string]string{naming.AnnotationRestartRequestedAt: requested}
+	require.NoError(t, f.kube.Update(t.Context(), instance))
+	// Kubernetes has not processed the change, so every pod still looks up to date.
+	instance, _ = f.reconcile(t, "restarts")
+	assertCondition(t, instance, v1alpha1.ConditionRolloutComplete, metav1.ConditionFalse, "InProgress")
+	assert.Empty(t, instance.Status.ObservedRestartRequest)
+
+	for _, pod := range []string{"restarts-server-2", "restarts-server-1", "restarts-server-0"} {
+		f.run(t, "restarts", "r2")
+		if pod == "restarts-server-0" {
+			f.reconcile(t, "restarts")
+			assert.Equal(t, []int{0}, f.engine.failedOver, "the master hands over before it is replaced")
+		}
+		instance, result := f.reconcile(t, "restarts")
+		assert.False(t, f.exists(t, &corev1.Pod{}, pod))
+		assert.Equal(t, pod, instance.Status.Rollout.Pod)
+		assert.Equal(t, v1alpha1.PhaseUpdating, instance.Status.Phase)
+		assert.Equal(t, stepInterval, result.RequeueAfter)
+		assert.Empty(t, instance.Status.ObservedRestartRequest)
+	}
+	f.run(t, "restarts", "r2")
+	instance, _ = f.reconcile(t, "restarts")
+	assert.Equal(t, requested, instance.Status.ObservedRestartRequest)
+	assert.Nil(t, instance.Status.Rollout)
+	assert.Equal(t, v1alpha1.PhaseReady, instance.Status.Phase)
+	assert.Equal(t, []string{
+		"PodReplaced", "RolloutStarted", "PodReplaced", "FailoverStarted", "FailoverCompleted", "PodReplaced", "RolloutCompleted",
+	}, f.drainEvents())
+	f.engine.failedOver = nil
+}
+
+func testScaleDown(t *testing.T, f *fixture) {
+	f.create(t, "shrinks", func(i *v1alpha1.RedisInstance) { i.Spec.Replicas = 5 })
+	f.converge(t, "shrinks")
+	f.run(t, "shrinks", "r1")
+	f.engine.setMaster(4, 5)
+	instance, _ := f.reconcile(t, "shrinks")
+	require.Equal(t, v1alpha1.PhaseReady, instance.Status.Phase)
+	replicas := func() int32 {
+		statefulSet := &appsv1.StatefulSet{}
+		require.True(t, f.exists(t, statefulSet, "shrinks-server"))
+		return *statefulSet.Spec.Replicas
+	}
+
+	instance.Spec.Replicas = 3
+	require.NoError(t, f.kube.Update(t.Context(), instance))
+	instance, result := f.reconcile(t, "shrinks")
+	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionFalse, reasonScalingDown)
+	assert.Equal(t, v1alpha1.PhaseUpdating, instance.Status.Phase)
+	assert.Equal(t, stepInterval, result.RequeueAfter)
+	assert.Equal(t, []int{3, 4}, f.engine.unwilling)
+	assert.Empty(t, f.engine.failedOver, "a Sentinel could still choose pod 3")
+	assert.Equal(t, 5, f.engine.cluster.Replicas, "all five Sentinels still vote")
+
+	f.engine.unwillingKnown = true
+	f.engine.setMaster(4, 5)
+	f.reconcile(t, "shrinks")
+	assert.Equal(t, []int{4}, f.engine.failedOver)
+	assert.EqualValues(t, 5, replicas())
+	f.reconcile(t, "shrinks")
+	assert.EqualValues(t, 3, replicas())
+
+	// The pods are still running, and need their addresses until they are gone.
+	f.run(t, "shrinks", "r1")
+	f.reconcile(t, "shrinks")
+	assert.True(t, f.exists(t, &corev1.Service{}, "shrinks-announce-4"))
+	for _, ordinal := range []int{3, 4} {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: naming.RedisPod("shrinks", ordinal)}}
+		require.NoError(t, f.kube.Delete(t.Context(), pod, client.GracePeriodSeconds(0)))
+	}
+	f.engine.setMaster(0, 3)
+	f.engine.isStale = true
+	instance, result = f.reconcile(t, "shrinks")
+	assert.Equal(t, v1alpha1.PhaseReady, instance.Status.Phase)
+	assert.Equal(t, stepInterval, result.RequeueAfter, "the Sentinels still have to forget the pods")
+	for _, ordinal := range []int{3, 4} {
+		assert.False(t, f.exists(t, &corev1.Service{}, naming.RedisAnnounceService("shrinks", ordinal)))
+		claim := &corev1.PersistentVolumeClaim{}
+		assert.True(t, !f.exists(t, claim, naming.RedisDataVolumeClaim("shrinks", ordinal)) || claim.DeletionTimestamp != nil)
+	}
+	assert.True(t, f.exists(t, &corev1.Service{}, "shrinks-announce-2"))
+	claim := &corev1.PersistentVolumeClaim{}
+	require.True(t, f.exists(t, claim, "data-shrinks-server-2"))
+	assert.Nil(t, claim.DeletionTimestamp)
+
+	f.engine.isStale = false
+	_, result = f.reconcile(t, "shrinks")
+	assert.Equal(t, readyInterval, result.RequeueAfter)
+	f.drainEvents()
+	f.engine.roles = sentinel.View{}
 }
 
 func testInvalidSpecs(t *testing.T, f *fixture) {

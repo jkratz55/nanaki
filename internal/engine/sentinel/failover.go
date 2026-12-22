@@ -11,7 +11,7 @@ import (
 
 const (
 	catchUpPollInterval  = 100 * time.Millisecond
-	failoverPollInterval = time.Second
+	failoverPollInterval = 250 * time.Millisecond // clients are waiting
 )
 
 // FailoverLimits are the time limits of a coordinated failover.
@@ -50,7 +50,15 @@ func coordinatedFailover(ctx context.Context, connect connector, cluster Cluster
 	if err := startFailover(ctx, connect, cluster, oldMaster); err != nil {
 		return err
 	}
-	return waitForNewMaster(ctx, connect, cluster, oldMaster, limits.Failover)
+	newMaster, err := waitForNewMaster(ctx, connect, cluster, oldMaster, limits.Failover)
+	if err != nil {
+		return err
+	}
+	// The Sentinels take up to ten seconds to tell the old master. Until then it
+	// would accept writes that are lost when it finally follows. If this fails,
+	// that is what happens, and the failover is still complete.
+	_ = master.Follow(ctx, newMaster)
+	return nil
 }
 
 // waitForCatchUp returns when some replica has everything the master wrote, or
@@ -95,15 +103,28 @@ func startFailover(ctx context.Context, connect connector, cluster Cluster, oldM
 	return fmt.Errorf("no Sentinel started a failover: %w", errors.Join(problems...))
 }
 
-func waitForNewMaster(ctx context.Context, connect connector, cluster Cluster, oldMaster Member, limit time.Duration) error {
-	err := poll(ctx, failoverPollInterval, limit, func(ctx context.Context) bool {
-		elected, ok := majority(askSentinels(ctx, connect, cluster), cluster.Replicas)
-		return ok && elected != oldMaster.Ordinal
+func waitForNewMaster(
+	ctx context.Context, connect connector, cluster Cluster, oldMaster Member, limit time.Duration,
+) (newMaster Address, err error) {
+	err = poll(ctx, failoverPollInterval, limit, func(ctx context.Context) bool {
+		votes := map[Address]int{}
+		for _, address := range masterAddresses(ctx, connect, cluster) {
+			ordinal, known := cluster.Announced[address.Host]
+			if !known || ordinal == oldMaster.Ordinal {
+				continue
+			}
+			votes[address]++
+			if votes[address] > cluster.Replicas/2 {
+				newMaster = address
+				return true
+			}
+		}
+		return false
 	})
 	if err != nil {
-		return fmt.Errorf("the Sentinels did not agree on a new master within %s: %w", limit, err)
+		return Address{}, fmt.Errorf("the Sentinels did not agree on a new master within %s: %w", limit, err)
 	}
-	return nil
+	return newMaster, nil
 }
 
 func others(members []Member, excluded Member) []Member {

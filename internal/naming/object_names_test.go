@@ -45,3 +45,11 @@ func TestServiceDNSNames(t *testing.T) {
 		"orders-cache-haproxy.redis.svc.cluster.local",
 	}, ServiceDNSNames(RedisProxy("orders-cache"), "redis", "cluster.local"))
 }
+
+func TestPodOrdinal(t *testing.T) {
+	for name, want := range map[string]int{
+		RedisPod("cache-2", 0): 0, RedisAnnounceService("cache", 6): 6, RedisDataVolumeClaim("cache", 11): 11, "cache-server": -1, "": -1,
+	} {
+		assert.Equal(t, want, PodOrdinal(name), name)
+	}
+}

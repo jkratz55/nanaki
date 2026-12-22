@@ -3,6 +3,7 @@ package naming
 import (
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // SentinelMasterGroup is the name under which Sentinel monitors the master of
@@ -38,6 +39,16 @@ func RedisStatefulSet(instance string) string { return instance + "-server" }
 // RedisPod is the pod with the given ordinal.
 func RedisPod(instance string, ordinal int) string {
 	return RedisStatefulSet(instance) + "-" + strconv.Itoa(ordinal)
+}
+
+// PodOrdinal returns the number at the end of the name of a StatefulSet's pod, or
+// of an object that belongs to one pod. It returns -1 if there is none.
+func PodOrdinal(name string) int {
+	number, err := strconv.Atoi(name[strings.LastIndex(name, "-")+1:])
+	if err != nil {
+		return -1
+	}
+	return number
 }
 
 // RedisDataVolumeClaim is the data volume of the pod with the given ordinal.

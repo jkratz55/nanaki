@@ -616,7 +616,7 @@ spec:
                     - Stalled
                     type: string
                   step:
-                    description: Step is what the rollout is doing, such as "ReplacingReplica".
+                    description: Step is what the rollout is doing, such as "ReplacingPod".
                     type: string
                   stepStartedAt:
                     description: |-

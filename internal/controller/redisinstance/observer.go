@@ -7,7 +7,6 @@ import (
 	"net"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -30,16 +29,15 @@ type observation struct {
 	proxy         *appsv1.Deployment  // nil if there is none
 	pods          []corev1.Pod        // the Redis pods, by ordinal
 	claims        []corev1.PersistentVolumeClaim
+	cluster       sentinel.Cluster // how to reach the pods
 	roles         sentinel.View
 }
 
 // observer finds out how an instance is doing.
 type observer struct {
 	lookup        lookup
+	engine        engine
 	clusterDomain string
-	// observeRoles asks the pods for their roles. Tests replace it, because their
-	// API server has no pods to ask.
-	observeRoles func(ctx context.Context, cluster sentinel.Cluster) sentinel.View
 }
 
 func (o *observer) observe(ctx context.Context, instance *v1alpha1.RedisInstance) (observation, error) {
@@ -59,16 +57,15 @@ func (o *observer) observe(ctx context.Context, instance *v1alpha1.RedisInstance
 	if result.pods, err = o.lookup.pods(ctx, instance, naming.ComponentRedis); err != nil {
 		return observation{}, err
 	}
-	slices.SortFunc(result.pods, func(a, b corev1.Pod) int { return cmp.Compare(ordinal(a.Name), ordinal(b.Name)) })
+	slices.SortFunc(result.pods, func(a, b corev1.Pod) int { return cmp.Compare(naming.PodOrdinal(a.Name), naming.PodOrdinal(b.Name)) })
 	if result.claims, err = o.lookup.dataVolumeClaims(ctx, instance, int(instance.Spec.Replicas)); err != nil {
 		return observation{}, err
 	}
-	cluster, err := o.cluster(ctx, instance, result.pods)
-	if err != nil {
+	if result.cluster, err = o.cluster(ctx, instance, result.pods); err != nil {
 		return observation{}, err
 	}
-	if len(cluster.Members) > 0 {
-		result.roles = o.observeRoles(ctx, cluster)
+	if len(result.cluster.Members) > 0 {
+		result.roles = o.engine.Observe(ctx, result.cluster)
 	}
 	return result, nil
 }
@@ -76,7 +73,7 @@ func (o *observer) observe(ctx context.Context, instance *v1alpha1.RedisInstance
 // cluster describes how to reach the instance's Redis servers and Sentinels.
 func (o *observer) cluster(ctx context.Context, instance *v1alpha1.RedisInstance, pods []corev1.Pod) (sentinel.Cluster, error) {
 	cluster := sentinel.Cluster{
-		Replicas:  int(instance.Spec.Replicas),
+		Replicas:  max(int(instance.Spec.Replicas), len(pods)), // more while scaling down
 		Announced: map[string]int{},
 		Group:     naming.SentinelMasterGroup,
 		Timeout:   podTimeout,
@@ -86,7 +83,7 @@ func (o *observer) cluster(ctx context.Context, instance *v1alpha1.RedisInstance
 			continue
 		}
 		cluster.Members = append(cluster.Members, sentinel.Member{
-			Ordinal:         ordinal(pod.Name),
+			Ordinal:         naming.PodOrdinal(pod.Name),
 			RedisAddress:    net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(naming.PortPrimary)),
 			SentinelAddress: net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(naming.PortSentinel)),
 		})
@@ -98,7 +95,7 @@ func (o *observer) cluster(ctx context.Context, instance *v1alpha1.RedisInstance
 	}
 	for _, service := range services.Items {
 		if isAnnounceService(instance.Name, v1alpha1.InventoryEntry{Kind: "Service", Name: service.Name}) {
-			cluster.Announced[service.Spec.ClusterIP] = ordinal(service.Name)
+			cluster.Announced[service.Spec.ClusterIP] = naming.PodOrdinal(service.Name)
 		}
 	}
 	credentials := &corev1.Secret{}
@@ -112,13 +109,4 @@ func (o *observer) cluster(ctx context.Context, instance *v1alpha1.RedisInstance
 		}
 	}
 	return cluster, nil
-}
-
-// ordinal returns the number at the end of a name, or -1.
-func ordinal(name string) int {
-	number, err := strconv.Atoi(name[strings.LastIndex(name, "-")+1:])
-	if err != nil {
-		return -1
-	}
-	return number
 }

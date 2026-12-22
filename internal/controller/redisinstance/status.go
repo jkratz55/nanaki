@@ -130,8 +130,15 @@ func summariseRollout(instance *v1alpha1.RedisInstance, observed observation) {
 	case status.Replicas != instance.Spec.Replicas:
 		message = "pods are still being removed"
 	}
+	reason := "InProgress"
+	if rollout := status.Rollout; rollout != nil {
+		message = rollout.Message
+		if rollout.State == v1alpha1.RolloutStalled {
+			reason = "Stalled"
+		}
+	}
 	if message != "" {
-		setCondition(instance, v1alpha1.ConditionRolloutComplete, metav1.ConditionFalse, "InProgress", message)
+		setCondition(instance, v1alpha1.ConditionRolloutComplete, metav1.ConditionFalse, reason, message)
 		return
 	}
 	setCondition(instance, v1alpha1.ConditionRolloutComplete, metav1.ConditionTrue, "Complete", "")
@@ -211,7 +218,7 @@ func phase(instance *v1alpha1.RedisInstance, observed observation) v1alpha1.Redi
 		return v1alpha1.PhasePending
 	case instance.Status.FirstReadyAt == nil && !isReady:
 		return v1alpha1.PhaseProvisioning
-	case rollout.Reason == "InProgress" || isRollingOut(observed.proxy):
+	case rollout.Reason == "InProgress" || isScalingDown(instance) || isRollingOut(observed.proxy):
 		return v1alpha1.PhaseUpdating
 	case !isReady:
 		return v1alpha1.PhaseDegraded
@@ -231,6 +238,11 @@ func hasFailed(instance *v1alpha1.RedisInstance) bool {
 func isRefused(instance *v1alpha1.RedisInstance) bool {
 	reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
 	return reconciled != nil && reconciled.Reason == reasonStaleVolumesFound
+}
+
+func isScalingDown(instance *v1alpha1.RedisInstance) bool {
+	reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
+	return reconciled != nil && reconciled.Reason == reasonScalingDown
 }
 
 func isRollingOut(deployment *appsv1.Deployment) bool {
