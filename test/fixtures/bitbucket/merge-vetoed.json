@@ -1,0 +1,15 @@
+{
+  "canMerge": false,
+  "conflicted": false,
+  "outcome": "CLEAN",
+  "vetoes": [
+    {
+      "summaryMessage": "Not all required builds are successful yet",
+      "detailedMessage": "You need 1 more successful build before this pull request can be merged."
+    },
+    {
+      "summaryMessage": "Not all required reviewers have approved yet",
+      "detailedMessage": "At least 1 approval is required."
+    }
+  ]
+}

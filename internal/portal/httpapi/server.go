@@ -67,6 +67,7 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 		router.Use(serveWeb(dependencies.Web))
 	}
 	dependencies.Login.Register(router.Group("/auth", loginLimit.middleware(byAddress)), dependencies.Authenticator.Middleware)
+	(&webhookHandler{settings: settings.GitOps, store: dependencies.Store, logger: logger}).register(router)
 	if err := registerAPI(router, newAPI(settings, dependencies.Store), dependencies.Authenticator.Middleware); err != nil {
 		return nil, err
 	}

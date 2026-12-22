@@ -67,7 +67,8 @@ func NewPullRequests(ctx context.Context, path, target, url string) (*PullReques
 func (p *PullRequests) Open(ctx context.Context, request gitops.OpenRequest) (gitops.PullRequest, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	if _, err := p.repository.head(ctx, request.Branch); err != nil {
+	head, err := p.repository.head(ctx, request.Branch)
+	if err != nil {
 		return gitops.PullRequest{}, fmt.Errorf("open a pull request for %s: %w", request.Branch, err)
 	}
 	if p.openByBranch(request.Branch) != nil {
@@ -75,17 +76,17 @@ func (p *PullRequests) Open(ctx context.Context, request gitops.OpenRequest) (gi
 	}
 	id := int64(len(p.pulls) + 1)
 	p.pulls = append(p.pulls, pullRequest{
-		PullRequest: gitops.PullRequest{ID: id, State: gitops.PullRequestOpen, URL: fmt.Sprintf("%s/%d", p.url, id)},
+		PullRequest: gitops.PullRequest{ID: id, State: gitops.PullRequestOpen, Head: head, URL: fmt.Sprintf("%s/%d", p.url, id)},
 		Branch:      request.Branch, Title: request.Title, Description: request.Description, Reviewers: request.Reviewers,
 	})
 	return p.pulls[id-1].copy(), p.save()
 }
 
 // Get implements gitops.PullRequests.
-func (p *PullRequests) Get(_ context.Context, id int64) (gitops.PullRequest, error) {
+func (p *PullRequests) Get(ctx context.Context, id int64) (gitops.PullRequest, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	pull, err := p.find(id)
+	pull, err := p.find(ctx, id)
 	if err != nil {
 		return gitops.PullRequest{}, err
 	}
@@ -93,10 +94,11 @@ func (p *PullRequests) Get(_ context.Context, id int64) (gitops.PullRequest, err
 }
 
 // FindOpenByBranch implements gitops.PullRequests.
-func (p *PullRequests) FindOpenByBranch(_ context.Context, branch string) (*gitops.PullRequest, error) {
+func (p *PullRequests) FindOpenByBranch(ctx context.Context, branch string) (*gitops.PullRequest, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 	if pull := p.openByBranch(branch); pull != nil {
+		p.refresh(ctx, pull)
 		return new(pull.copy()), nil
 	}
 	return nil, nil //nolint:nilnil // The interface says so.
@@ -106,7 +108,7 @@ func (p *PullRequests) FindOpenByBranch(_ context.Context, branch string) (*gito
 func (p *PullRequests) Mergeability(ctx context.Context, id int64) (gitops.Mergeability, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	pull, err := p.findOpen(id)
+	pull, err := p.findOpen(ctx, id)
 	if err != nil {
 		return gitops.Mergeability{}, err
 	}
@@ -121,7 +123,7 @@ func (p *PullRequests) Mergeability(ctx context.Context, id int64) (gitops.Merge
 func (p *PullRequests) Merge(ctx context.Context, id int64, version int, message string) (gitops.PullRequest, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	pull, err := p.findVersion(id, version)
+	pull, err := p.findVersion(ctx, id, version)
 	if err != nil {
 		return gitops.PullRequest{}, err
 	}
@@ -135,10 +137,10 @@ func (p *PullRequests) Merge(ctx context.Context, id int64, version int, message
 }
 
 // Decline implements gitops.PullRequests.
-func (p *PullRequests) Decline(_ context.Context, id int64, version int, comment string) error {
+func (p *PullRequests) Decline(ctx context.Context, id int64, version int, comment string) error {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	pull, err := p.findVersion(id, version)
+	pull, err := p.findVersion(ctx, id, version)
 	if err != nil {
 		return err
 	}
@@ -151,10 +153,10 @@ func (p *PullRequests) Decline(_ context.Context, id int64, version int, comment
 }
 
 // Comment implements gitops.PullRequests.
-func (p *PullRequests) Comment(_ context.Context, id int64, text string) error {
+func (p *PullRequests) Comment(ctx context.Context, id int64, text string) error {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	pull, err := p.find(id)
+	pull, err := p.find(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -163,10 +165,10 @@ func (p *PullRequests) Comment(_ context.Context, id int64, text string) error {
 }
 
 // review records what a reviewer thinks, which replaces what they thought before.
-func (p *PullRequests) review(id int64, reviewer gitops.Reviewer, approves bool) error {
+func (p *PullRequests) review(ctx context.Context, id int64, reviewer gitops.Reviewer, approves bool) error {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	pull, err := p.findOpen(id)
+	pull, err := p.findOpen(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -191,25 +193,39 @@ func (p *PullRequests) list() []pullRequest {
 	return pulls
 }
 
-func (p *PullRequests) find(id int64) (*pullRequest, error) {
+func (p *PullRequests) find(ctx context.Context, id int64) (*pullRequest, error) {
 	if id < 1 || id > int64(len(p.pulls)) {
-		return nil, fmt.Errorf("there is no pull request %d", id)
+		return nil, fmt.Errorf("%w: %d", gitops.ErrUnknownPullRequest, id)
 	}
-	return &p.pulls[id-1], nil
+	pull := &p.pulls[id-1]
+	p.refresh(ctx, pull)
+	return pull, nil
 }
 
-func (p *PullRequests) findOpen(id int64) (*pullRequest, error) {
-	pull, err := p.find(id)
+// refresh notices that somebody has pushed to the branch of an open pull request.
+func (p *PullRequests) refresh(ctx context.Context, pull *pullRequest) {
+	if pull.State != gitops.PullRequestOpen {
+		return
+	}
+	// Without the branch, everything stays as it was until somebody tries to merge.
+	if head, err := p.repository.head(ctx, pull.Branch); err == nil && head != pull.Head {
+		pull.Head = head
+		pull.Version++
+	}
+}
+
+func (p *PullRequests) findOpen(ctx context.Context, id int64) (*pullRequest, error) {
+	pull, err := p.find(ctx, id)
 	if err == nil && pull.State != gitops.PullRequestOpen {
 		return nil, fmt.Errorf("pull request %d is %s", id, pull.State)
 	}
 	return pull, err
 }
 
-func (p *PullRequests) findVersion(id int64, version int) (*pullRequest, error) {
-	pull, err := p.findOpen(id)
+func (p *PullRequests) findVersion(ctx context.Context, id int64, version int) (*pullRequest, error) {
+	pull, err := p.findOpen(ctx, id)
 	if err == nil && pull.Version != version {
-		return nil, fmt.Errorf("pull request %d has version %d, not %d", id, pull.Version, version)
+		return nil, fmt.Errorf("%w: pull request %d has version %d, not %d", gitops.ErrOutOfDate, id, pull.Version, version)
 	}
 	return pull, err
 }

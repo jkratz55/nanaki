@@ -1,0 +1,56 @@
+{
+  "eventKey": "repo:refs_changed",
+  "date": "2026-12-22T09:58:12+0000",
+  "actor": {
+    "name": "admin",
+    "emailAddress": "admin@example.com",
+    "active": true,
+    "displayName": "admin",
+    "id": 1,
+    "slug": "admin",
+    "type": "NORMAL"
+  },
+  "repository": {
+    "slug": "fleet",
+    "id": 84,
+    "name": "fleet",
+    "hierarchyId": "e3c939f9ef4a7fae272e",
+    "scmId": "git",
+    "state": "AVAILABLE",
+    "statusMessage": "Available",
+    "forkable": true,
+    "project": {
+      "key": "OPS",
+      "id": 84,
+      "name": "Operations",
+      "public": false,
+      "type": "NORMAL"
+    },
+    "public": false,
+    "archived": false
+  },
+  "changes": [
+    {
+      "ref": {
+        "id": "refs/tags/v1",
+        "displayId": "v1",
+        "type": "TAG"
+      },
+      "refId": "refs/tags/v1",
+      "fromHash": "0000000000000000000000000000000000000000",
+      "toHash": "178864a7d521b6f5e720b386b2c2b0ef8563e0dc",
+      "type": "ADD"
+    },
+    {
+      "ref": {
+        "id": "refs/heads/main",
+        "displayId": "main",
+        "type": "BRANCH"
+      },
+      "refId": "refs/heads/main",
+      "fromHash": "ecddabb624f6f5ba43816f5926e580a5f680a932",
+      "toHash": "178864a7d521b6f5e720b386b2c2b0ef8563e0dc",
+      "type": "UPDATE"
+    }
+  ]
+}

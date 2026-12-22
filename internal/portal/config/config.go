@@ -110,7 +110,7 @@ type GitOpsConfig struct {
 	Branch            string          `koanf:"branch"` // empty means the default branch
 	BasePath          string          `koanf:"basePath"`
 	Author            AuthorConfig    `koanf:"author"`
-	DefaultReviewers  []string        `koanf:"defaultReviewers"`
+	DefaultReviewers  []string        `koanf:"defaultReviewers"` // names with which they sign in to Bitbucket
 	AllowSelfApproval bool            `koanf:"allowSelfApproval"`
 	WorkDir           string          `koanf:"workDir"` // each replica's clone
 	PollInterval      time.Duration   `koanf:"pollInterval"`

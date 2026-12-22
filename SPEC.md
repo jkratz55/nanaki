@@ -2574,7 +2574,7 @@ Golden files under `test/fixtures/manifests/` (`{redis,dragonfly}-{minimal,full}
 | PR title | Same as the commit subject |
 | PR description | Markdown: a link to the change request in the Portal, the requester, and a table of changed InstanceSpec fields (`field`, `from`, `to`). For create: the full spec as a table. For delete: a warning that data will be destroyed. |
 | PR target | `gitops.branch` (default: the repository's default branch) |
-| PR reviewers | `gitops.defaultReviewers` (list of Bitbucket user slugs), only for `approval` environments |
+| PR reviewers | `gitops.defaultReviewers` (list of Bitbucket user names, as used for signing in; Bitbucket's API does not take slugs here), only for `approval` environments |
 
 The requester is recorded in a trailer rather than as the Git author, because Bitbucket may reject or mis-attribute commits by unknown authors and the service user must be the committer for the merge to work.
 
@@ -3556,7 +3556,7 @@ gitops:
   branch: ""                       # empty = repository default branch
   basePath: clusters
   author: {name: Nanaki, email: ""}  # e-mail required; must be the service user's e-mail
-  defaultReviewers: []             # Bitbucket user slugs added to PRs in approval environments
+  defaultReviewers: []             # Bitbucket user names (not slugs) added to PRs in approval environments
   allowSelfApproval: false         # may an admin approve their own change request in the Portal
   workDir: /var/lib/nanaki/git     # per-replica clone; an emptyDir is sufficient
   pollInterval: 30s
@@ -4060,7 +4060,7 @@ Package `internal/portal/gitops`. It owns the desired-state plane: turning chang
 
 #### 13.6.1 Provider interfaces
 
-Declared in `internal/portal/gitops` (the consumer), implemented in `gitops/gitrepo` and `gitops/bitbucketdc`. Tests use in-memory fakes of both. A commit that is not in the clone, for example because somebody rewrote the history of the branch, gives `gitops.ErrUnknownCommit`; the indexer then does a full scan (§13.6.7).
+Declared in `internal/portal/gitops` (the consumer), implemented in `gitops/gitrepo` and `gitops/bitbucketdc`. Tests use in-memory fakes of both. A commit that is not in the clone, for example because somebody rewrote the history of the branch, gives `gitops.ErrUnknownCommit`; the indexer then does a full scan (§13.6.7). A pull request that does not exist, or no longer, gives `gitops.ErrUnknownPullRequest`.
 
 ```go
 // Repo reads from and pushes to the fleet repository using the Git protocol.
@@ -4097,6 +4097,7 @@ type PullRequests interface {
     Get(ctx context.Context, id int64) (PullRequest, error)
     FindOpenByBranch(ctx context.Context, branch string) (*PullRequest, error)
     Mergeability(ctx context.Context, id int64) (Mergeability, error)
+    // Merge fails with ErrOutOfDate if the pull request has changed since version.
     Merge(ctx context.Context, id int64, version int, message string) (PullRequest, error)
     Decline(ctx context.Context, id int64, version int, comment string) error
     Comment(ctx context.Context, id int64, text string) error
@@ -4107,7 +4108,8 @@ type PullRequest struct {
     Version     int      // optimistic-locking version
     State       PullRequestState // OPEN | MERGED | DECLINED
     URL         string
-    MergeCommit string
+    Head        string   // commit of the source branch, to which anybody may have pushed
+    MergeCommit string   // empty unless merged
     Approvers   []Reviewer // reviewers and participants with status APPROVED
     NeedsWork   []Reviewer // reviewers and participants with status NEEDS_WORK
 }
@@ -4154,21 +4156,22 @@ Base: `{baseUrl}/rest/api/latest/projects/{projectKey}/repos/{repositorySlug}` (
 
 | Method | Call | Notes |
 |---|---|---|
-| `Open` | `POST R/pull-requests` with `title`, `description`, `fromRef{id, repository{slug, project{key}}}`, `toRef{...}`, `reviewers[{user{name}}]` | `409` with an existing open PR for the branch: fall back to `FindOpenByBranch`. |
-| `Get` | `GET R/pull-requests/{id}` | Reads `id`, `version`, `state`, `links.self[0].href`, and from both `reviewers[]` and `participants[]`: `user.slug`, `user.emailAddress`, `status`. |
-| `FindOpenByBranch` | `GET R/pull-requests?at=refs/heads/<branch>&direction=OUTGOING&state=OPEN` | Paged; follow `nextPageStart`. |
+| `Open` | `POST R/pull-requests` with `title`, `description`, `fromRef{id, repository{slug, project{key}}}`, `toRef{...}`, `reviewers[{user{name}}]` | `409` with an existing open PR for the branch: fall back to `FindOpenByBranch`. `name` is the user name and not the slug; the two differ when a name contains `@`, for example. |
+| `Get` | `GET R/pull-requests/{id}` | Reads `id`, `version`, `state`, `fromRef.latestCommit`, `links.self[0].href`, and from both `reviewers[]` and `participants[]`: `user.slug`, `user.emailAddress`, `status`. A status other than `APPROVED` and `UNAPPROVED` counts as `NEEDS_WORK`: Bitbucket has two names for it already. |
+| `FindOpenByBranch` | `GET R/pull-requests?at=refs/heads/<branch>&direction=OUTGOING&state=OPEN` | Paged; follow `nextPageStart`. Only a pull request into the target branch counts. |
 | `Mergeability` | `GET R/pull-requests/{id}/merge` | `Mergeable = canMerge` when the field is present, else `!conflicted && len(vetoes) == 0`. `Vetoes` from `vetoes[].summaryMessage`. |
-| `Merge` | `POST R/pull-requests/{id}/merge?version=<v>` with `{"version": v, "message": ..., "strategyId": <if configured>}` | Returns the PR with `state: MERGED`. Merge commit from `properties.mergeCommit.id` when present, else from a follow-up `Get`/branch head. |
+| `Merge` | `POST R/pull-requests/{id}/merge?version=<v>` with `{"version": v, "message": ..., "strategyId": <if configured>}` | Returns the PR with `state: MERGED`. Merge commit from `properties.mergeCommit.id` when present, else from a follow-up `Get`. |
 | `Decline` | `POST R/pull-requests/{id}/decline?version=<v>` with `{"version": v, "comment": ...}` | |
 | `Comment` | `POST R/pull-requests/{id}/comments` with `{"text": ...}` | |
-| (self-check) | `GET R`, `GET R/default-branch` | At startup and on the admin status page. |
+| `Check` | `GET R`, `GET R/default-branch` | At startup and on the admin status page. Without `gitops.branch`, the default branch is asked for once and then kept. |
 
 Client behaviour:
 
-- **Rate limiting.** A `golang.org/x/time/rate` limiter at `requestsPerSecond` (default 4; Bitbucket's default bucket refills at 5 per second per user). On `429`: honour `Retry-After` if present, else exponential backoff with jitter starting at 1 second, up to 5 attempts.
-- **Optimistic locking.** `409` on merge or decline caused by a stale `version`: re-`Get` and retry, at most 3 times.
-- **Errors.** Decode `{"errors": [{"message", "exceptionName"}]}` into `bitbucketdc.Error{Status, Messages}`. `401` from Bitbucket also covers "authenticated but not permitted"; surface it as a configuration error on the admin status page.
+- **Rate limiting.** A `golang.org/x/time/rate` limiter at `requestsPerSecond` (default 4; Bitbucket's default bucket refills at 5 per second per user). On `429`: honour `Retry-After` if present, else exponential backoff with jitter starting at 1 second, up to 5 attempts and 30 seconds of waiting in all. Beyond that the caller gets the error: the worker holds a change request for two minutes only, and tries again anyway.
+- **Optimistic locking.** A `409` caused by a stale `version` (exception `PullRequestOutOfDateException`) on decline: re-`Get` and retry, at most 3 times. On **merge** it is returned as `gitops.ErrOutOfDate` and **not** retried. Whatever has changed, a new commit or a reviewer's objection, the worker has not seen it yet, so it starts over with `Get`.
+- **Errors.** Decode `{"errors": [{"message", "exceptionName"}]}` into `bitbucketdc.Error{Status, Messages}`. `401` from Bitbucket also covers "authenticated but not permitted"; surface it as a configuration error on the admin status page. An answer without this structure comes from something in between, such as a proxy, so a `404` alone does not mean that a pull request is gone.
 - **Timeouts.** 20 seconds per request.
+- **VERIFY** against a real Bitbucket Data Center with `TestBitbucketServer` in `test/integration`, which also covers the contract test of §13.6.2. It is skipped unless `NANAKI_TEST_BITBUCKET_URL`, `_PROJECT`, `_REPOSITORY`, `_USERNAME`, `_EMAIL` and `_TOKEN` are set (and `_CA_FILE`, if needed). It pushes to and merges into the repository, so give it one that nobody needs. The fixtures in `test/fixtures/bitbucket` follow Atlassian's documentation and were not recorded, so run this before the first production use. Among other things, it finds out whether a push to the source branch changes the pull request's `version`.
 
 #### 13.6.5 Worker
 
@@ -4201,7 +4204,8 @@ A cancel that arrives while the worker is in the middle of pushing and opening t
 
 `pr_open`:
 1. `Get` the PR. `MERGED` → `merged` (someone merged it in Bitbucket). `DECLINED` → `declined`.
-2. `Mergeability`. Mergeable → `Merge`, delete the branch, → `merged` with `merge_commit`, `merged_at`; wake the indexer.
+2. If `Head` is not `commit_sha`, somebody has pushed to the branch, and merging would apply what nobody has approved. Treat it like a conflict (step 3), with the comment "The branch was changed outside Nanaki".
+   Otherwise `Mergeability`. Mergeable → `Merge` with the version from step 1, delete the branch, → `merged` with `merge_commit`, `merged_at`; wake the indexer.
 3. Conflicted → `Decline` with a comment, delete the branch, clear the Git fields, `attempts++`, → `pending` (re-render on the new head). After 3 such loops → `failed`, error `merge_conflict`.
 4. Vetoed → stay; store the joined vetoes in `merge_blocked_reason` and in `git_state.last_veto_reason`; retry in `pollInterval`.
 
@@ -4276,13 +4280,13 @@ All of step 3 and 4 runs in one transaction per indexing pass, so a crash never 
 
 `POST /webhooks/bitbucket` (enabled only when `webhookSecret` is set).
 
-1. Read the raw body (limit 1 MiB). Verify `X-Hub-Signature: sha256=<hex>` as HMAC-SHA256 of the raw body with the secret, in constant time. Mismatch → `401`. A verified delivery updates `git_state.last_webhook_at`.
+1. Read the raw body (limit 1 MiB). Verify `X-Hub-Signature: sha256=<hex>` as HMAC-SHA256 of the raw body with the secret, in constant time. Missing or wrong → `401`. A verified delivery updates `git_state.last_webhook_at`.
 2. Dispatch on `X-Event-Key`:
-   - `diagnostics:ping` → `200`.
+   - `diagnostics:ping` (the button "Test connection") → `200`. Bitbucket seems not to sign it (**VERIFY**; its documentation does not say), so it is also accepted without a signature, and then counts for nothing. A wrong signature gets `401` here too.
    - `pr:merged`, `pr:declined`, `pr:deleted`, `pr:reviewer:approved`, `pr:reviewer:unapproved`, `pr:reviewer:needs_work`, `pr:reviewer:changes_requested`, `pr:from_ref_updated`: find the change request by `pullRequest.id`; if found, set `next_attempt_at = now()` and `NOTIFY nanaki_changes`.
-   - `repo:refs_changed`: if any `changes[].ref.id` equals the target branch ref, trigger the indexer.
+   - `repo:refs_changed`: if any `changes[].ref.id` equals the target branch ref, `NOTIFY nanaki_fleet`, which wakes the indexer on every replica. Without `gitops.branch` the endpoint does not know the default branch, so every branch counts that does not start with `nanaki/`; a needless wake-up costs one `Sync`.
    - Anything else → `200`, ignored.
-3. Always respond within a second; do no provider calls in the handler.
+3. Always respond within a second (the transaction has that time limit); do no provider calls in the handler. Bitbucket skips a webhook that has failed five times, at first for 10 seconds and in the end for up to 10 hours.
 
 Webhooks are **hints**. Bitbucket does not redeliver failed webhooks, so every state change is also discovered by polling. The system is correct with webhooks disabled, only slower (up to `pollInterval`).
 
@@ -4501,7 +4505,7 @@ Package `internal/portal/events`.
 
 Event types: `instance.updated`, `change_request.updated`, `operation.updated`, `cluster.updated`.
 
-**Listening.** Each replica holds one dedicated connection (not from the pool) that `LISTEN`s on `nanaki_events`, `nanaki_changes` and `nanaki_ops` and reads with `conn.WaitForNotification`. If the connection drops it reconnects with backoff and, once back, emits a synthetic `resync` event to all subscribers (notifications may have been missed) and wakes every local worker once, by calling its handler with an empty payload. A connection can also die without either end noticing (a firewall that forgets it), and one that only waits would then wait forever. After 30 seconds of silence the listener therefore sends a query over it, and reconnects if there is no answer within 10 seconds.
+**Listening.** Each replica holds one dedicated connection (not from the pool) that `LISTEN`s on `nanaki_events`, `nanaki_changes`, `nanaki_fleet` and `nanaki_ops` and reads with `conn.WaitForNotification`. If the connection drops it reconnects with backoff and, once back, emits a synthetic `resync` event to all subscribers (notifications may have been missed) and wakes every local worker once, by calling its handler with an empty payload. A connection can also die without either end noticing (a firewall that forgets it), and one that only waits would then wait forever. After 30 seconds of silence the listener therefore sends a query over it, and reconnects if there is no answer within 10 seconds.
 
 **Broker.** `events.Broker` fans events out to in-process subscribers (SSE connections, the reveal handler). Each subscriber has a buffered channel of 64. A subscriber that falls behind is disconnected rather than blocking the broker.
 
@@ -5520,9 +5524,9 @@ Any PostgreSQL ≥ 15 works; the reference deployment is a CloudNativePG `Cluste
 1. A dedicated, licensed user (for example `svc-nanaki`) with a real e-mail address and **write** permission on the fleet repo.
 2. A **personal** HTTP access token for that user with repository write. Project and repository tokens do not work (§13.6.3).
 3. Do **not** enable a "minimum approvals" merge check or a merge queue on the fleet branch: the repository is Portal-gated (§13.6.6). Other merge checks, such as required builds, are fine.
-4. **Branch permissions** on the fleet branch: allow merging and direct pushes only for the Nanaki service user and the platform team. Anyone else who could merge there could change production without the Portal's approval (§17.6). Developers may keep read access; their approvals in Bitbucket do not count unless they are platform admins in the Portal.
+4. **Branch permissions** on the fleet branch: allow merging and direct pushes only for the Nanaki service user and the platform team. Anyone else who could merge there could change production without the Portal's approval (§17.6). Allow pushes to branches matching `nanaki/*` only for the service user, so that nobody can add to a change request; the Portal refuses to merge such a branch, but this keeps it from happening. Developers may keep read access; their approvals in Bitbucket do not count unless they are platform admins in the Portal.
 5. If Bitbucket's certificate comes from an internal CA, supply it through the Portal chart's `extraCa` values (§19.2).
-6. Optional but recommended: a repository webhook to `<publicUrl>/webhooks/bitbucket` with a secret and events `repo:refs_changed`, `pr:merged`, `pr:declined`, `pr:deleted`, `pr:reviewer:approved`, `pr:reviewer:unapproved`.
+6. Optional but recommended: a repository webhook to `<publicUrl>/webhooks/bitbucket` with a secret and events `repo:refs_changed`, `pr:merged`, `pr:declined`, `pr:deleted`, `pr:reviewer:approved`, `pr:reviewer:unapproved`, `pr:reviewer:changes_requested`, `pr:from_ref_updated`.
 7. Recommended: a second webhook (`repo:refs_changed`) to Argo CD's `/api/webhook`.
 8. Ask the Bitbucket administrator to exempt the service user from rate limiting, or keep `requestsPerSecond` at 4.
 
@@ -5598,7 +5602,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `portal/authz` | The full matrix of §13.4 as a table |
 | `portal/instances` | `DeriveStatus` rows of §6.9; spec building from create and update bodies; diff computation |
 | `portal/gitops` | Worker handlers per status with fake `Repo` and `PullRequests`: happy paths for both policies, external merge, external decline, conflict retry, veto, transient error backoff, idempotent re-push; indexer rules of §10.6 |
-| `portal/gitops/bitbucketdc` | Request and response shapes against an `httptest` server using fixture JSON; mergeability fallback when `canMerge` is absent; 409 stale-version retry; 429 backoff; webhook signature verification (valid, invalid, missing) |
+| `portal/gitops/bitbucketdc` | Request and response shapes against an `httptest` server using fixture JSON; mergeability fallback when `canMerge` is absent; a stale version is retried on decline but not on merge; 429 backoff; webhook signature verification (valid, invalid, missing) |
 | `portal/operations` | Reveal seal/open round trip; `sealed_result` cleared after read; dispatch claim semantics |
 | `portal/catalog`, `portal/teams` | Every rule of §14.8 and §14.9.1; one default version per engine and one remaining owner under concurrent requests; a change that changes nothing writes no audit row; no token in the audit log |
 | `portal/catalogfile` | Export → import → export is identical, also over differing defaults; importing twice changes nothing; every problem of a file is reported and nothing is applied |
@@ -5643,6 +5647,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `portal/instances` | `PUT` immediately after a merge builds on the merged spec | A second change silently reverting the first |
 | `portal/gitops` | Cancel while the worker is opening the pull request ends `cancelled`, with the PR declined and the branch deleted | A cancelled change being merged |
 | `portal/gitops` | `Approved`: a requester's own Bitbucket approval does not count; a non-admin's does not count; any `NeedsWork` blocks, even with a Portal approval | Approval bypass through Bitbucket |
+| `portal/gitops` | A commit pushed to the branch of an open change request is never merged, also not with an approval | Changing what was approved |
 | `portal/gitops` | Applying a `delete` sets `deleted_at`, frees the name, and marks earlier `merged` change requests `superseded` | Instances stuck in `deleting`; change requests stuck in `merged` |
 | `portal/gitops` | `update` whose `spec_before` no longer matches the file at head fails with `stale_base` | Overwriting a change that landed in between |
 | `portal/gitops/gitrepo` | A clone that a crash left behind, or whose files are deleted or damaged while the Portal runs, does not prevent the next operation; an unreachable Git host does not cause a new clone | A crash wedging all GitOps work until the pod is replaced |

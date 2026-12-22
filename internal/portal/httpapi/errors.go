@@ -11,6 +11,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/authz"
+	"github.com/jkratz55/nanaki/internal/portal/gitops/bitbucketdc"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
 	"github.com/jkratz55/nanaki/internal/portal/problem"
 )
@@ -47,6 +48,10 @@ func refusalOf(err error) refusal {
 		return newRefusal(http.StatusTooManyRequests, apigen.ErrorCodeRateLimited, "Too many requests. Wait a moment.")
 	case errors.Is(err, auth.ErrUnauthenticated):
 		return newRefusal(http.StatusUnauthorized, apigen.ErrorCodeUnauthenticated, "Sign in to continue.")
+	case errors.Is(err, bitbucketdc.ErrInvalidSignature):
+		return newRefusal(http.StatusUnauthorized, apigen.ErrorCodeUnauthenticated, "The signature is missing or wrong.")
+	case errors.Is(err, bitbucketdc.ErrMalformedWebhook):
+		return newRefusal(http.StatusBadRequest, apigen.ErrorCodeBadRequest, "The request is malformed.")
 	case errors.Is(err, auth.ErrCSRF):
 		return newRefusal(http.StatusForbidden, apigen.ErrorCodeCsrfFailed, "Reload the page and try again.")
 	case errors.Is(err, authz.ErrForbidden):

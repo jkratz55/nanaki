@@ -1,6 +1,17 @@
 package gitops
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// Errors that implementations of PullRequests return.
+var (
+	// ErrUnknownPullRequest means that there is none with this ID, or no longer.
+	ErrUnknownPullRequest = errors.New("there is no such pull request")
+	// ErrOutOfDate means that a pull request is not in the version that the caller knows.
+	ErrOutOfDate = errors.New("the pull request has changed in the meantime")
+)
 
 // PullRequests is the pull request API of a Git host.
 type PullRequests interface {
@@ -10,6 +21,9 @@ type PullRequests interface {
 	// FindOpenByBranch returns nil if the branch has no open pull request.
 	FindOpenByBranch(ctx context.Context, branch string) (*PullRequest, error)
 	Mergeability(ctx context.Context, id int64) (Mergeability, error)
+	// Merge fails with ErrOutOfDate if the pull request has changed since the caller looked
+	// at it. The caller then has to look again: there may be an objection now, or other
+	// commits.
 	Merge(ctx context.Context, id int64, version int, message string) (PullRequest, error)
 	Decline(ctx context.Context, id int64, version int, comment string) error
 	Comment(ctx context.Context, id int64, text string) error
@@ -20,7 +34,7 @@ type OpenRequest struct {
 	Branch      string
 	Title       string
 	Description string   // Markdown
-	Reviewers   []string // slugs
+	Reviewers   []string // names with which they sign in to the host
 }
 
 // PullRequestState is where a pull request is in its life.
@@ -39,7 +53,8 @@ type PullRequest struct {
 	Version     int // for optimistic locking
 	State       PullRequestState
 	URL         string
-	MergeCommit string     // empty unless merged
+	Head        string     // commit of the source branch, to which anybody may have pushed
+	MergeCommit string     // empty unless merged, or if the host does not say
 	Approvers   []Reviewer // reviewers and participants who approved
 	NeedsWork   []Reviewer // reviewers and participants who asked for changes
 }

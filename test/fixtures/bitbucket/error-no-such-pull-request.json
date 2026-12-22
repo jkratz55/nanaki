@@ -1,0 +1,9 @@
+{
+  "errors": [
+    {
+      "context": null,
+      "message": "Pull request 412 does not exist in OPS/fleet.",
+      "exceptionName": "com.atlassian.bitbucket.pull.NoSuchPullRequestException"
+    }
+  ]
+}

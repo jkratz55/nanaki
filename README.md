@@ -6,7 +6,7 @@ Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
-WP-20 to WP-23, WP-30 to WP-32, WP-40 and WP-41 of SPEC §21 are done: the
+WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-42 of SPEC §21 are done: the
 foundations, the API contracts, and a Controller that creates, upgrades,
 resizes, restarts, scales and deletes Redis instances, with TLS and network
 policies, and grows their volumes. It also rotates the passwords of Redis and
@@ -18,9 +18,10 @@ instances in its cluster, including releases of the redis-ha chart that Nanaki
 did not create, and the Portal's API lists them with their status. It also
 samples their metrics, which the Portal keeps for a week and returns as time
 series. The files that describe instances in the fleet repository can be
-rendered, pushed to a branch and read back, but the Portal does not do so yet.
-Creating or operating instances through the Portal is not possible yet, there is
-no web UI, and the CLI only answers `--version`.
+rendered, pushed to a branch, merged through a pull request in Bitbucket and
+read back, but the Portal does not do so yet. Creating or operating instances
+through the Portal is not possible yet, there is no web UI, and the CLI only
+answers `--version`.
 
 ## Layout
 

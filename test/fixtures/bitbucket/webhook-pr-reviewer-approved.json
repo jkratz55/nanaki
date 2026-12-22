@@ -1,0 +1,190 @@
+{
+  "eventKey": "pr:reviewer:approved",
+  "date": "2026-12-22T09:58:11+0000",
+  "actor": {
+    "name": "ada.lovelace@example.com",
+    "emailAddress": "ada.lovelace@example.com",
+    "active": true,
+    "displayName": "ada.lovelace_example.com",
+    "id": 2,
+    "slug": "ada.lovelace_example.com",
+    "type": "NORMAL"
+  },
+  "pullRequest": {
+    "id": 412,
+    "version": 3,
+    "title": "nanaki: update redis orders-cache in prod",
+    "description": "",
+    "state": "OPEN",
+    "open": true,
+    "closed": false,
+    "draft": false,
+    "createdDate": 1782000000000,
+    "updatedDate": 1782000300000,
+    "fromRef": {
+      "id": "refs/heads/nanaki/0195f2c4-79ff-7d21-8a44-51b7e0c3d210",
+      "displayId": "nanaki/0195f2c4-79ff-7d21-8a44-51b7e0c3d210",
+      "latestCommit": "7e48f426f0a6e20f263d9254b2a5e8f1b0b0d5a1",
+      "type": "BRANCH",
+      "repository": {
+        "slug": "fleet",
+        "id": 84,
+        "name": "fleet",
+        "hierarchyId": "e3c939f9ef4a7fae272e",
+        "scmId": "git",
+        "state": "AVAILABLE",
+        "statusMessage": "Available",
+        "forkable": true,
+        "project": {
+          "key": "OPS",
+          "id": 84,
+          "name": "Operations",
+          "public": false,
+          "type": "NORMAL"
+        },
+        "public": false,
+        "archived": false
+      }
+    },
+    "toRef": {
+      "id": "refs/heads/main",
+      "displayId": "main",
+      "latestCommit": "178864a7d521b6f5e720b386b2c2b0ef8563e0dc",
+      "type": "BRANCH",
+      "repository": {
+        "slug": "fleet",
+        "id": 84,
+        "name": "fleet",
+        "hierarchyId": "e3c939f9ef4a7fae272e",
+        "scmId": "git",
+        "state": "AVAILABLE",
+        "statusMessage": "Available",
+        "forkable": true,
+        "project": {
+          "key": "OPS",
+          "id": 84,
+          "name": "Operations",
+          "public": false,
+          "type": "NORMAL"
+        },
+        "public": false,
+        "archived": false
+      }
+    },
+    "locked": false,
+    "author": {
+      "user": {
+        "name": "svc-nanaki",
+        "emailAddress": "svc-nanaki@example.com",
+        "active": true,
+        "displayName": "svc-nanaki",
+        "id": 1,
+        "slug": "svc-nanaki",
+        "type": "NORMAL"
+      },
+      "role": "AUTHOR",
+      "approved": false,
+      "status": "UNAPPROVED"
+    },
+    "reviewers": [
+      {
+        "user": {
+          "name": "ada.lovelace@example.com",
+          "emailAddress": "ada.lovelace@example.com",
+          "active": true,
+          "displayName": "ada.lovelace_example.com",
+          "id": 2,
+          "slug": "ada.lovelace_example.com",
+          "type": "NORMAL"
+        },
+        "role": "REVIEWER",
+        "approved": true,
+        "status": "APPROVED",
+        "lastReviewedCommit": "7e48f426f0a6e20f263d9254b2a5e8f1b0b0d5a1"
+      },
+      {
+        "user": {
+          "name": "grace",
+          "emailAddress": "grace@example.com",
+          "active": true,
+          "displayName": "grace",
+          "id": 3,
+          "slug": "grace",
+          "type": "NORMAL"
+        },
+        "role": "REVIEWER",
+        "approved": false,
+        "status": "UNAPPROVED"
+      },
+      {
+        "user": {
+          "name": "linus",
+          "emailAddress": "linus@example.com",
+          "active": true,
+          "displayName": "linus",
+          "id": 4,
+          "slug": "linus",
+          "type": "NORMAL"
+        },
+        "role": "REVIEWER",
+        "approved": false,
+        "status": "NEEDS_WORK"
+      }
+    ],
+    "participants": [
+      {
+        "user": {
+          "name": "ken",
+          "emailAddress": "ken@example.com",
+          "active": true,
+          "displayName": "ken",
+          "id": 5,
+          "slug": "ken",
+          "type": "NORMAL"
+        },
+        "role": "PARTICIPANT",
+        "approved": true,
+        "status": "APPROVED"
+      },
+      {
+        "user": {
+          "name": "dennis",
+          "emailAddress": "dennis@example.com",
+          "active": true,
+          "displayName": "dennis",
+          "id": 6,
+          "slug": "dennis",
+          "type": "NORMAL"
+        },
+        "role": "PARTICIPANT",
+        "approved": false,
+        "status": "UNAPPROVED"
+      }
+    ],
+    "properties": {
+      "mergeResult": {
+        "outcome": "CLEAN",
+        "current": true
+      },
+      "resolvedTaskCount": 0,
+      "commentCount": 0,
+      "openTaskCount": 0
+    }
+  },
+  "participant": {
+    "user": {
+      "name": "ada.lovelace@example.com",
+      "emailAddress": "ada.lovelace@example.com",
+      "active": true,
+      "displayName": "ada.lovelace_example.com",
+      "id": 2,
+      "slug": "ada.lovelace_example.com",
+      "type": "NORMAL"
+    },
+    "role": "REVIEWER",
+    "approved": true,
+    "status": "APPROVED",
+    "lastReviewedCommit": "7e48f426f0a6e20f263d9254b2a5e8f1b0b0d5a1"
+  },
+  "previousStatus": "UNAPPROVED"
+}

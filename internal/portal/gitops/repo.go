@@ -5,6 +5,10 @@ import (
 	"errors"
 )
 
+// BranchPrefix is what the names of the branches of change requests start with
+// (SPEC §10.3).
+const BranchPrefix = "nanaki/"
+
 // ErrUnknownCommit is returned for a commit that is not in the repository, or no longer:
 // somebody may have rewritten the history of the branch.
 var ErrUnknownCommit = errors.New("the commit is not in the fleet repository")

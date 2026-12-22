@@ -51,6 +51,7 @@ func TestPullRequests_MergeWhatTheRepoPushed(t *testing.T) {
 		opened := mustOpen(t, pulls, branch)
 		assert.Equal(t, int64(id+1), opened.ID)
 		assert.Equal(t, gitops.PullRequestOpen, opened.State)
+		assert.Equal(t, pushed, opened.Head)
 		found, err := pulls.FindOpenByBranch(t.Context(), branch)
 		require.NoError(t, err)
 		assert.Equal(t, &opened, found)
@@ -111,10 +112,28 @@ func TestPullRequests_Decline(t *testing.T) {
 	require.NoError(t, pulls.Decline(t.Context(), pull.ID, 0, "no"))
 	assert.Equal(t, []string{"hm", "no"}, pulls.list()[0].Comments)
 
-	for _, err := range []error{pulls.Decline(t.Context(), pull.ID, 1, ""), pulls.review(pull.ID, gitops.Reviewer{}, true)} {
+	for _, err := range []error{pulls.Decline(t.Context(), pull.ID, 1, ""), pulls.review(t.Context(), pull.ID, gitops.Reviewer{}, true)} {
 		require.ErrorContains(t, err, "is DECLINED")
 	}
 	assert.Equal(t, int64(2), mustOpen(t, pulls, "x").ID, "the branch can have another one now")
+}
+
+// Otherwise somebody could add to a change after it was approved.
+func TestPullRequests_NoticeAPush(t *testing.T) {
+	remote := gittest.NewRepository(t, map[string]string{"a": "1"})
+	remote.Git("branch", "x")
+	pulls := newPullRequests(t, remote)
+	opened := mustOpen(t, pulls, "x")
+	pushed := remote.Commit("x", map[string]string{"b": "2"})
+	_, err := pulls.Merge(t.Context(), opened.ID, opened.Version, "")
+	require.ErrorIs(t, err, gitops.ErrOutOfDate)
+
+	found, err := pulls.Get(t.Context(), opened.ID)
+	require.NoError(t, err)
+	assert.Equal(t, pushed, found.Head)
+	merged, err := pulls.Merge(t.Context(), found.ID, found.Version, "")
+	require.NoError(t, err)
+	assert.Equal(t, pushed, merged.Head)
 }
 
 func TestPullRequests_SurviveARestart(t *testing.T) {
@@ -123,7 +142,7 @@ func TestPullRequests_SurviveARestart(t *testing.T) {
 	remote.Git("branch", "y")
 	pulls := newPullRequests(t, remote)
 	pull := mustOpen(t, pulls, "x")
-	require.NoError(t, pulls.review(pull.ID, gitops.Reviewer{Slug: "admin", Email: "admin@example.com"}, true))
+	require.NoError(t, pulls.review(t.Context(), pull.ID, gitops.Reviewer{Slug: "admin", Email: "admin@example.com"}, true))
 
 	again := newPullRequests(t, remote)
 	assert.Equal(t, pulls.list(), again.list())
@@ -141,7 +160,7 @@ func TestPullRequests_Unknown(t *testing.T) {
 	require.Error(t, err)
 	for _, id := range []int64{-1, 0, 1} {
 		_, err := pulls.Get(t.Context(), id)
-		require.ErrorContains(t, err, "there is no pull request")
+		require.ErrorIs(t, err, gitops.ErrUnknownPullRequest)
 		_, err = pulls.Mergeability(t.Context(), id)
 		require.Error(t, err)
 		require.Error(t, pulls.Comment(t.Context(), id, "x"))

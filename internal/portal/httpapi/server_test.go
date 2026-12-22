@@ -55,6 +55,12 @@ type running struct {
 
 func start(t *testing.T) running {
 	t.Helper()
+	return startWith(t, func(*config.Config) {})
+}
+
+// startWith is start with other settings.
+func startWith(t *testing.T, change func(*config.Config)) running {
+	t.Helper()
 	issuer, store, metrics := authtest.NewProvider(t), dbtest.NewStore(t), prometheus.NewPedanticRegistry()
 	core, logs := observer.New(zap.DebugLevel)
 	logger := zaptest.NewLogger(t, zaptest.WrapOptions(zap.WrapCore(func(output zapcore.Core) zapcore.Core {
@@ -66,6 +72,7 @@ func start(t *testing.T) running {
 	settings.Auth.Session.SecureCookie = false
 	settings.Auth.OIDC.IssuerURL = issuer.IssuerURL()
 	settings.Auth.OIDC.ClientSecret = secret.New(authtest.ClientSecret)
+	change(&settings)
 	provider, err := auth.Discover(t.Context(), settings.Auth.OIDC, "http://localhost", http.DefaultClient, clock.System{}, logger)
 	require.NoError(t, err)
 	authenticator := auth.NewAuthenticator(provider, store, settings.Auth, clock.System{}, logger)

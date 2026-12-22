@@ -38,7 +38,7 @@ func Handler(pulls *PullRequests) http.Handler {
 			respond(w, http.StatusBadRequest, map[string]string{"error": "say who with ?user=<e-mail address>"})
 			return
 		case action == "approve" || action == "needs-work":
-			err = pulls.review(id, reviewer, action == "approve")
+			err = pulls.review(r.Context(), id, reviewer, action == "approve")
 		case action == "merge":
 			_, err = pulls.Merge(r.Context(), id, pull.Version, "Merge pull request #"+r.PathValue("id")+" by hand")
 		case action == "decline":
