@@ -11,11 +11,14 @@ const (
 	ConditionKeyVaultSynced = "KeyVaultSynced"
 )
 
-// Keys of the Secret an InstanceCredential produces. The previous password is
-// present only while a rotation is in progress.
+// Keys of the Secret an InstanceCredential produces. The previous and the next
+// password are present only while a rotation is in progress.
 const (
 	SecretKeyPassword         = "password"
 	SecretKeyPreviousPassword = "previous-password"
+	// SecretKeyNextPassword holds a new password until every Redis server
+	// accepts it. Until then nothing may use it.
+	SecretKeyNextPassword = "next-password"
 )
 
 // InstanceCredentialSpec asks the Controller to generate and own the password of

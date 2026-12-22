@@ -1552,7 +1552,7 @@ type InstanceCredentialStatus struct {
     // +listMapKey=type
     Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-    // PasswordVersion increments each time a new password is generated. Starts at 1.
+    // PasswordVersion is the version of key `password` in the Secret. Starts at 1.
     PasswordVersion int64 `json:"passwordVersion,omitempty"`
 
     // AcceptedVersion is the newest password version the running engine
@@ -1613,9 +1613,10 @@ The generated Secret:
 | `type` | `Opaque` |
 | `data.password` | Current password |
 | `data.previous-password` | The password being replaced. Present only while a rotation is in progress; removed when the rotation completes (§8.9.2) |
+| `data.next-password` | A new password that not every Redis server accepts yet. Only the Controller may use it (§8.9.2) |
 | name | Always `<InstanceCredential name>-credentials` |
 | annotation `nanaki.jkratz55.github.io/password-version` | Integer version of `data.password`. **The Secret is the source of truth for the password version**; `status.passwordVersion` is copied from it (§8.9.1) |
-| annotation `nanaki.jkratz55.github.io/rotation-request` | The `rotate-requested-at` value that produced the current password. Written in the same update as the password, which makes generation crash-safe (§8.9.2) |
+| annotation `nanaki.jkratz55.github.io/rotation-request` | The `rotate-requested-at` value that produced the newest password. Written in the same update as `next-password`, which makes generation crash-safe (§8.9.2) |
 | labels | §6.3 standard labels |
 | owner reference | The `InstanceCredential` (controller owner) |
 
@@ -2027,7 +2028,7 @@ Package `internal/controller/credential`.
 
 #### 8.9.1 State and steady state
 
-**The Secret is the source of truth.** The password, its version (annotation `password-version`) and the rotation request that produced it (annotation `rotation-request`) are written to the Secret in a single update. `status` is derived from the Secret and from the engine and can always be rebuilt. A Controller crash between "wrote the Secret" and "wrote the status" therefore loses nothing and can never cause a second password to be generated for the same request.
+**The Secret is the source of truth.** The password, its version (annotation `password-version`) and the rotation request that produced it (annotation `rotation-request`) are kept in the Secret, and a new password is written in the same update as the request it answers. `status` is derived from the Secret and from the engine and can always be rebuilt. A Controller crash between "wrote the Secret" and "wrote the status" therefore loses nothing and can never cause a second password to be generated for the same request.
 
 Every reconcile:
 
@@ -2044,7 +2045,7 @@ The reconciler returns an explicit `RequeueAfter` whenever it is waiting on time
 
 #### 8.9.2 Rotation for Redis
 
-**Trigger.** Annotation `nanaki.jkratz55.github.io/rotate-requested-at` on the `InstanceCredential` (value *R*) differs from annotation `rotation-request` on the Secret, and `status.rotation` is nil.
+**Trigger.** Annotation `nanaki.jkratz55.github.io/rotate-requested-at` on the `InstanceCredential` (value *R*) differs from annotation `rotation-request` on the Secret, and `status.rotation` is nil. If the Secret has no such annotation, because an administrator put a lost one back, `status.observedRotationRequest` takes its place.
 
 **Preconditions.** The `RedisInstance` exists, is not paused, and has `RolloutComplete=True` and `Ready=True`. While they do not hold, nothing is generated: `Applied=False/WaitingForInstance` explains why, and the reconciler requeues after 30 seconds. The request stays pending and is honoured once the instance is idle. This is what prevents a rotation from interleaving with an upgrade or resize rollout.
 
@@ -2052,28 +2053,32 @@ A request that arrives while `status.rotation` is set is likewise left pending (
 
 Redis supports several valid passwords for the `default` user at once, which allows a grace period in which both the old and the new password work.
 
+**The rule behind the order of the steps: key `password` of the Secret always holds a password that every running server accepts.** Pods and containers can restart at any moment, and they start with what the Secret holds. If the other servers refused that password, the chart's init script on pod 0 would conclude that no other member exists and start as a second master; HAProxy would then send writes to both. A new password is therefore first stored under `next-password`, which no pod reads, and only becomes `password` once every server accepts it.
+
 | Phase | Actions | Leaves when |
 |---|---|---|
-| **Generate** | One `Update` of the Secret, guarded by its `resourceVersion`: `previous-password` ← current `password`; `password` ← new; `password-version` ← N+1; `rotation-request` ← *R*. Then status: `passwordVersion = N+1`, `rotation = {phase: Applying}`. | Immediately. If the Controller dies after the Secret update, the next reconcile sees `rotation-request == R` on the Secret, so the trigger no longer matches and no second password is generated; it resumes in `Applying` because `acceptedVersion < passwordVersion`. |
-| **Applying** (resume condition: `acceptedVersion < passwordVersion`) | On every Redis pod (connect with the new password, falling back to the previous one): `ACL SETUSER default ><new>`, which adds a second valid password, then `CONFIG SET masterauth <new>`. On every Sentinel: `SENTINEL SET mymaster auth-pass <new>`. Every command is idempotent. | Every pod and Sentinel has succeeded. Then `acceptedVersion = passwordVersion`, `lastRotatedAt = now`, `rotation = {phase: DualPassword, finalizeAfter: now + rotationGracePeriod}`. On partial failure: `Applied=False/PartiallyApplied` naming the pods, `RequeueAfter` 30 s. |
-| **DualPassword** | Both passwords are accepted. HAProxy is rolled onto the new password at once (post-processing step 6 follows `acceptedVersion`). **Keep both valid:** every `dualPasswordCheckInterval` (30 s) confirm that each Redis pod accepts both passwords and re-add whichever is missing with `ACL SETUSER default ><password>`. This is needed because a pod that restarts during the grace period reads the Secret and comes up with the new password only. `RequeueAfter` is `min(dualPasswordCheckInterval, time.Until(finalizeAfter))`. | `now ≥ finalizeAfter` |
-| **Finalizing** | Set `finalizedVersion = passwordVersion` and `rotation.phase = Finalizing`. The `RedisInstance` reconciler sees `finalizedVersion` change, stamps `nanaki.jkratz55.github.io/credentials-version` on the Redis pod template, and the rollout manager replaces every pod; each comes back accepting the new password only. The previous password is no longer re-added. `RequeueAfter` 15 s. | Every Redis pod of the instance carries pod annotation `credentials-version == passwordVersion` and is Ready (read from the pods themselves). Then remove `previous-password` from the Secret and set `rotation = nil`. |
+| **Generate** | One `Update` of the Secret, guarded by its `resourceVersion`: `next-password` ← new; `rotation-request` ← *R*. | Immediately. If the Controller dies after the Secret update, the next reconcile sees `rotation-request == R` on the Secret, so the trigger no longer matches and no second password is generated; it resumes in `Applying` because `next-password` exists. |
+| **Applying** (resume condition: `next-password` exists, or `acceptedVersion < passwordVersion`) | (1) On every Redis pod: `ACL SETUSER default ><next>`, which adds a second valid password. (2) When every pod has succeeded, one `Update` of the Secret: `previous-password` ← `password`; `password` ← `next-password`; `next-password` removed; `password-version` ← N+1. Then `passwordVersion = N+1`. (3) On every Redis pod (connect with the new password, falling back to the previous one): add both passwords again, for pods that restarted in between, then `CONFIG SET masterauth <new>`. On every Sentinel: `SENTINEL SET mymaster auth-pass <new>`. Every command is idempotent. | Every pod and Sentinel has succeeded, and as many pods exist as `spec.replicas` says. Then `acceptedVersion = passwordVersion`, `lastRotatedAt = now`, `rotation = {phase: DualPassword, finalizeAfter: now + rotationGracePeriod}`. On partial failure: `Applied=False/PartiallyApplied` naming the pods, `RequeueAfter` 30 s; the step is repeated. |
+| **DualPassword** | Both passwords are accepted. HAProxy is rolled onto the new password at once (post-processing step 6 follows `acceptedVersion`). **Keep both valid:** every `dualPasswordCheckInterval` (30 s) add both passwords on each Redis pod with `ACL SETUSER default ><password>` and set `masterauth`. This is needed because a pod that restarts during the grace period reads the Secret and comes up with the new password only, and a container that restarts inside its pod comes up with the pod's old configuration. Sentinels write the password to their configuration and need no check. `RequeueAfter` is `min(dualPasswordCheckInterval, time.Until(finalizeAfter))`. | `now ≥ finalizeAfter` |
+| **Finalizing** | Set `finalizedVersion = passwordVersion` and `rotation.phase = Finalizing`. The `RedisInstance` reconciler sees `finalizedVersion` change, stamps `nanaki.jkratz55.github.io/credentials-version` on the Redis pod template, and the rollout manager replaces every pod; each comes back accepting the new password only. The previous password is no longer re-added, but the new one is, for containers that restart in a pod that has not been replaced yet. `RequeueAfter` 15 s. | Every Redis pod of the instance carries pod annotation `credentials-version == passwordVersion` and is Ready (read from the pods themselves). Then remove `previous-password` from the Secret and set `rotation = nil`. |
+
+The phase is **derived** from the versions and the keys of the Secret on every reconcile, never read back from `status.rotation.phase`. If `status` is lost, it is rebuilt: with `previous-password` present, `acceptedVersion = finalizedVersion = passwordVersion - 1`, so the last rotation runs again from step 3 without a new password; without it, all three are equal. The Secret is read from the API server, never from the cache.
 
 `status.rotation` stays set, and blocks any further rotation, from `Generate` until the final rollout has replaced every pod. A second rotation started earlier would overwrite `previous-password` while some pods still accept only the original password, and neither the Controller nor the Agent could authenticate to them again.
 
 **Limit of the grace period.** A Redis pod that restarts during `DualPassword` accepts only the new password until the next keep-both check, at most `dualPasswordCheckInterval` later. A client still using the previous password that connects to that pod in that window is rejected. The grace period is therefore best-effort across pod restarts, and the Portal's rotation dialog says so.
 
-> **VERIFY** on the pinned chart, in the e2e rotation test: (a) `ACL SETUSER default ><new>` coexists with the chart's `requirepass`-based configuration; (b) a pod restarted during the grace period replicates from a master that has both passwords, and regains the previous password within one check interval; (c) after the final rollout the old password is rejected; (d) HAProxy never marks the master down during the sequence; (e) the chart's split-brain sidecar on pods that have not restarted keeps working throughout.
+> **Checked by hand on kind** with chart 4.52.0 and Redis 8.12.2, and to be repeated by the e2e rotation test: (a) `ACL SETUSER default ><new>` coexists with the chart's `requirepass`-based configuration, also after Sentinel has made Redis rewrite its configuration file; (b) a pod restarted during the grace period replicates from a master that has both passwords, and regains the previous password within one check interval; (c) after the final rollout the old password is rejected; (d) a client with the new password sees no failed write except during the failover of the final rollout; (e) the chart's split-brain sidecar in pods that have not restarted reports nothing; (f) a Redis container that crashes inside its pod during the grace period comes back with the old password only, is not Ready, and recovers within one check interval.
 
 #### 8.9.3 Rotation for Dragonfly
 
-Under the operator, replication and the Agent use the unauthenticated admin port, so only client connections are affected by a password change. Dragonfly rotation is a hard cut-over with the same crash-safe structure.
+Under the operator, replication and the Agent use the unauthenticated admin port, so only client connections are affected by a password change. Dragonfly rotation is a hard cut-over with the same crash-safe structure. A Dragonfly server accepts only one password, so there is nothing to introduce beforehand: `next-password` is stored and promoted in immediate succession, and a pod that restarts reads the new one.
 
 **Preconditions.** The `Dragonfly` resource exists and its `status.phase` is `Ready` (not `RollingUpdate`). Otherwise `Applied=False/WaitingForInstance`, requeue 30 s.
 
 | Phase | Actions | Leaves when |
 |---|---|---|
-| **Generate** | Identical to Redis. | Immediately |
+| **Generate** | Identical to Redis, followed at once by the promotion of `next-password` (step 2 above). | Immediately |
 | **Applying** (resume condition: `acceptedVersion < passwordVersion`) | On every pod of the instance (`<podIP>:9999`, no auth): `CONFIG SET requirepass <new>`. Idempotent. | Every pod has succeeded. Then `acceptedVersion = finalizedVersion = passwordVersion`, `lastRotatedAt = now`, remove `previous-password`, `rotation = nil`. On partial failure: `Applied=False/PartiallyApplied`, `RequeueAfter` 30 s; pods not yet reached keep accepting the old password until the retry succeeds. |
 
 Existing client connections stay authenticated; new connections must use the new password. The pod environment variable `DFLY_requirepass` still holds the old value until the pod next restarts, at which point it reads the updated Secret. No restart is forced. The Portal UI states that Dragonfly rotation takes effect immediately for new connections.
@@ -5501,6 +5506,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `controller/chart` | NetworkPolicies rendered with empty `monitoringNamespaces` and `adminNamespaces` contain no rule with an empty or missing `from` | An empty list becoming "allow everyone" |
 | `controller/chart` | The derived PEM is valid when `tls.crt` has no trailing newline | HAProxy rejecting a concatenated certificate and key |
 | `controller/credential` | Crash between Secret update and status update, then reconcile: no second password is generated; state resumes in `Applying` | Losing the only password the running pods accept |
+| `controller/credential` | While one Redis pod cannot be reached, `password` stays the old one and the new one stays in `next-password` | A restarting pod 0 that every other pod refuses, and that therefore starts as a second master |
 | `controller/credential` | A second rotation request during `Finalizing` is deferred, not started | Overwriting `previous-password` while pods still depend on it |
 | `controller/credential` | A Secret controlled by another owner is refused (`SecretOwnedByOther`) | One credential hijacking another instance's Secret |
 | `controller/credential` | During `DualPassword`, a pod that has lost the previous password gets it back on the next check | Clients locked out mid-grace-period after a pod restart |

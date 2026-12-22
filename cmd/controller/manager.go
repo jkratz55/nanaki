@@ -98,7 +98,10 @@ func addReconcilers(
 	if err := instances.SetupWithManager(manager); err != nil {
 		return err
 	}
-	credentials := credential.NewReconciler(manager.GetClient(), manager.GetAPIReader(), recorder, logger)
+	credentials := credential.NewReconciler(credential.Dependencies{
+		Client: manager.GetClient(), Live: manager.GetAPIReader(), Config: controllerConfig.Credentials,
+		Recorder: recorder, Clock: clock.System{}, Logger: logger,
+	})
 	if err := credentials.SetupWithManager(manager); err != nil {
 		return err
 	}

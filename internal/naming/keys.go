@@ -84,7 +84,7 @@ const (
 	// password it holds, and the source of truth for it (D-34).
 	AnnotationPasswordVersion = Domain + "/password-version"
 	// AnnotationRotationRequest on a credentials Secret is the
-	// AnnotationRotateRequestedAt value that produced its password.
+	// AnnotationRotateRequestedAt value that produced its newest password.
 	AnnotationRotationRequest = Domain + "/rotation-request"
 )
 

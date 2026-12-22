@@ -38,6 +38,37 @@ func newSecret(credential *v1alpha1.InstanceCredential, password secret.Value) *
 	}
 }
 
+// passwords are what a Secret holds. The previous and the next one are empty
+// unless a rotation is in progress.
+type passwords struct {
+	current, previous, next secret.Value
+}
+
+func passwordsOf(existing *corev1.Secret) passwords {
+	return passwords{
+		current:  secret.New(string(existing.Data[v1alpha1.SecretKeyPassword])),
+		previous: secret.New(string(existing.Data[v1alpha1.SecretKeyPreviousPassword])),
+		next:     secret.New(string(existing.Data[v1alpha1.SecretKeyNextPassword])),
+	}
+}
+
+// storeNext adds a password that nothing uses yet, and the request it answers.
+// Since both are written at once, a request never produces two passwords.
+func storeNext(existing *corev1.Secret, next secret.Value, request string) {
+	existing.Data[v1alpha1.SecretKeyNextPassword] = []byte(next.Reveal())
+	metav1.SetMetaDataAnnotation(&existing.ObjectMeta, naming.AnnotationRotationRequest, request)
+}
+
+// promoteNext makes the next password the current one. Pods that start from now
+// on use it.
+func promoteNext(existing *corev1.Secret) {
+	existing.Data[v1alpha1.SecretKeyPreviousPassword] = existing.Data[v1alpha1.SecretKeyPassword]
+	existing.Data[v1alpha1.SecretKeyPassword] = existing.Data[v1alpha1.SecretKeyNextPassword]
+	delete(existing.Data, v1alpha1.SecretKeyNextPassword)
+	version := strconv.FormatInt(passwordVersion(existing)+1, 10)
+	metav1.SetMetaDataAnnotation(&existing.ObjectMeta, naming.AnnotationPasswordVersion, version)
+}
+
 func ownerReference(credential *v1alpha1.InstanceCredential) metav1.OwnerReference {
 	return *metav1.NewControllerRef(credential, v1alpha1.GroupVersion.WithKind("InstanceCredential"))
 }

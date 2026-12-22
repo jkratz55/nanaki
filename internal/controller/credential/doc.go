@@ -6,5 +6,10 @@
 // another one. The package therefore never overwrites a password it cannot
 // account for; it reports the problem and leaves it to a human.
 //
-// Rotation (WP-18) and Azure Key Vault (WP-17) are not implemented yet.
+// A rotation replaces the password of a running instance. Its rule is that the
+// current password in the Secret is one that every running server accepts: pods
+// may restart at any moment, and a Redis pod that its peers refuse takes itself for
+// the only one and becomes a second master.
+//
+// Azure Key Vault (WP-17) is not implemented yet.
 package credential

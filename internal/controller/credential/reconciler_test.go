@@ -1,7 +1,9 @@
 package credential
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -10,20 +12,27 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/clock"
+	"github.com/jkratz55/nanaki/internal/controller/config"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/testutil/kubetest"
+	"github.com/jkratz55/nanaki/internal/testutil/redistest"
 )
 
 // fixture runs the reconciler against a real API server, one credential per test.
 type fixture struct {
 	kube       client.Client
 	reconciler *Reconciler
+	servers    *fakeServers
+	clock      *clock.Fake
 	events     chan string
 	logs       *observer.ObservedLogs
 }
@@ -33,15 +42,17 @@ func newFixture(t *testing.T) *fixture {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
-	kube := kubetest.Start(t, scheme, "api/crds")
+	kube := kubetest.Start(t, scheme, "api/crds", "test/fixtures/crds")
 	recorder := events.NewFakeRecorder(100)
 	core, logs := observer.New(zap.DebugLevel)
-	return &fixture{
-		kube:       kube,
-		reconciler: NewReconciler(kube, kube, recorder, zap.New(core)),
-		events:     recorder.Events,
-		logs:       logs,
+	f := &fixture{
+		kube: kube, servers: &fakeServers{}, clock: clock.NewFake(time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)),
+		events: recorder.Events, logs: logs,
 	}
+	f.reconciler = newReconciler(Dependencies{
+		Client: kube, Live: kube, Config: config.Default().Credentials, Recorder: recorder, Clock: f.clock, Logger: zap.New(core),
+	}, f.servers)
+	return f
 }
 
 func (f *fixture) create(t *testing.T, name string, changes ...func(*v1alpha1.InstanceCredential)) {
@@ -72,6 +83,63 @@ func (f *fixture) secret(t *testing.T, name string) *corev1.Secret {
 	result := &corev1.Secret{}
 	key := client.ObjectKey{Namespace: "default", Name: naming.CredentialsSecret(name)}
 	require.NoError(t, f.kube.Get(t.Context(), key, result))
+	return result
+}
+
+// run creates a credential with a password and the pods that use it.
+func (f *fixture) run(t *testing.T, name, engine string) *rotation {
+	t.Helper()
+	f.create(t, name, func(c *v1alpha1.InstanceCredential) { c.Spec.Engine = engine })
+	f.reconcile(t, name)
+	r := &rotation{fixture: f, name: name}
+	for ordinal := range 3 {
+		nextAddress++
+		r.ips = append(r.ips, fmt.Sprintf("10.0.0.%d", nextAddress))
+		r.startPod(t, ordinal, engine, "1")
+	}
+	return r
+}
+
+func (f *fixture) runRedis(t *testing.T, name string) *rotation {
+	t.Helper()
+	instance := redistest.NewInstance(func(i *v1alpha1.RedisInstance) { i.Namespace, i.Name, i.UID = "default", name, "" })
+	require.NoError(t, f.kube.Create(t.Context(), instance))
+	instance.Status.ObservedGeneration = instance.Generation
+	for _, condition := range []string{v1alpha1.ConditionReady, v1alpha1.ConditionRolloutComplete} {
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{Type: condition, Status: metav1.ConditionTrue, Reason: "Test"})
+	}
+	require.NoError(t, f.kube.Status().Update(t.Context(), instance))
+	return f.run(t, name, "redis")
+}
+
+func (f *fixture) runDragonfly(t *testing.T, name, phase string) *rotation {
+	t.Helper()
+	object, err := foreignapi.ToUnstructured(&foreignapi.Dragonfly{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}, Spec: foreignapi.DragonflySpec{Replicas: 3},
+	})
+	require.NoError(t, err)
+	object.SetGroupVersionKind(foreignapi.DragonflyGVK)
+	require.NoError(t, f.kube.Create(t.Context(), object))
+	f.setDragonflyPhase(t, name, phase)
+	return f.run(t, name, "dragonfly")
+}
+
+func (f *fixture) setDragonflyPhase(t *testing.T, name, phase string) {
+	t.Helper()
+	object := &unstructured.Unstructured{}
+	object.SetGroupVersionKind(foreignapi.DragonflyGVK)
+	require.NoError(t, f.kube.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: name}, object))
+	require.NoError(t, unstructured.SetNestedField(object.Object, phase, "status", "phase"))
+	if err := f.kube.Status().Update(t.Context(), object); err != nil {
+		require.NoError(t, f.kube.Update(t.Context(), object), "the CRD has no status subresource")
+	}
+}
+
+func (f *fixture) drainEvents() []string {
+	var result []string
+	for len(f.events) > 0 {
+		result = append(result, <-f.events)
+	}
 	return result
 }
 
