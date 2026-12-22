@@ -230,3 +230,26 @@ func TestSession_IgnoresWhatItDoesNotKnow(t *testing.T) {
 	assert.NotNil(t, a.receive(t).GetHeartbeatAck())
 	assert.Equal(t, 1.0, testutil.ToFloat64(r.metrics.messages.WithLabelValues("unknown", "received")))
 }
+
+func TestSession_StoresSamples(t *testing.T) {
+	store := dbtest.NewStore(t)
+	cluster := newCluster(t, store, "prod-east")
+	a := cluster.connect(t, startReplica(t, store, replicaOptions{deaf: true}))
+	samples := &agentpb.AgentMessage{Body: &agentpb.AgentMessage_MetricsBatch{MetricsBatch: &agentpb.MetricsBatch{Samples: []*agentpb.MetricSample{
+		{Instance: newRef("one"), At: timestamppb.Now(), Reachable: true},
+		{Instance: newRef("one"), At: timestamppb.New(time.Now().AddDate(1, 0, 0)), Reachable: true}, // It costs no others.
+	}}}}
+	a.send(t, newUpdate("one", ""))
+	a.send(t, samples)
+	a.settle(t)
+	connection, err := store.Connect(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = connection.Close(t.Context()) }()
+	var stored int
+	require.NoError(t, connection.QueryRow(t.Context(), `SELECT count(*) FROM metric_samples`).Scan(&stored))
+	assert.Equal(t, 1, stored)
+
+	cluster.execute(t, `ALTER TABLE metric_samples RENAME TO away`)
+	a.send(t, samples)
+	a.settle(t) // The session goes on.
+}

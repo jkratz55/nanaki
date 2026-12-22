@@ -34,6 +34,10 @@ type noInstances struct{}
 
 func (noInstances) Instances() []*agentpb.Instance { return nil }
 
+type noSampler struct{}
+
+func (noSampler) SetInterval(time.Duration) {}
+
 // start runs something until the test ends or stop is called, whichever is first.
 func start(t *testing.T, run func(ctx context.Context)) (stop func()) {
 	t.Helper()
@@ -57,6 +61,7 @@ func startPortal(t *testing.T, store *db.Store, name, address string) (actualAdd
 	settings := config.Default()
 	settings.GRPC.Address = address
 	settings.Agents.HeartbeatInterval = 100 * time.Millisecond
+	settings.Agents.MetricsInterval = time.Second
 	logger := zaptest.NewLogger(t).Named(name)
 	agents, err := hub.New(t.Context(), settings, hub.Dependencies{
 		Store: store, ReplicaID: name, Metrics: prometheus.NewRegistry(), Logger: logger,
@@ -78,7 +83,7 @@ func startAgent(t *testing.T, name, address, tokenFile string) (stop func()) {
 	registry := prometheus.NewRegistry()
 	settings := agentconfig.PortalConfig{Address: address, TokenFile: tokenFile}
 	client := stream.NewClient(settings, &agentpb.Hello{ClusterName: clusterName, AgentVersion: name}, stream.Dependencies{
-		Outbox: stream.NewOutbox(registry), Inventory: noInstances{}, Metrics: registry, Logger: zaptest.NewLogger(t).Named(name),
+		Outbox: stream.NewOutbox(registry), Inventory: noInstances{}, Sampler: noSampler{}, Metrics: registry, Logger: zaptest.NewLogger(t).Named(name),
 	})
 	return start(t, client.Run)
 }

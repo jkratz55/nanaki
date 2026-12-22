@@ -2,13 +2,16 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v5"
 
 	"github.com/jkratz55/nanaki/internal/portal/audit"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/authz"
 	"github.com/jkratz55/nanaki/internal/portal/db"
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/problem"
 )
 
@@ -58,6 +61,28 @@ func (a *access) toReadInstance(ctx context.Context, resource authz.Resource) (a
 		return caller, problem.NotFound("instance")
 	}
 	return caller, nil
+}
+
+// findInstance returns an instance and who is calling. For an instance that the caller may
+// not see, the error is the same as for one that does not exist.
+func (a *access) findInstance(ctx context.Context, queries *dbgen.Queries, id string) (dbgen.GetInstanceRow, auth.Caller, error) {
+	row, err := queries.GetInstance(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return row, auth.Caller{}, problem.NotFound("instance")
+	}
+	if err != nil {
+		return row, auth.Caller{}, err
+	}
+	caller, err := a.toReadInstance(ctx, resourceOf(row.Instance))
+	return row, caller, err
+}
+
+// resourceOf returns what decides who may do something with an instance.
+func resourceOf(instance dbgen.Instance) authz.Resource {
+	if instance.TeamID == nil {
+		return authz.Resource{}
+	}
+	return authz.Resource{TeamID: *instance.TeamID}
 }
 
 // toChange returns whom the audit log should name for the change. A refusal is

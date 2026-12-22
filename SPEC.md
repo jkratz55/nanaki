@@ -2757,7 +2757,7 @@ Secrets and ConfigMaps are **not** cached. Passwords are read on demand by the a
 
 **Change detection.** One second after an informer event or a changed role, **all** instances are built anew from the caches, and also every 5 minutes, because some phases depend on an instance's age. That is simpler than finding out which instance an object belongs to, and cheap: it takes no requests, and events that arrive in the meantime share one rebuild. Each message is compared with the previous one (`proto.Equal`, ignoring `observed_at`); identical messages are not resent. If the object behind an instance has another `uid` than before, `InstanceRemoved` for the old one is sent first. A `Dragonfly` resource that this version of the Agent cannot decode keeps its last message and is logged as an error; it is not reported as removed.
 
-**Roles** of `RedisInstance` and `Dragonfly` pods are known from `status.master` and the pods' `role` label. The pods of redis-ha releases are asked by `RoleWatcher` every 10 seconds, with the limits of the `sampler` configuration. WP-32 lets the sampler, which asks the same pods anyway, take this over.
+**Roles** of `RedisInstance` and `Dragonfly` pods are known from `status.master` and the pods' `role` label. The pods of redis-ha releases have no such label: the sampler (§11.7) asks them and their Sentinels in every round and passes the roles to the inventory with `SetRoles`.
 
 ### 11.4 Discovery rules
 
@@ -2888,32 +2888,37 @@ Connections are opened per use and closed afterwards. No pooling: the Dragonfly 
 
 ### 11.7 Sampler
 
-Package `internal/agent/sampler`, type `Sampler`. Every `Welcome.metrics_interval` (default 30 s) it samples every instance, bounded by `sampler.concurrency` workers.
+Package `internal/agent/sampler`, type `Sampler`. Every `Welcome.metrics_interval` (30 s until the first `Welcome`) it samples every instance. At most `sampler.concurrency` instances are sampled at a time, and the pods of one instance are asked in parallel. Sampling goes on while the Agent is disconnected; the outbox keeps the newest batches (§11.2).
+
+**Rounds** happen at whole multiples of the interval on the clock, and every sample of a round carries that exact time. So a bucket of the length of the interval (§13.9) always holds one sample. The first round, at start, only learns the counters and the roles and sends nothing: a sample whose rates are all 0 would look like an instance without traffic.
 
 Per instance:
 
-1. Resolve access. For each engine pod run `INFO` with a `podTimeout` deadline (Redis: default sections; Dragonfly: `INFO ALL`).
+1. Resolve access. For each engine pod run `INFO` (default sections, which suffice for both engines). `podTimeout` covers everything for one pod, including a second attempt with the previous password.
 2. Parse into `redisconn.Info` (a map of section to key/value, plus typed accessors). The parser is tolerant: unknown keys are kept, missing keys read as zero. Fixture files of real `INFO` output for Redis 7.2, Redis 8.12 and Dragonfly 2.2 live in `test/fixtures/info/`.
-3. Update each pod's observed role (`role:master|slave`). If any role changed, trigger an inventory rebuild for the instance.
-4. Compute per-pod counter deltas, then aggregate into one `MetricSample` (§12.3) using the table below. **Deltas are taken per pod, before any summing.** The sampler keeps the previous counters in a map keyed by pod UID. For each counter and each pod it computes `max(0, current − previous)`; a pod with no previous entry (new, restarted with a new UID, or unreachable last time) contributes 0 for this interval. Only then are the per-pod deltas added up. Summing the raw counters first and differencing the totals would make one pod restart or one unreachable pod drag the whole instance's rate to zero or below.
-5. Append to the current `MetricsBatch`; flush when it holds 200 samples or the sampling round ends.
+3. For redis-ha releases, also ask the Sentinels, and pass the roles of the pods to the inventory (§11.3), which reports a change at once.
+4. Find the master: the one pod whose `INFO` says `role:master`. If several say so, for example during a failover, it is the one that the resource's status, or the majority of a release's Sentinels, names. If that does not settle it either, the instance has no master in this round.
+5. Compute per-pod counter deltas, then aggregate into one `MetricSample` (§12.3) using the table below. **Deltas are taken per pod, before any summing.** The sampler keeps the previous counters keyed by pod name and the server's `run_id`, which also tells a restarted container from its predecessor in the same pod. For each counter and each pod it computes `max(0, current − previous)` and divides it by the time between the two answers of that pod; a pod with no previous entry (new, restarted, or unreachable last time) contributes 0 for this interval. Only then are the per-pod rates added up. Summing the raw counters first and differencing the totals would make one pod restart or one unreachable pod drag the whole instance's rate to zero or below.
+6. Append to the current `MetricsBatch`; flush when it holds 200 samples or the sampling round ends.
 
 | Metric | Aggregation |
 |---|---|
 | `used_memory_bytes`, `rss_bytes`, `max_memory_bytes`, `keys`, `mem_fragmentation_ratio` | From the master (`keys` = sum of `keys=` over all `dbN` lines) |
-| `connected_clients`, `blocked_clients` | Sum over pods |
-| `ops_per_sec` | Sum of `instantaneous_ops_per_sec` over pods |
+| `connected_clients`, `blocked_clients` | Sum over pods. Includes Sentinels, HAProxy's checks and the Agent itself |
+| `ops_per_sec` | Sum of `instantaneous_ops_per_sec` over pods. Replicas count the writes they repeat, so a write counts once per pod |
 | `hit_rate` | `ΣΔhits / (ΣΔhits + ΣΔmisses)`, where each Δ is a per-pod delta; `-1` when the denominator is 0 |
 | `evicted_keys_per_sec`, `expired_keys_per_sec`, `rejected_connections_per_sec` | Per-pod delta of the current master, divided by elapsed seconds (0 in the interval in which the master changed) |
-| `net_input_bytes_per_sec`, `net_output_bytes_per_sec` | Sum of per-pod deltas of `total_net_input_bytes` / `total_net_output_bytes`, divided by elapsed seconds |
+| `net_input_bytes_per_sec`, `net_output_bytes_per_sec` | Sum of per-pod deltas of `total_net_input_bytes` / `total_net_output_bytes`, divided by elapsed seconds. Redis includes the replication in these counters and Dragonfly does not, so `total_net_repl_input_bytes` / `total_net_repl_output_bytes` are subtracted: the metrics tell what clients send and receive |
 | `cpu_cores_used` | Sum of per-pod deltas of `used_cpu_sys + used_cpu_user`, divided by elapsed seconds |
 | `connected_replicas` | Master's `connected_slaves` |
-| `max_replication_lag_bytes` | Max over replicas of `master_repl_offset − offset` from the master's `slaveN:` lines; `-1` if unknown |
+| `max_replication_lag_bytes` | Max over replicas with `state=online` of `master_repl_offset − offset` from the master's `slaveN:` lines; `-1` if unknown. A replica that is still copying the data has no meaningful offset |
 | `reachable` | True if the master answered |
 
-A per-pod counter that goes backwards yields 0 for that pod in that interval, never a negative number. The first sample after the Agent starts has all rates 0. Entries for pod UIDs that no longer exist are dropped from the map after each round. Sample timestamps are the Agent's clock in UTC; the Portal discards samples whose timestamp is implausible (§13.7.5).
+A per-pod counter that goes backwards yields 0 for that pod in that interval, never a negative number. Counters of servers that did not answer in a round are forgotten. Sample timestamps are the Agent's clock in UTC; the Portal discards samples whose timestamp is implausible (§13.7.5).
 
-**Dragonfly differs** (`INFO ALL` of 2.2.1, see the fixtures). `mem_fragmentation_ratio` is missing: compute it as `used_memory_rss / used_memory`. `rejected_connections` is `-1`: treat negative counters as 0. The master reports no offsets, and its `slaveN:` lines have `lag`, a number of journal entries and not bytes: `max_replication_lag_bytes` is `-1`. Section headings are capitalised differently (`# Cpu`), which the parser evens out. A new catalog version needs new fixtures.
+**Failures.** An instance without a master still yields a sample, with `reachable = false`, and counts in `nanaki_agent_sample_failures_total`. Why pods did not answer is logged when it changes, not in every round.
+
+**Dragonfly differs** (`INFO` of 2.2.1, see the fixtures). `mem_fragmentation_ratio` is missing: compute it as `used_memory_rss / used_memory`. `rejected_connections` is `-1`: treat negative counters as 0. The master reports no offsets, and its `slaveN:` lines have `lag`, a number of journal entries and not bytes: `max_replication_lag_bytes` is `-1`. Section headings are capitalised differently (`# Cpu`), which the parser evens out. A new catalog version needs new fixtures.
 
 ### 11.8 Command executors
 
@@ -3032,7 +3037,7 @@ Cluster-wide when `watchNamespaces` is empty, otherwise a Role per namespace.
 
 ### 11.11 Agent metrics
 
-`nanaki_agent_connected` (gauge 0/1), `nanaki_agent_reconnects_total`, `nanaki_agent_instances` (gauge by `kind`), `nanaki_agent_sample_duration_seconds` (histogram), `nanaki_agent_sample_failures_total` (by `kind`), `nanaki_agent_commands_total` (by `type`, `status`), `nanaki_agent_command_duration_seconds` (histogram by `type`), `nanaki_agent_metrics_dropped_total`, `nanaki_agent_outbox_depth` (gauge by `lane`).
+`nanaki_agent_connected` (gauge 0/1), `nanaki_agent_reconnects_total`, `nanaki_agent_instances` (gauge by `kind`), `nanaki_agent_sample_duration_seconds` (histogram, per instance and round), `nanaki_agent_sample_failures_total` (by `kind`; samples of instances whose master did not answer), `nanaki_agent_commands_total` (by `type`, `status`), `nanaki_agent_command_duration_seconds` (histogram by `type`), `nanaki_agent_metrics_dropped_total`, `nanaki_agent_outbox_depth` (gauge by `lane`).
 
 ---
 
@@ -4328,11 +4333,13 @@ For each `InstanceUpdate`:
 
 #### 13.7.5 Metrics ingest
 
-`MetricsBatch` samples are mapped from `InstanceRef` to instance ID through a per-session cache filled by the upserts. Samples for unknown references are dropped.
+`metrics.Recorder` stores a `MetricsBatch` with one statement, which joins the samples to the live `instances` rows of the cluster by namespace, name and observed UID. This needs no cache of instance IDs. Samples for unknown references, for example of an instance that was just deleted, are dropped and counted with `reason="unknown"`.
 
 **Timestamps are checked before insertion.** A sample whose `at` is earlier than `now() - retention.metrics` or later than `now() + 5 minutes` is dropped and counted in `nanaki_portal_metric_samples_rejected_total{reason="timestamp"}`. A single sample outside every existing partition would otherwise make PostgreSQL reject the whole batch.
 
-The remaining rows are inserted with a single multi-row `INSERT ... ON CONFLICT (instance_id, at) DO NOTHING` per batch. If the insert still fails with "no partition of relation found" (the partition job has not yet created today's partition after a long outage), the hub creates the missing partitions (§13.9) and retries once.
+**Unknown values are stored as null:** every number of a sample with `reachable = false`, a `hit_rate` or replication lag of `-1`, a fragmentation ratio of 0, and numbers that are not finite or do not fit the column.
+
+Rows are inserted with `ON CONFLICT (instance_id, at) DO NOTHING`. If the insert still fails with "no partition of relation found" (the partition job has not yet created today's partition after a long outage), the recorder creates the missing partitions (§13.9) and retries once. Any other failure is logged and the samples are lost; the session goes on, because state and commands matter more than a gap in a chart.
 
 ### 13.8 Operations
 
@@ -4399,17 +4406,17 @@ The plaintext exists only in the Agent's memory, in the handling replica's memor
 
 Package `internal/portal/metrics`.
 
-- **Partitions.** A singleton job runs hourly: create daily partitions, with boundaries at 00:00 UTC, for today and the next two days if missing (`CREATE TABLE IF NOT EXISTS metric_samples_YYYYMMDD PARTITION OF metric_samples FOR VALUES FROM (...) TO (...)`); drop partitions entirely older than `retention.metrics`. The first run happens during startup before the hub accepts streams.
+- **Partitions.** A singleton job runs hourly: create daily partitions, with boundaries at 00:00 UTC, for today and the next two days if missing (`CREATE TABLE IF NOT EXISTS metric_samples_YYYYMMDD PARTITION OF metric_samples FOR VALUES FROM (...) TO (...)`); drop partitions entirely older than `retention.metrics`. The first run happens at startup, and samples that arrive before it create the partitions they need (§13.7.5). Changes of the partitions exclude each other with a `SHARE UPDATE EXCLUSIVE` lock on `metric_samples`, under which samples are still read and written, and give up after waiting 3 s for a lock so that they never hold up the ingest. (An advisory lock would not do: the job runner already holds one named after the job.)
 - **Query.** `GET /api/v1/instances/{id}/metrics?range=<r>` (§14.5). Bucketing is done in SQL with `date_bin`:
 
 | `range` | Bucket | Points |
 |---|---|---|
-| `1h` | `max(30 s, agents.metricsInterval)`, that is, one bucket per sample | ≤ 120 |
+| `1h` | 30 s, that is, one bucket per sample | 120 |
 | `6h` | 2 min | 180 |
 | `24h` | 5 min | 288 |
 | `7d` | 30 min | 336 |
 
-Per bucket: `avg` for every numeric column, and additionally `max` for `used_memory_bytes`, `connected_clients` and `max_replication_lag_bytes`. A `hit_rate` of -1 is treated as null. Buckets without samples are returned as null so charts show gaps rather than interpolating. `date_bin` with `GROUP BY` only returns buckets that contain rows, so the gaps are filled in Go: the handler builds the full list of bucket start times from `from`, `to` and the step, then places each returned row at its index and leaves the rest null. `from` and `to` are aligned down to a multiple of the step so that successive calls produce the same bucket boundaries.
+Per bucket: `avg` for every numeric column, and additionally `max` for `used_memory_bytes`, `connected_clients` and `max_replication_lag_bytes`. No bucket is shorter than `agents.metricsInterval`, in any range; a longer interval gives longer and fewer buckets. Buckets without samples are returned as null so charts show gaps rather than interpolating. `date_bin` with `GROUP BY` only returns buckets that contain rows, so the query starts from `generate_series` over all bucket start times and joins the samples to it. `from` and `to` are aligned down to a multiple of the step so that successive calls produce the same bucket boundaries, and so the bucket still being filled is left out.
 
 ### 13.10 Dragonfly licence accounting (D-29)
 
@@ -5409,6 +5416,7 @@ All components expose Prometheus metrics. Controller and Agent metrics are liste
 | `nanaki_portal_bitbucket_requests_total` | counter | `endpoint`, `status` |
 | `nanaki_portal_indexer_last_success_timestamp_seconds` | gauge | |
 | `nanaki_portal_metric_samples_ingested_total` | counter | |
+| `nanaki_portal_metric_samples_rejected_total` | counter | `reason` (`timestamp`, `unknown`; §13.7.5) |
 | `nanaki_portal_sse_subscribers` | gauge | |
 | `nanaki_portal_job_runs_total`, `nanaki_portal_job_duration_seconds` | counter, histogram | `job`, `result` (`succeeded`, `failed`, `skipped`; skipped runs have no duration) |
 | `nanaki_portal_dragonfly_vcpus` | gauge | `kind` (`used`, `limit`) |
@@ -5596,6 +5604,8 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `agent/stream` | A snapshot is written contiguously while State, Metrics and command results are queued; they follow after `SnapshotEnd` | `SnapshotEnd` overtaking updates and causing resync loops |
 | `agent/stream` | A `CommandResult` produced while disconnected is sent on the next session | A finished operation appearing to hang until its deadline |
 | `agent/sampler` | One pod restarts between samples: the instance's rates stay positive | A single restart zeroing the whole instance's metrics |
+| `agent/sampler` | Redis's network counters are taken without the replication | Every write counted again for each replica, and Redis not comparable with Dragonfly |
+| `portal/metrics` | The partition job runs while the job runner holds its lock | The job waiting for itself, and partitions never created ahead or dropped |
 | `agent/commands` | `flush` with `db` set issues the flush on the connection that selected that database (asserted against a real Redis with data in databases 0 and 3) | Flushing database 0 instead of the requested one |
 | `agent/commands` | `slowlog` entries for `AUTH` and `CONFIG SET requirepass` have their arguments redacted; `events` excludes a sibling instance's events | Credential and cross-team leaks through diagnostics |
 | `agent/commands` | The result cache stays within `resultCacheMaxBytes` under many large results | Unbounded Agent memory |

@@ -65,8 +65,9 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	r.record(t, cluster, &agentpb.Instance{
 		Ref: &agentpb.InstanceRef{Kind: agentpb.ResourceKind_RESOURCE_KIND_REDIS_HA_RELEASE, Name: "cache"},
 	})
+	instance := "/instances/" + r.instance(t, "cache").ID.String()
 	for _, path := range []string{
-		"/instances", "/instances/" + r.instance(t, "cache").ID.String(), "/auth/config", "/me", "/capabilities", "/catalog/environments", "/catalog/versions", "/catalog/cost-centers",
+		"/instances", instance, instance + "/metrics", "/auth/config", "/me", "/capabilities", "/catalog/environments", "/catalog/versions", "/catalog/cost-centers",
 		"/catalog/config-keys", "/teams", "/teams/" + team, "/admin/clusters", "/admin/clusters/" + cluster,
 		"/admin/clusters/" + cluster + "/tokens", "/admin/environments", "/admin/environments/" + environment,
 		"/admin/versions", "/admin/cost-centers", "/admin/config-keys?pageSize=100", "/admin/users",

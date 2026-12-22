@@ -18,10 +18,12 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jkratz55/nanaki/internal/agentpb"
+	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/events"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
+	samples "github.com/jkratz55/nanaki/internal/portal/metrics"
 )
 
 const (
@@ -56,6 +58,7 @@ type Hub struct {
 	authenticator *authenticator
 	registry      *registry
 	metrics       *metrics
+	samples       *samples.Recorder
 	logger        *zap.Logger
 	server        *grpc.Server
 	listener      net.Listener
@@ -96,7 +99,8 @@ func New(ctx context.Context, settings config.Config, dependencies Dependencies)
 		store: dependencies.Store, replicaID: dependencies.ReplicaID, settings: settings.Agents,
 		authenticator: &authenticator{store: dependencies.Store, logger: logger},
 		registry:      newRegistry(), metrics: newMetrics(dependencies.Metrics), logger: logger,
-		server: grpc.NewServer(options...), listener: listener, stopping: make(chan struct{}),
+		samples: samples.NewRecorder(dependencies.Store, settings.Retention.Metrics, clock.System{}, dependencies.Metrics, logger),
+		server:  grpc.NewServer(options...), listener: listener, stopping: make(chan struct{}),
 		helloTimeout: defaultHelloTimeout, recordInterval: defaultRecordInterval,
 	}
 	agentpb.RegisterAgentHubServer(h.server, h)

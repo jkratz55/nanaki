@@ -29,6 +29,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/httpapi"
 	"github.com/jkratz55/nanaki/internal/portal/hub"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
+	"github.com/jkratz55/nanaki/internal/portal/metrics"
 	"github.com/jkratz55/nanaki/web"
 )
 
@@ -120,7 +121,8 @@ func run(
 	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
 	listener.Handle(events.ChannelEvents, agents.HandleEvent)
 	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger,
-		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob(), agents.LivenessJob())
+		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob(), agents.LivenessJob(),
+		metrics.NewPartitionJob(store, settings.Retention.Metrics, clock.System{}, logger))
 	if err != nil {
 		return err
 	}

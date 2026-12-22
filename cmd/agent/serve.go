@@ -14,6 +14,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/agent/access"
 	"github.com/jkratz55/nanaki/internal/agent/config"
 	"github.com/jkratz55/nanaki/internal/agent/inventory"
+	"github.com/jkratz55/nanaki/internal/agent/sampler"
 	"github.com/jkratz55/nanaki/internal/agent/stream"
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/buildinfo"
@@ -48,9 +49,11 @@ func serve(
 		return err
 	}
 	resolver := access.NewResolver(live, instances.Cached(), settings.ClusterDomain)
-	roles := inventory.NewRoleWatcher(instances, resolver, settings.Sampler, logger)
+	samples := sampler.New(settings.Sampler, sampler.Dependencies{
+		Inventory: instances, Outbox: outbox, Resolver: resolver, Metrics: registry, Logger: logger,
+	})
 	portal := stream.NewClient(settings.Portal, newHello(settings, cluster.capabilities), stream.Dependencies{
-		Outbox: outbox, Inventory: instances, Metrics: registry, Logger: logger,
+		Outbox: outbox, Inventory: instances, Sampler: samples, Metrics: registry, Logger: logger,
 	})
 	monitor := foreignapi.NewCapabilityMonitor(cluster.discover, cluster.capabilities, capabilityCheckInterval, logger)
 	logger.Info("starting", logging.Cluster(settings.ClusterName), zap.String("portal", settings.Portal.Address))
@@ -64,7 +67,7 @@ func serve(
 		// Being connected is no condition: a restart would not bring the Portal back.
 		health.Started()
 		var background sync.WaitGroup
-		background.Go(func() { roles.Run(ctx) })
+		background.Go(func() { samples.Run(ctx) })
 		portal.Run(ctx)
 		background.Wait()
 		return nil

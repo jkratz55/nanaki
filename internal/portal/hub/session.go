@@ -238,11 +238,23 @@ func (s *session) handle(ctx context.Context, message *agentpb.AgentMessage) err
 		return s.ingester.remove(ctx, body.InstanceRemoved)
 	case *agentpb.AgentMessage_SnapshotEnd:
 		return s.ingester.end(ctx, body.SnapshotEnd)
+	case *agentpb.AgentMessage_MetricsBatch:
+		s.recordSamples(ctx, body.MetricsBatch)
+		return nil
 	default:
-		// Metrics come with WP-32 and commands with WP-50. Also what a newer Agent sends
-		// is ignored.
+		// Commands come with WP-50. Also what a newer Agent sends is ignored.
 		s.logger.Debug("message ignored", zap.String("type", typeOf(message)))
 		return nil
+	}
+}
+
+// recordSamples stores measurements. If that fails they are lost, but this is no reason to
+// end the session: the Agent does not send them again.
+func (s *session) recordSamples(ctx context.Context, batch *agentpb.MetricsBatch) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	if err := s.hub.samples.Record(ctx, s.agent.clusterID, batch.GetSamples()); err != nil {
+		s.logger.Warn("cannot store samples; they are lost", zap.Int("samples", len(batch.GetSamples())), zap.Error(err))
 	}
 }
 

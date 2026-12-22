@@ -24,6 +24,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/logging/grpclog"
 	"github.com/jkratz55/nanaki/internal/logging/kubelog"
+	"github.com/jkratz55/nanaki/internal/logging/redislog"
 )
 
 func main() {
@@ -61,6 +62,7 @@ func run(configFile string) error {
 	defer zap.RedirectStdLog(logger)()
 	kubelog.Install(logger)
 	grpclog.Install(logger)
+	redislog.Install(logger)
 
 	cluster, err := findCluster()
 	if err != nil {

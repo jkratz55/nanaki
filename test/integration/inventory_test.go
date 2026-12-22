@@ -2,7 +2,9 @@ package integration
 
 import (
 	"context"
+	"net"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,8 +20,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/agent/access"
 	agentconfig "github.com/jkratz55/nanaki/internal/agent/config"
 	"github.com/jkratz55/nanaki/internal/agent/inventory"
+	"github.com/jkratz55/nanaki/internal/agent/sampler"
 	"github.com/jkratz55/nanaki/internal/agent/stream"
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/portal/db"
@@ -27,8 +31,26 @@ import (
 	"github.com/jkratz55/nanaki/internal/testutil/kubetest"
 )
 
-// startInventory runs an Agent that watches a cluster.
-func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile string) (stop func()) {
+// redirect is an access.Resolver that sends connections to the pods elsewhere, because the
+// test cluster runs none.
+type redirect struct {
+	*access.Resolver
+	host string
+	port int
+}
+
+func (r redirect) Resolve(ctx context.Context, instance *agentpb.Instance) (access.Access, error) {
+	target, err := r.Resolver.Resolve(ctx, instance)
+	target.Port = r.port
+	for i := range target.Pods {
+		target.Pods[i].IP = r.host
+	}
+	return target, err
+}
+
+// startInventory runs an Agent that watches a cluster. It finds the servers of all
+// instances at engine, which may be empty.
+func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engine string) (stop func()) {
 	t.Helper()
 	registry, settings, logger := prometheus.NewRegistry(), agentconfig.Default(), zaptest.NewLogger(t).Named("agent")
 	outbox := stream.NewOutbox(registry)
@@ -36,15 +58,30 @@ func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile strin
 		Kubernetes: cluster, Capabilities: inventory.Capabilities{RedisInstances: true}, Outbox: outbox, Metrics: registry, Logger: logger,
 	})
 	require.NoError(t, err)
+	live, err := client.New(cluster, client.Options{})
+	require.NoError(t, err)
+	servers := redirect{Resolver: access.NewResolver(live, instances.Cached(), "cluster.local")}
+	if engine != "" {
+		host, port, err := net.SplitHostPort(engine)
+		require.NoError(t, err)
+		servers.host = host
+		servers.port, err = strconv.Atoi(port)
+		require.NoError(t, err)
+	}
+	samples := sampler.New(settings.Sampler, sampler.Dependencies{
+		Inventory: instances, Outbox: outbox, Resolver: servers, Metrics: registry, Logger: logger,
+	})
 	portal := agentconfig.PortalConfig{Address: address, TokenFile: tokenFile}
-	client := stream.NewClient(portal, &agentpb.Hello{ClusterName: clusterName, AgentVersion: "test"}, stream.Dependencies{
-		Outbox: outbox, Inventory: instances, Metrics: registry, Logger: logger,
+	connection := stream.NewClient(portal, &agentpb.Hello{ClusterName: clusterName, AgentVersion: "test"}, stream.Dependencies{
+		Outbox: outbox, Inventory: instances, Sampler: samples, Metrics: registry, Logger: logger,
 	})
 	stopInventory := start(t, func(ctx context.Context) { assert.NoError(t, instances.Run(ctx)) })
 	<-instances.Synced()
-	stopClient := start(t, client.Run)
+	stopSampler := start(t, samples.Run)
+	stopClient := start(t, connection.Run)
 	return func() {
 		stopClient()
+		stopSampler()
 		stopInventory()
 	}
 }
@@ -102,7 +139,7 @@ func TestInventory_ReachesThePortal(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	createToken(t, store, createCluster(t, store), tokenFile)
 	address, _ := startPortal(t, store, "portal", "127.0.0.1:0")
-	stopAgent := startInventory(t, restConfig, address, tokenFile)
+	stopAgent := startInventory(t, restConfig, address, tokenFile, "")
 	expect := func(want map[string]string) {
 		t.Helper()
 		require.EventuallyWithT(t, func(c *assert.CollectT) { assert.Equal(c, want, statuses(c, t.Context(), store)) }, patience, patience/200)
@@ -118,6 +155,6 @@ func TestInventory_ReachesThePortal(t *testing.T) {
 	stopAgent()
 	require.NoError(t, kube.Delete(t.Context(), first))
 	require.NoError(t, kube.Create(t.Context(), instance("b")))
-	startInventory(t, restConfig, address, tokenFile)
+	startInventory(t, restConfig, address, tokenFile, "")
 	expect(map[string]string{"legacy/old-redis-ha": "deleted", "redis/a": "deleted", "redis/b": "provisioning"})
 }

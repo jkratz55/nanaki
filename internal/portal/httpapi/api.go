@@ -6,6 +6,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/jkratz55/nanaki/api/openapi"
+	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/portal/authz"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
@@ -18,9 +19,9 @@ const publicOperation = "getAuthConfig"
 // laterOperations are in the contract but do not exist yet (SPEC §21). The operation
 // streamEvents is not among them, because no route is generated for it.
 var laterOperations = []string{
-	// WP-32, WP-43 and WP-53
+	// WP-43 and WP-53
 	"createInstance", "validateNewInstance", "updateInstance", "validateInstanceUpdate",
-	"deleteInstance", "assignInstance", "getInstanceMetrics", "listInstanceActivity",
+	"deleteInstance", "assignInstance", "listInstanceActivity",
 	// WP-50 and WP-52
 	"revealInstanceCredentials", "listInstanceOperations", "createOperation", "getOperation",
 	// WP-43 and WP-44
@@ -49,6 +50,7 @@ type api struct {
 	*configKeysHandler
 	*usersHandler
 	*instancesHandler
+	*metricsHandler
 }
 
 func newAPI(settings config.Config, store *db.Store) api {
@@ -64,6 +66,9 @@ func newAPI(settings config.Config, store *db.Store) api {
 		configKeysHandler:   &configKeysHandler{store: store, access: allowed},
 		usersHandler:        &usersHandler{store: store, access: allowed},
 		instancesHandler:    &instancesHandler{store: store, access: allowed, gitOps: settings.GitOps},
+		metricsHandler: &metricsHandler{
+			store: store, access: allowed, interval: settings.Agents.MetricsInterval, clock: clock.System{},
+		},
 	}
 }
 

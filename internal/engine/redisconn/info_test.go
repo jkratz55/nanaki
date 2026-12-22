@@ -66,3 +66,22 @@ func TestInfo_Replication_LinkIsDownDuringTheFirstCopy(t *testing.T) {
 	assert.False(t, copying.Replication().LinkUp)
 	assert.Equal(t, Replication{}, ParseInfo("").Replication())
 }
+
+func TestInfo_ReplicationLag(t *testing.T) {
+	for name, known := range map[string]bool{
+		"redis-7.2-master": true, "redis-8.12-master": true, "redis-8.12-replica": false,
+		"dragonfly-2.2-master":  false, // It reports a number of journal entries.
+		"dragonfly-2.2-replica": false,
+	} {
+		lag, ok := fixture(t, name).ReplicationLag()
+		assert.Zero(t, lag, name)
+		assert.Equal(t, known, ok, name)
+	}
+
+	lag, ok := ParseInfo("# Replication\r\nrole:master\r\nmaster_repl_offset:1000\r\n" +
+		"slave0:ip=a,port=1,state=online,offset=990,lag=0\r\nslave1:ip=b,port=1,state=online,offset=400,lag=0\r\n" +
+		"slave2:ip=c,port=1,state=online,offset=1001,lag=0\r\n" +
+		"slave3:ip=d,port=1,state=send_bulk,offset=0,lag=0\r\n").ReplicationLag()
+	assert.True(t, ok)
+	assert.EqualValues(t, 600, lag, "a replica that is still copying does not count")
+}

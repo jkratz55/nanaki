@@ -13,6 +13,9 @@ var kindNames = map[agentpb.ResourceKind]string{
 	agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY:        "dragonfly",
 }
 
+// KindName returns what metrics call a kind of instance.
+func KindName(kind agentpb.ResourceKind) string { return kindNames[kind] }
+
 func newInstanceCounts(registerer prometheus.Registerer) *prometheus.GaugeVec {
 	counts := prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "nanaki_agent_instances", Help: "Instances in the cluster by kind.",

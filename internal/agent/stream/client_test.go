@@ -90,12 +90,17 @@ type fakeInventory struct{ instances []*agentpb.Instance }
 
 func (i *fakeInventory) Instances() []*agentpb.Instance { return i.instances }
 
+type fakeSampler struct{ intervals chan time.Duration }
+
+func (s *fakeSampler) SetInterval(interval time.Duration) { s.intervals <- interval }
+
 // testAgent is a running Client and the Portal it connects to. It must be made in a
 // synctest bubble.
 type testAgent struct {
 	*Client
 	portal    *fakePortal
 	inventory *fakeInventory
+	sampler   *fakeSampler
 	logs      *observer.ObservedLogs
 	tokenFile string
 }
@@ -113,12 +118,12 @@ func newTestAgent(t *testing.T) *testAgent {
 	}()
 
 	core, logs := observer.New(zap.DebugLevel)
-	a := &testAgent{portal: portal, inventory: &fakeInventory{}, logs: logs, tokenFile: filepath.Join(t.TempDir(), "token")}
+	a := &testAgent{portal: portal, inventory: &fakeInventory{}, sampler: &fakeSampler{make(chan time.Duration, 9)}, logs: logs, tokenFile: filepath.Join(t.TempDir(), "token")}
 	require.NoError(t, os.WriteFile(a.tokenFile, []byte("nnk_first\n"), 0o600))
 	registry := prometheus.NewRegistry()
 	settings := config.PortalConfig{Address: "127.0.0.1:9090", TokenFile: a.tokenFile}
 	a.Client = NewClient(settings, &agentpb.Hello{ClusterName: "prod-east"}, Dependencies{
-		Outbox: NewOutbox(registry), Inventory: a.inventory, Metrics: registry, Logger: zap.New(core),
+		Outbox: NewOutbox(registry), Inventory: a.inventory, Sampler: a.sampler, Metrics: registry, Logger: zap.New(core),
 	})
 	a.dialOptions = []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 		return listener.DialContext(ctx)
@@ -151,7 +156,7 @@ func (a *testAgent) accept(t *testing.T) *call {
 	t.Helper()
 	c := a.answer(t)
 	c.send(t, &agentpb.PortalMessage{Body: &agentpb.PortalMessage_Welcome{Welcome: &agentpb.Welcome{
-		ClusterId: "1", HeartbeatInterval: durationpb.New(testInterval),
+		ClusterId: "1", HeartbeatInterval: durationpb.New(testInterval), MetricsInterval: durationpb.New(3 * testInterval),
 	}}})
 	return c
 }
@@ -164,6 +169,7 @@ func TestClient_Run_IntroducesItself(t *testing.T) {
 		first := a.accept(t)
 		first.expect(t, 2)
 		assert.Equal(t, 1.0, testutil.ToFloat64(a.metrics.connected))
+		assert.Equal(t, 3*testInterval, <-a.sampler.intervals)
 		assert.Zero(t, testutil.ToFloat64(a.metrics.reconnects))
 		assert.Equal(t, []string{"Bearer nnk_first"}, metadata.ValueFromIncomingContext(first.stream.Context(), "authorization"))
 		hello := first.messages[0].GetHello()

@@ -169,10 +169,10 @@ func TestInventory_FindsReleases(t *testing.T) {
 	require.Len(t, i.Instances(), 1)
 	release := i.Instances()[0].GetRef()
 	assert.Equal(t, "old-redis-ha", release.GetName())
-	i.setRoles(release, access.Roles{ByPod: map[access.Pod]agentpb.Role{{}: agentpb.Role_ROLE_MASTER}})
+	i.SetRoles(release, access.Roles{ByPod: map[access.Pod]agentpb.Role{{}: agentpb.Role_ROLE_MASTER}})
 	assert.Len(t, i.wake, 1)
 	<-i.wake
-	i.setRoles(release, access.Roles{ByPod: map[access.Pod]agentpb.Role{{}: agentpb.Role_ROLE_MASTER}})
+	i.SetRoles(release, access.Roles{ByPod: map[access.Pod]agentpb.Role{{}: agentpb.Role_ROLE_MASTER}})
 	assert.Empty(t, i.wake, "that was known")
 
 	i.settings.Discovery.RedisHA.Enabled = false

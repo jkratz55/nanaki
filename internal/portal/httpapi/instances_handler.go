@@ -14,7 +14,6 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
-	"github.com/jkratz55/nanaki/internal/portal/problem"
 )
 
 // instancesHandler shows the instances (SPEC §14.4).
@@ -115,18 +114,7 @@ func (h *instancesHandler) GetInstance(
 }
 
 func (h *instancesHandler) readInstance(ctx context.Context, queries *dbgen.Queries, id string) (apigen.InstanceDetail, error) {
-	row, err := queries.GetInstance(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return apigen.InstanceDetail{}, problem.NotFound("instance")
-	}
-	if err != nil {
-		return apigen.InstanceDetail{}, err
-	}
-	resource := authz.Resource{}
-	if row.Instance.TeamID != nil {
-		resource.TeamID = *row.Instance.TeamID
-	}
-	caller, err := h.access.toReadInstance(ctx, resource)
+	row, caller, err := h.access.findInstance(ctx, queries, id)
 	if err != nil {
 		return apigen.InstanceDetail{}, err
 	}
@@ -142,6 +130,7 @@ func (h *instancesHandler) readInstance(ctx context.Context, queries *dbgen.Quer
 	if err != nil {
 		return apigen.InstanceDetail{}, err
 	}
+	resource := resourceOf(row.Instance)
 	detail.Permissions = view.permissions(func(action authz.Action) bool {
 		return h.access.policy.Authorize(caller.Identity, action, resource) == nil
 	})

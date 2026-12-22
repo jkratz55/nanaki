@@ -90,3 +90,27 @@ func (i Info) Replication() Replication {
 		return Replication{}
 	}
 }
+
+// ReplicationLag returns how many bytes the slowest replica of a master is behind. Only
+// Redis says so, and only of replicas that have finished their initial copy; ok is false
+// if nothing is known.
+func (i Info) ReplicationLag() (bytes int64, ok bool) {
+	const section = "replication"
+	written := i.Int(section, "master_repl_offset")
+	for _, replica := range i[section] {
+		// For example "slave0:ip=10.0.0.2,port=6379,state=online,offset=130,lag=0".
+		if !strings.Contains(replica, ",state=online,") {
+			continue
+		}
+		for field := range strings.SplitSeq(replica, ",") {
+			text, isOffset := strings.CutPrefix(field, "offset=")
+			if !isOffset {
+				continue
+			}
+			if offset, err := strconv.ParseInt(text, 10, 64); err == nil {
+				bytes, ok = max(bytes, written-offset), true
+			}
+		}
+	}
+	return bytes, ok
+}

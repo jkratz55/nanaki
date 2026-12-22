@@ -43,10 +43,18 @@ type Inventory interface {
 	Instances() []*agentpb.Instance
 }
 
+// Sampler measures the instances.
+type Sampler interface {
+	// SetInterval is told how often the Portal wants it to, each time that the Agent has
+	// connected.
+	SetInterval(interval time.Duration)
+}
+
 // Dependencies is what a Client works with.
 type Dependencies struct {
 	Outbox    *Outbox
 	Inventory Inventory
+	Sampler   Sampler
 	Metrics   prometheus.Registerer
 	Logger    *zap.Logger
 }
@@ -57,6 +65,7 @@ type Client struct {
 	hello       *agentpb.Hello
 	outbox      *Outbox
 	inventory   Inventory
+	sampler     Sampler
 	metrics     clientMetrics
 	logger      *zap.Logger
 	dialOptions []grpc.DialOption // more of them, for tests
@@ -69,8 +78,8 @@ func NewClient(settings config.PortalConfig, hello *agentpb.Hello, dependencies 
 	hello.SessionId = naming.NewID()
 	return &Client{
 		settings: settings, hello: hello, outbox: dependencies.Outbox, inventory: dependencies.Inventory,
-		metrics: newClientMetrics(dependencies.Metrics),
-		logger:  dependencies.Logger.Named("stream").With(logging.SessionID(hello.GetSessionId())),
+		sampler: dependencies.Sampler, metrics: newClientMetrics(dependencies.Metrics),
+		logger: dependencies.Logger.Named("stream").With(logging.SessionID(hello.GetSessionId())),
 	}
 }
 
@@ -120,6 +129,7 @@ func (c *Client) connect(ctx context.Context) (lasted time.Duration, err error) 
 	}
 	c.logger.Info("connected to the portal",
 		zap.String("cluster_id", welcome.GetClusterId()), zap.Duration("heartbeat_interval", welcome.GetHeartbeatInterval().AsDuration()))
+	c.sampler.SetInterval(welcome.GetMetricsInterval().AsDuration())
 	c.metrics.connected.Set(1)
 	defer c.metrics.connected.Set(0)
 	started := time.Now()

@@ -186,8 +186,9 @@ func (i *Inventory) changed() {
 	}
 }
 
-// setRoles records what the pods of an instance say about themselves.
-func (i *Inventory) setRoles(ref *agentpb.InstanceRef, roles access.Roles) {
+// SetRoles records what the pods of a redis-ha release say about themselves. For other
+// instances the Controller or the Dragonfly operator knows it.
+func (i *Inventory) SetRoles(ref *agentpb.InstanceRef, roles access.Roles) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.roles[keyOf(ref)].Equal(roles) {
