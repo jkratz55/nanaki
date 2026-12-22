@@ -11,8 +11,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/jkratz55/nanaki/internal/buildinfo"
-	"github.com/jkratz55/nanaki/internal/controller/chart"
 	"github.com/jkratz55/nanaki/internal/controller/config"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/logging/kubelog"
 	"github.com/jkratz55/nanaki/internal/logging/redislog"
@@ -80,7 +80,7 @@ func run(options options) error {
 	}
 	logger.Info("starting", zap.String("namespace", options.namespace), zap.Strings("watch_namespaces", controllerConfig.WatchNamespaces))
 	err = manager.Start(ctrl.SetupSignalHandler())
-	if errors.Is(err, chart.ErrCapabilitiesChanged) {
+	if errors.Is(err, foreignapi.ErrCapabilitiesChanged) {
 		return nil // Kubernetes starts the container again.
 	}
 	return err

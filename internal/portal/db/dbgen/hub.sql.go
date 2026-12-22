@@ -129,6 +129,24 @@ func (q *Queries) IsClusterConnected(ctx context.Context, arg IsClusterConnected
 	return connected, err
 }
 
+const lockConnection = `-- name: LockConnection :one
+SELECT id FROM clusters WHERE id = $1 AND connection_id = $2::uuid FOR SHARE
+`
+
+type LockConnectionParams struct {
+	ID           string
+	ConnectionID string
+}
+
+// Returns no row if there is a newer connection. Until the transaction ends, there cannot
+// be one.
+func (q *Queries) LockConnection(ctx context.Context, arg LockConnectionParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockConnection, arg.ID, arg.ConnectionID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const recordHeartbeat = `-- name: RecordHeartbeat :execrows
 UPDATE clusters SET last_heartbeat_at = now(), connected = true
 WHERE id = $1 AND connection_id = $2::uuid
@@ -146,6 +164,15 @@ func (q *Queries) RecordHeartbeat(ctx context.Context, arg RecordHeartbeatParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const recordSnapshot = `-- name: RecordSnapshot :exec
+UPDATE clusters SET last_snapshot_at = now() WHERE id = $1
+`
+
+func (q *Queries) RecordSnapshot(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, recordSnapshot, id)
+	return err
 }
 
 const touchClusterToken = `-- name: TouchClusterToken :exec

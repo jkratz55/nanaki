@@ -34,6 +34,7 @@ const (
 	defaultHelloTimeout   = 10 * time.Second
 	defaultRecordInterval = 10 * time.Second
 	queryTimeout          = 5 * time.Second
+	ingestTimeout         = 30 * time.Second // to store what an Agent reports, which may be a lot
 	stopTimeout           = 10 * time.Second
 	sweepInterval         = 15 * time.Second
 )

@@ -64,6 +64,25 @@ func TestCreateEnvironment_Validates(t *testing.T) {
 	assert.Contains(t, logged, "true", "what differs from the defaults")
 }
 
+func TestCreateEnvironment_AdoptsWhatIsInTheCluster(t *testing.T) {
+	store := dbtest.NewStore(t)
+	f := newFixture(t, store)
+	f.cluster = createCluster(t, store, "other")
+	id := naming.NewID()
+	execute(t, store, `INSERT INTO instances (id, cluster_id, namespace, name, engine, resource_kind, managed, status)
+		VALUES ($1::uuid, $2, 'legacy', 'a', 'redis', 'redis_ha_release', false, 'ready')`, id, f.cluster.ID)
+	environment, err := createEnvironment(t, store, EnvironmentInput{
+		Name: new("test"), DisplayName: new("Test"), ClusterID: &f.cluster.ID, Settings: []byte(`{}`),
+	})
+	require.NoError(t, err)
+	connection, err := store.Connect(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = connection.Close(t.Context()) }()
+	var environmentID string
+	require.NoError(t, connection.QueryRow(t.Context(), `SELECT environment_id::text FROM instances WHERE id = $1`, id).Scan(&environmentID))
+	assert.Equal(t, environment.ID, environmentID)
+}
+
 func TestUpdateEnvironment(t *testing.T) {
 	store := dbtest.NewStore(t)
 	f := newFixture(t, store)

@@ -1468,29 +1468,30 @@ type Instance struct {
 	ObservedAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
 	CreatedAt  *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	// Only keys with the "nanaki.jkratz55.github.io/" prefix are reported.
-	Labels             map[string]string `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Annotations        map[string]string `protobuf:"bytes,5,rep,name=annotations,proto3" json:"annotations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Generation         int64             `protobuf:"varint,6,opt,name=generation,proto3" json:"generation,omitempty"`
-	ObservedGeneration int64             `protobuf:"varint,7,opt,name=observed_generation,json=observedGeneration,proto3" json:"observed_generation,omitempty"` // 0 when the source does not report one
-	Phase              Phase             `protobuf:"varint,8,opt,name=phase,proto3,enum=nanaki.agent.v1.Phase" json:"phase,omitempty"`
-	Message            string            `protobuf:"bytes,9,opt,name=message,proto3" json:"message,omitempty"`
-	Conditions         []*Condition      `protobuf:"bytes,10,rep,name=conditions,proto3" json:"conditions,omitempty"`
-	Version            string            `protobuf:"bytes,11,opt,name=version,proto3" json:"version,omitempty"`
-	Image              string            `protobuf:"bytes,12,opt,name=image,proto3" json:"image,omitempty"`
-	DesiredReplicas    int32             `protobuf:"varint,13,opt,name=desired_replicas,json=desiredReplicas,proto3" json:"desired_replicas,omitempty"`
-	ReadyReplicas      int32             `protobuf:"varint,14,opt,name=ready_replicas,json=readyReplicas,proto3" json:"ready_replicas,omitempty"`
-	MemoryBytes        int64             `protobuf:"varint,15,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"` // engine container memory limit
-	CpuMillis          int64             `protobuf:"varint,16,opt,name=cpu_millis,json=cpuMillis,proto3" json:"cpu_millis,omitempty"`
-	StorageBytes       int64             `protobuf:"varint,17,opt,name=storage_bytes,json=storageBytes,proto3" json:"storage_bytes,omitempty"` // data or snapshot volume per pod; 0 if none
-	Shards             int32             `protobuf:"varint,18,opt,name=shards,proto3" json:"shards,omitempty"`                                 // Dragonfly only
-	SnapshotCron       string            `protobuf:"bytes,19,opt,name=snapshot_cron,json=snapshotCron,proto3" json:"snapshot_cron,omitempty"`  // Dragonfly only
-	Tiering            bool              `protobuf:"varint,20,opt,name=tiering,proto3" json:"tiering,omitempty"`                               // Dragonfly only
-	Pods               []*PodInfo        `protobuf:"bytes,21,rep,name=pods,proto3" json:"pods,omitempty"`
-	Endpoints          *Endpoints        `protobuf:"bytes,22,opt,name=endpoints,proto3" json:"endpoints,omitempty"`
-	Credentials        *CredentialsInfo  `protobuf:"bytes,23,opt,name=credentials,proto3" json:"credentials,omitempty"`
-	Rollout            *RolloutInfo      `protobuf:"bytes,24,opt,name=rollout,proto3" json:"rollout,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	Labels              map[string]string `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Annotations         map[string]string `protobuf:"bytes,5,rep,name=annotations,proto3" json:"annotations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Generation          int64             `protobuf:"varint,6,opt,name=generation,proto3" json:"generation,omitempty"`
+	ObservedGeneration  int64             `protobuf:"varint,7,opt,name=observed_generation,json=observedGeneration,proto3" json:"observed_generation,omitempty"` // 0 when the source does not report one
+	Phase               Phase             `protobuf:"varint,8,opt,name=phase,proto3,enum=nanaki.agent.v1.Phase" json:"phase,omitempty"`
+	Message             string            `protobuf:"bytes,9,opt,name=message,proto3" json:"message,omitempty"`
+	Conditions          []*Condition      `protobuf:"bytes,10,rep,name=conditions,proto3" json:"conditions,omitempty"`
+	Version             string            `protobuf:"bytes,11,opt,name=version,proto3" json:"version,omitempty"`
+	Image               string            `protobuf:"bytes,12,opt,name=image,proto3" json:"image,omitempty"`
+	DesiredReplicas     int32             `protobuf:"varint,13,opt,name=desired_replicas,json=desiredReplicas,proto3" json:"desired_replicas,omitempty"`
+	ReadyReplicas       int32             `protobuf:"varint,14,opt,name=ready_replicas,json=readyReplicas,proto3" json:"ready_replicas,omitempty"`
+	MemoryBytes         int64             `protobuf:"varint,15,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"` // engine container memory limit
+	CpuMillis           int64             `protobuf:"varint,16,opt,name=cpu_millis,json=cpuMillis,proto3" json:"cpu_millis,omitempty"`
+	StorageBytes        int64             `protobuf:"varint,17,opt,name=storage_bytes,json=storageBytes,proto3" json:"storage_bytes,omitempty"` // data or snapshot volume per pod; 0 if none
+	Shards              int32             `protobuf:"varint,18,opt,name=shards,proto3" json:"shards,omitempty"`                                 // Dragonfly only
+	SnapshotCron        string            `protobuf:"bytes,19,opt,name=snapshot_cron,json=snapshotCron,proto3" json:"snapshot_cron,omitempty"`  // Dragonfly only
+	Tiering             bool              `protobuf:"varint,20,opt,name=tiering,proto3" json:"tiering,omitempty"`                               // Dragonfly only
+	Pods                []*PodInfo        `protobuf:"bytes,21,rep,name=pods,proto3" json:"pods,omitempty"`
+	Endpoints           *Endpoints        `protobuf:"bytes,22,opt,name=endpoints,proto3" json:"endpoints,omitempty"`
+	Credentials         *CredentialsInfo  `protobuf:"bytes,23,opt,name=credentials,proto3" json:"credentials,omitempty"`
+	Rollout             *RolloutInfo      `protobuf:"bytes,24,opt,name=rollout,proto3" json:"rollout,omitempty"`
+	TieringStorageBytes int64             `protobuf:"varint,25,opt,name=tiering_storage_bytes,json=tieringStorageBytes,proto3" json:"tiering_storage_bytes,omitempty"` // Dragonfly only; tiering volume per pod
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Instance) Reset() {
@@ -1689,6 +1690,13 @@ func (x *Instance) GetRollout() *RolloutInfo {
 		return x.Rollout
 	}
 	return nil
+}
+
+func (x *Instance) GetTieringStorageBytes() int64 {
+	if x != nil {
+		return x.TieringStorageBytes
+	}
+	return 0
 }
 
 type Condition struct {
@@ -3141,7 +3149,7 @@ const file_nanaki_agent_v1_agent_proto_rawDesc = "" +
 	"\x0fInstanceRemoved\x12.\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1c.nanaki.agent.v1.InstanceRefR\x03ref\x129\n" +
 	"\n" +
-	"removed_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tremovedAt\"\xb3\t\n" +
+	"removed_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tremovedAt\"\xe7\t\n" +
 	"\bInstance\x12.\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1c.nanaki.agent.v1.InstanceRefR\x03ref\x12;\n" +
 	"\vobserved_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
@@ -3174,7 +3182,8 @@ const file_nanaki_agent_v1_agent_proto_rawDesc = "" +
 	"\x04pods\x18\x15 \x03(\v2\x18.nanaki.agent.v1.PodInfoR\x04pods\x128\n" +
 	"\tendpoints\x18\x16 \x01(\v2\x1a.nanaki.agent.v1.EndpointsR\tendpoints\x12B\n" +
 	"\vcredentials\x18\x17 \x01(\v2 .nanaki.agent.v1.CredentialsInfoR\vcredentials\x126\n" +
-	"\arollout\x18\x18 \x01(\v2\x1c.nanaki.agent.v1.RolloutInfoR\arollout\x1a9\n" +
+	"\arollout\x18\x18 \x01(\v2\x1c.nanaki.agent.v1.RolloutInfoR\arollout\x122\n" +
+	"\x15tiering_storage_bytes\x18\x19 \x01(\x03R\x13tieringStorageBytes\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a>\n" +

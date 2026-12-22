@@ -18,6 +18,12 @@ import (
 
 const reasonExpanding = "Expanding"
 
+// Reasons why the condition RolloutComplete is not True.
+const (
+	reasonInProgress   = "InProgress"
+	reasonPodsNotReady = "PodsNotReady" // It was complete before.
+)
+
 // readyConditions are the conditions Ready depends on, in the order in which
 // they explain why an instance is not.
 var readyConditions = []string{
@@ -29,6 +35,7 @@ var readyConditions = []string{
 // conditions Reconciled and CredentialsReady were set while converging, and so was
 // the reason why volumes cannot grow.
 func summarise(instance *v1alpha1.RedisInstance, observed observation, now time.Time) {
+	wasSettled := isSettled(instance)
 	summariseCounts(instance, observed)
 	summariseMaster(instance, observed, now)
 	summariseEndpoints(instance, observed)
@@ -42,7 +49,17 @@ func summarise(instance *v1alpha1.RedisInstance, observed observation, now time.
 	if meta.IsStatusConditionTrue(status.Conditions, v1alpha1.ConditionReady) && status.FirstReadyAt == nil {
 		status.FirstReadyAt = new(metav1.NewTime(now))
 	}
-	status.Phase = phase(instance, observed)
+	status.Phase = phase(instance, observed, wasSettled)
+}
+
+// isSettled reports whether the instance, as last seen, had all that its present spec asks
+// for, or had it before something broke. What is missing after that was lost, and is not
+// still to come.
+func isSettled(instance *v1alpha1.RedisInstance) bool {
+	ready := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReady)
+	phase := instance.Status.Phase
+	return ready != nil && ready.ObservedGeneration == instance.Generation &&
+		(phase == v1alpha1.PhaseReady || phase == v1alpha1.PhaseDegraded)
 }
 
 func summariseCounts(instance *v1alpha1.RedisInstance, observed observation) {
@@ -161,16 +178,19 @@ func growing(instance *v1alpha1.RedisInstance, claims []corev1.PersistentVolumeC
 }
 
 // summariseRollout follows SPEC §8.7.2: a rollout is complete when that can be
-// seen on the pods, not when nothing appears to be left to do.
+// seen on the pods, not when nothing appears to be left to do. A pod that is lost
+// afterwards does not begin another one.
 func summariseRollout(instance *v1alpha1.RedisInstance, observed observation) {
 	status := &instance.Status
 	statefulSet := observed.statefulSet
-	message := ""
+	message, reason := "", reasonInProgress
 	switch {
 	case statefulSet == nil:
 		message = "the StatefulSet does not exist yet"
 	case statefulSet.Status.ObservedGeneration < statefulSet.Generation || statefulSet.Status.UpdateRevision == "":
 		message = "the StatefulSet's latest change has not been processed yet"
+	case status.ReadyReplicas < instance.Spec.Replicas && hasLostPods(instance):
+		message, reason = fmt.Sprintf("%d of %d pods are ready", status.ReadyReplicas, instance.Spec.Replicas), reasonPodsNotReady
 	case status.UpdatedReplicas < instance.Spec.Replicas:
 		message = fmt.Sprintf("%d of %d pods have the current revision", status.UpdatedReplicas, instance.Spec.Replicas)
 	case status.ReadyReplicas < instance.Spec.Replicas:
@@ -178,7 +198,6 @@ func summariseRollout(instance *v1alpha1.RedisInstance, observed observation) {
 	case status.Replicas != instance.Spec.Replicas:
 		message = "pods are still being removed"
 	}
-	reason := "InProgress"
 	if rollout := status.Rollout; rollout != nil {
 		message = rollout.Message
 		if rollout.State == v1alpha1.RolloutStalled {
@@ -198,6 +217,16 @@ func summariseRollout(instance *v1alpha1.RedisInstance, observed observation) {
 		}
 	}
 	status.ObservedRestartRequest = requested
+}
+
+// hasLostPods reports whether the pods that are missing or not ready had been there:
+// everything the present spec asks for was rolled out, and no pod is being replaced.
+func hasLostPods(instance *v1alpha1.RedisInstance) bool {
+	status := instance.Status
+	last := meta.FindStatusCondition(status.Conditions, v1alpha1.ConditionRolloutComplete)
+	return status.Rollout == nil && status.UpdatedReplicas == status.Replicas &&
+		last != nil && last.ObservedGeneration == instance.Generation &&
+		(last.Status == metav1.ConditionTrue || last.Reason == reasonPodsNotReady)
 }
 
 func summariseAvailability(instance *v1alpha1.RedisInstance, observed observation) {
@@ -251,8 +280,9 @@ func explain(message string, pods []corev1.Pod) string {
 	return message
 }
 
-// phase returns the first phase that applies, in the order of SPEC §8.13.
-func phase(instance *v1alpha1.RedisInstance, observed observation) v1alpha1.RedisInstancePhase {
+// phase returns the first phase that applies, in the order of SPEC §8.13. wasSettled is
+// what isSettled said before.
+func phase(instance *v1alpha1.RedisInstance, observed observation, wasSettled bool) v1alpha1.RedisInstancePhase {
 	conditions := instance.Status.Conditions
 	isReady := meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionReady)
 	volumes := meta.FindStatusCondition(conditions, v1alpha1.ConditionVolumesReady)
@@ -266,7 +296,7 @@ func phase(instance *v1alpha1.RedisInstance, observed observation) v1alpha1.Redi
 		return v1alpha1.PhasePending
 	case instance.Status.FirstReadyAt == nil && !isReady:
 		return v1alpha1.PhaseProvisioning
-	case rollout.Reason == "InProgress" || isScalingDown(instance) || isRollingOut(observed.proxy):
+	case rollout.Reason == reasonInProgress || isScalingDown(instance) || isRollingOut(observed.proxy, wasSettled):
 		return v1alpha1.PhaseUpdating
 	case !isReady:
 		return v1alpha1.PhaseDegraded
@@ -293,13 +323,15 @@ func isScalingDown(instance *v1alpha1.RedisInstance) bool {
 	return reconciled != nil && reconciled.Reason == reasonScalingDown
 }
 
-func isRollingOut(deployment *appsv1.Deployment) bool {
+// isRollingOut reports whether HAProxy pods are being replaced or added. If the instance
+// was settled, a pod that is not available was lost.
+func isRollingOut(deployment *appsv1.Deployment, wasSettled bool) bool {
 	if deployment == nil {
 		return false
 	}
 	status := deployment.Status
 	return status.ObservedGeneration < deployment.Generation ||
-		status.UpdatedReplicas != status.Replicas || status.AvailableReplicas != status.Replicas
+		status.UpdatedReplicas != status.Replicas || !wasSettled && status.AvailableReplicas != status.Replicas
 }
 
 func isReady(pod corev1.Pod) bool {

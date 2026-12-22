@@ -114,6 +114,10 @@ func CreateEnvironment(ctx context.Context, tx *db.Tx, by audit.Source, in Envir
 	if err != nil {
 		return row, err
 	}
+	err = tx.AdoptInstancesOfCluster(ctx, dbgen.AdoptInstancesOfClusterParams{ClusterID: row.ClusterID, EnvironmentID: row.ID})
+	if err != nil {
+		return row, err
+	}
 	return created, recordEnvironment(ctx, tx, by, "environment.create", created, e)
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/events"
+	"github.com/jkratz55/nanaki/internal/portal/instances"
 )
 
 // agentStream is the Portal's end of a stream.
@@ -46,6 +47,7 @@ type session struct {
 	checks       chan struct{} // holds one request; more would not change anything
 	lastSequence uint64
 	lastRecorded time.Time // when the database last heard of a heartbeat
+	ingester     *ingester
 	logger       *zap.Logger
 }
 
@@ -55,6 +57,10 @@ func newSession(hub *Hub, stream agentStream, agent agent) *session {
 		arrivals: make(chan arrival), checks: make(chan struct{}, 1),
 	}
 	s.logger = hub.logger.With(logging.Cluster(agent.clusterName), zap.String("connection_id", s.connectionID))
+	s.ingester = &ingester{
+		store: hub.store, agent: agent, connectionID: s.connectionID, recorder: instances.NewRecorder(agent.clusterID, s.logger),
+		requestSnapshot: s.requestSnapshot, logger: s.logger,
+	}
 	// The token may have been revoked before the registry knew this session.
 	s.requestCheck()
 	return s
@@ -223,9 +229,18 @@ func (s *session) handle(ctx context.Context, message *agentpb.AgentMessage) err
 		}
 		s.lastRecorded = time.Now()
 		return s.check(ctx)
+	case *agentpb.AgentMessage_SnapshotBegin:
+		s.ingester.begin(body.SnapshotBegin)
+		return nil
+	case *agentpb.AgentMessage_InstanceUpdate:
+		return s.ingester.update(ctx, body.InstanceUpdate)
+	case *agentpb.AgentMessage_InstanceRemoved:
+		return s.ingester.remove(ctx, body.InstanceRemoved)
+	case *agentpb.AgentMessage_SnapshotEnd:
+		return s.ingester.end(ctx, body.SnapshotEnd)
 	default:
-		// Instances come with WP-31, metrics with WP-32 and commands with WP-50. Also
-		// what a newer Agent sends is ignored.
+		// Metrics come with WP-32 and commands with WP-50. Also what a newer Agent sends
+		// is ignored.
 		s.logger.Debug("message ignored", zap.String("type", typeOf(message)))
 		return nil
 	}
@@ -306,6 +321,10 @@ func (s *session) end(err error) error {
 	default:
 		return errTryAgain
 	}
+}
+
+func (s *session) requestSnapshot(reason string) error {
+	return s.send(&agentpb.PortalMessage{Body: &agentpb.PortalMessage_ResyncRequest{ResyncRequest: &agentpb.ResyncRequest{Reason: reason}}})
 }
 
 func (s *session) send(message *agentpb.PortalMessage) error {

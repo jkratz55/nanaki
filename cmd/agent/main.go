@@ -1,6 +1,6 @@
 // Command agent reports a cluster's instances to the Portal and runs operations on them (SPEC §11).
 //
-// So far it only connects. Instances, metrics and commands follow (SPEC §21).
+// So far it reports instances. Metrics and commands follow (SPEC §21).
 package main
 
 import (
@@ -14,11 +14,13 @@ import (
 
 	"go.uber.org/zap"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/jkratz55/nanaki/internal/agent/config"
 	"github.com/jkratz55/nanaki/internal/agent/inventory"
 	"github.com/jkratz55/nanaki/internal/buildinfo"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/logging/grpclog"
 	"github.com/jkratz55/nanaki/internal/logging/kubelog"
@@ -60,22 +62,36 @@ func run(configFile string) error {
 	kubelog.Install(logger)
 	grpclog.Install(logger)
 
-	capabilities, err := discover()
+	cluster, err := findCluster()
 	if err != nil {
 		return err
 	}
-	logger.Info("discovered the cluster", zap.Any("capabilities", capabilities))
-	return serve(ctx, settings, capabilities, level, logger)
+	logger.Info("discovered the cluster", zap.Any("capabilities", cluster.capabilities))
+	err = serve(ctx, settings, cluster, level, logger)
+	if errors.Is(err, foreignapi.ErrCapabilitiesChanged) {
+		return nil // Kubernetes starts the container again.
+	}
+	return err
 }
 
-func discover() (inventory.Capabilities, error) {
-	restConfig, err := ctrl.GetConfig()
-	if err != nil {
-		return inventory.Capabilities{}, fmt.Errorf("find the Kubernetes API: %w", err)
+// cluster is the Kubernetes cluster that the Agent is responsible for.
+type cluster struct {
+	config       *rest.Config
+	discover     func() (inventory.Capabilities, error)
+	capabilities inventory.Capabilities // when the Agent started
+}
+
+func findCluster() (cluster, error) {
+	found := cluster{}
+	var err error
+	if found.config, err = ctrl.GetConfig(); err != nil {
+		return found, fmt.Errorf("find the Kubernetes API: %w", err)
 	}
-	client, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	client, err := discovery.NewDiscoveryClientForConfig(found.config)
 	if err != nil {
-		return inventory.Capabilities{}, err
+		return found, err
 	}
-	return inventory.DiscoverCapabilities(client)
+	found.discover = func() (inventory.Capabilities, error) { return inventory.DiscoverCapabilities(client) }
+	found.capabilities, err = found.discover()
+	return found, err
 }

@@ -1047,19 +1047,19 @@ Dragonfly aborts on unknown flags. Before an admin adds a Dragonfly key, they mu
 
 ### 6.9 Instance status (Portal view)
 
-`instances.status` is derived, never set directly by a handler. `instances.DeriveStatus(row, openChangeRequest, observed)` in `internal/portal/instances/status.go` implements the table. The first matching row wins.
+`instances.status` is derived, never set directly by a handler. `instances.DeriveStatus(state)` in `internal/portal/instances/status.go` implements the table. The first matching row wins.
 
 | # | Condition | Status |
 |---|---|---|
 | 1 | `deleted_at` is set | `deleted` |
 | 2 | Managed, never observed, create change request is `declined`, `cancelled` or `failed` | `rejected` |
 | 3 | Managed, never observed, create change request is `pending`, `pr_open` or `awaiting_approval` | `requested` |
-| 4 | Managed, never observed, create change request is `merged` | `provisioning` |
-| 5 | A delete change request is `merged`, or observed phase is `TERMINATING` | `deleting` |
-| 6 | Managed, previously observed, Agent reported the resource removed, no delete change request | `missing` |
+| 4 | A delete change request is `merged`, or observed phase is `TERMINATING` | `deleting` |
+| 5 | Managed, never observed: its create change request is `merged`, or its manifest was found in Git and there is none | `provisioning` |
+| 6 | Managed, previously observed, Agent reported the resource removed, no merged delete change request | `missing` |
 | 7 | Observed phase `PENDING` or `PROVISIONING` | `provisioning` |
 | 8 | Observed phase `UPDATING` | `updating` |
-| 9 | Observed phase `DEGRADED` | `degraded` |
+| 9 | Observed phase `DEGRADED`, or one that this Portal does not know because the Agent is newer | `degraded` |
 | 10 | Observed phase `FAILED` | `failed` |
 | 11 | Observed phase `READY` | `ready` |
 
@@ -2203,7 +2203,7 @@ For **Dragonfly** there is no Nanaki finalizer on the primary resource: Argo CD 
 | `CredentialsReady` | The `InstanceCredential` has `SecretReady=True` | `Pending`, `SecretOwnedByOther`, `SecretCorrupt`, `SecretMissing`. (Still `True` during a rotation, with `RotationInProgress` in the message.) |
 | `CertificateReady` | TLS is off (reason `NotRequired`) or the Certificate is Ready | `Issuing`, `CertManagerNotInstalled`, `Failed` (the last attempt failed: the Certificate's condition `Issuing` is `False`). While a certificate is still valid a failed renewal leaves the condition `True`, with the cause in its message |
 | `VolumesReady` | Every PVC is Bound at the requested size | `Pending`, `Expanding`, `ExpansionNotSupported`, `ExpansionRefused`, `StaleVolumesFound` |
-| `RolloutComplete` | The StatefulSet controller has observed the current generation, and every pod is at the update revision and Ready (§8.7.2) | `InProgress`, `Stalled` |
+| `RolloutComplete` | The StatefulSet controller has observed the current generation, and every pod is at the update revision and Ready (§8.7.2) | `InProgress`, `Stalled`, `PodsNotReady` (it was complete for this `metadata.generation`, no rollout is recorded and no pod is outdated, but a pod is missing or not Ready: it was lost) |
 | `Available` | A master is known and at least one HAProxy pod is Ready | `NoMaster`, `ProxyUnavailable` |
 | `Ready` | All of the above are True, `readyReplicas == spec.replicas`, and all HAProxy replicas are Ready | The reason of the first failing condition |
 
@@ -2218,8 +2218,8 @@ Phase, first match wins:
 | `Updating` | `VolumesReady=False/Expanding`. Checked before `Pending`, because the StatefulSet is absent for a few seconds during an expansion (§8.8) |
 | `Pending` | No StatefulSet exists yet |
 | `Provisioning` | `firstReadyAt` is unset and `Ready` is not True |
-| `Updating` | `RolloutComplete=False/InProgress`, or `Reconciled=False/ScalingDown`, or the HAProxy Deployment is mid-rollout (its `status.observedGeneration` is behind its generation, or `updatedReplicas`, `availableReplicas` and `replicas` are not all equal) |
-| `Degraded` | `firstReadyAt` is set and `Ready` is not True (includes a stalled rollout) |
+| `Updating` | `RolloutComplete=False/InProgress`, or `Reconciled=False/ScalingDown`, or the HAProxy Deployment is mid-rollout (its `status.observedGeneration` is behind its generation, or `updatedReplicas != replicas`, or `availableReplicas != replicas` although the phase was not `Ready` or `Degraded` for this `metadata.generation` before) |
+| `Degraded` | `firstReadyAt` is set and `Ready` is not True (includes a stalled rollout, and a lost Redis or HAProxy pod until it is back) |
 | `Ready` | `Ready=True` |
 
 `observedGeneration` is set to `metadata.generation` only when `Reconciled=True`. `status.observedRestartRequest` follows the rule in §8.7.2: it is set only once every Redis pod carries the requested `restarted-at` value.
@@ -2706,7 +2706,7 @@ The file is read by the shared loader `internal/configload` (§13.2), so environ
 
 Intervals (heartbeat, metric sampling) are not local configuration; the Portal sends them in `Welcome` so they can be tuned centrally.
 
-`/readyz` is true once informers have synced. It does not depend on the Portal connection, so a Portal outage does not restart Agents.
+`/readyz` is true once informers have synced and all instances have been built. Only then does the Agent connect: a snapshot sent earlier would make the Portal take the missing instances for removed. Readiness does not depend on the Portal connection, so a Portal outage does not restart Agents.
 
 ### 11.2 Stream lifecycle
 
@@ -2738,22 +2738,26 @@ A message leaves the outbox once `stream.Send` has taken it. If the stream break
 
 ### 11.3 Inventory
 
-Package `internal/agent/inventory`, type `Inventory`. It maintains informers, turns Kubernetes objects into `agentpb.Instance` messages, and emits a message to the State lane whenever the built message differs from the last one sent for that key.
+Package `internal/agent/inventory`, type `Inventory`. It maintains informers, turns Kubernetes objects into `agentpb.Instance` messages, and emits a message to the State lane whenever the built message differs from the previous one for that key.
 
-**Informers** (each only if the resource exists in the cluster; presence is checked at startup and every 5 minutes, and the Agent exits cleanly to be restarted when the set of available CRDs changes):
+**Informers** (each only if the resource exists in the cluster; presence is checked at startup and every 5 minutes, and the Agent exits with code 0 to be restarted when the set of available CRDs changes. `foreignapi.CapabilityMonitor` does this for the Controller too):
 
 | Resource | Selector |
 |---|---|
 | `nanaki.jkratz55.github.io/v1alpha1` `RedisInstance`, `InstanceCredential` | all |
 | `dragonflydb.io/v1alpha1` `Dragonfly` (unstructured, via `internal/foreignapi`) | all |
-| `apps/v1` `StatefulSet`, `Deployment` | all in watched namespaces; filtered in code |
-| `v1` `Pod` | Label-selected informers: `nanaki.jkratz55.github.io/instance` exists; `app in (<appLabelValues>)` for unmanaged Redis server pods; `app in (<each appLabelValue>-haproxy)` for unmanaged HAProxy pods, which the chart labels `app=redis-ha-haproxy` rather than `app=redis-ha` (**VERIFY** against the chart); `app.kubernetes.io/name=dragonfly` |
-| `v1` `Service`, `PersistentVolumeClaim` | all in watched namespaces; filtered in code |
+| `apps/v1` `StatefulSet` | all in watched namespaces; filtered in code |
+| `v1` `Pod` | Three label-selected caches: (1) `nanaki.jkratz55.github.io/instance` exists; (2) that label does not exist and `app in (<appLabelValues>, <each appLabelValue>-haproxy)`, since the chart labels HAProxy pods `app=redis-ha-haproxy`; (3) that label does not exist and `app.kubernetes.io/name=dragonfly`. A controller-runtime cache takes one selector per type, hence three; excluding the first label from the others keeps a pod from being in two |
+| `v1` `Service` | all in watched namespaces; filtered in code |
 | `cert-manager.io/v1` `Certificate` (unstructured, via `internal/foreignapi`) | all in watched namespaces. Read-only. Provides `status.notAfter` and `status.revision`, and its changes are what trigger certificate handling (§11.9) without the Agent watching Secrets |
 
-Secrets are **not** cached. They are read on demand by the access resolver (§11.6), so secret values are held in memory only for the duration of a command or sample.
+Deployments and PersistentVolumeClaims are not watched, because nothing in an `Instance` message needs them.
 
-**Change detection.** Rebuilds are triggered by informer events for any object belonging to the instance and by the sampler when a pod's role changes. Rebuilds are debounced per instance by 1 second. The built message is compared (deterministic protobuf marshal, with `observed_at` zeroed) against the last sent; identical messages are not resent.
+Secrets and ConfigMaps are **not** cached. Passwords are read on demand by the access resolver (§11.6), so secret values are held in memory only for the duration of a command or sample. Two details that are not secret are read once and remembered (`detailReader`): the CA and expiry date of a certificate, read again when its Certificate's `status.revision` changes, or every 5 minutes if no Certificate belongs to the Secret; and the Sentinel group of a redis-ha release, read again when the StatefulSet's `generation` changes. After a failure the next attempt is a minute later, and the previous certificate details stay in use until then.
+
+**Change detection.** One second after an informer event or a changed role, **all** instances are built anew from the caches, and also every 5 minutes, because some phases depend on an instance's age. That is simpler than finding out which instance an object belongs to, and cheap: it takes no requests, and events that arrive in the meantime share one rebuild. Each message is compared with the previous one (`proto.Equal`, ignoring `observed_at`); identical messages are not resent. If the object behind an instance has another `uid` than before, `InstanceRemoved` for the old one is sent first. A `Dragonfly` resource that this version of the Agent cannot decode keeps its last message and is logged as an error; it is not reported as removed.
+
+**Roles** of `RedisInstance` and `Dragonfly` pods are known from `status.master` and the pods' `role` label. The pods of redis-ha releases are asked by `RoleWatcher` every 10 seconds, with the limits of the `sampler` configuration. WP-32 lets the sampler, which asks the same pods anyway, take this over.
 
 ### 11.4 Discovery rules
 
@@ -2775,7 +2779,7 @@ One builder per kind, each in its own file (`redis_instance_builder.go`, `dragon
 
 | Field | Source |
 |---|---|
-| `phase` | `status.phase`, mapped one to one |
+| `phase` | `status.phase`, mapped one to one; `TERMINATING` when `deletionTimestamp` is set, and `PENDING` while the Controller has written no status |
 | `message` | Message of the `Ready` condition |
 | `conditions` | Copied |
 | `generation`, `observed_generation` | `metadata.generation`, `status.observedGeneration` |
@@ -2783,7 +2787,7 @@ One builder per kind, each in its own file (`redis_instance_builder.go`, `dragon
 | `desired_replicas`, `ready_replicas` | `spec.replicas`, `status.readyReplicas` |
 | `memory_bytes`, `cpu_millis` | `spec.resources.limits.memory`, `spec.resources.requests.cpu` |
 | `storage_bytes` | `spec.persistence.size` |
-| `pods` | Pods labelled `nanaki.jkratz55.github.io/instance=<name>`; `component` from `nanaki.jkratz55.github.io/component`. For every kind, `waiting_reason` is the waiting reason of the pod's first non-ready container, or `Unschedulable` (with the scheduler's message appended to the instance `message`) when the pod has `PodScheduled=False` |
+| `pods` | Pods labelled `nanaki.jkratz55.github.io/instance=<name>`; `component` from `nanaki.jkratz55.github.io/component`. A pod is up to date if it has the StatefulSet's `status.updateRevision`, or, for HAProxy, the `pod-template-hash` of the youngest HAProxy pod. `status.master` is the master; other pods are replicas if they are Ready. For every kind, `waiting_reason` is the waiting reason of the pod's first non-ready container, or `Unschedulable` (with the scheduler's message appended to the instance `message`) when the pod has `PodScheduled=False` |
 | `endpoints` | `status.endpoints`. When TLS is on: `certificate_not_after` from `Certificate/<name>-tls` `status.notAfter`, and `ca_pem` from `Secret/<name>-tls` key `ca.crt` if that key exists (read when the Certificate's `status.revision` changes, not on every rebuild) |
 | `credentials` | From the child `InstanceCredential` status (§12.3) |
 | `rollout` | `status.rollout` |
@@ -2794,13 +2798,15 @@ The operator's status is only a phase string, so health is derived. First match 
 
 | # | Condition | `phase` |
 |---|---|---|
-| 1 | `deletionTimestamp` set, **or** the `Dragonfly` resource no longer exists while an `InstanceCredential` with the same name and `engine: dragonfly` still does | `TERMINATING` |
+| 1 | `deletionTimestamp` set, **or** the `Dragonfly` resource does not exist and an `InstanceCredential` with the same name and `engine: dragonfly` is being deleted. (One that is not being deleted belongs to an instance about to be created.) | `TERMINATING` |
 | 2 | No StatefulSet named like the resource | `PENDING` |
-| 3 | Every pod has a container waiting with reason `CrashLoopBackOff` or `ImagePullBackOff` | `FAILED` |
+| 3 | Every pod has a container waiting with reason `CrashLoopBackOff`, `ImagePullBackOff` or `ErrImagePull` (the last two alternate) | `FAILED` |
 | 4 | Any pod's `controller-revision-hash` differs from the StatefulSet's `status.updateRevision`, or `status.phase == "RollingUpdate"` | `UPDATING` |
-| 5 | No pod has ever been Ready (ready count 0 and no pod carries a `role` label) | `PROVISIONING` |
-| 6 | Ready pods `== spec.replicas`, exactly one pod has `role=master`, and `status.phase` is `Ready` or `ready` | `READY` |
+| 5 | Ready pods `== spec.replicas`, exactly one pod has `role=master`, and `status.phase` is `Ready` or `ready` | `READY` |
+| 6 | The resource is younger than 10 minutes and the Agent has not seen it `READY`, or no pod has ever been Ready (ready count 0 and no pod carries a `role` label) | `PROVISIONING` |
 | 7 | Otherwise | `DEGRADED`, with a message such as `2/3 pods ready` or `no master elected` |
+
+The operator does not record whether an instance has ever been ready, and pods get their role before replication is set up. Without the limit of 10 minutes, every new instance would be `DEGRADED` for a while. The Agent remembers, until it is restarted, which instances it has seen `READY`, so that a pod lost in the first 10 minutes shows as `DEGRADED` too.
 
 **Deletion is reported only when everything is gone.** Argo CD prunes a managed Dragonfly instance's `Dragonfly` resource and its `InstanceCredential` at the same time, but the credential can remain in `Terminating` for minutes while its finalizer removes the Key Vault secret (§8.12). The Agent therefore keeps the instance in its inventory, with phase `TERMINATING` and the last known `uid`, until **both** objects are gone, and only then sends `InstanceRemoved`. The Portal consequently does not free the name while clean-up is still running.
 
@@ -2812,8 +2818,9 @@ The operator's status is only a phase string, so health is derived. First match 
 | `memory_bytes`, `cpu_millis` | `spec.resources.limits` |
 | `shards` | Value of `--proactor_threads=` in `spec.args`; else CPU limit rounded up |
 | `pods` | Pods labelled `app=<name>, app.kubernetes.io/name=dragonfly`; `role` from the pod's `role` label |
-| `endpoints` | Host `<serviceName>.<ns>.svc.<clusterDomain>` (service name from `spec.serviceSpec.name`, default the resource name), port 6379, `tls = spec.tlsSecretRef != nil`. When TLS is on: `certificate_not_after` from the `Certificate` whose `spec.secretName` equals `spec.tlsSecretRef.name` (its `status.notAfter`), or, when no such Certificate exists, parsed from `tls.crt` during the periodic check of §11.9; `ca_pem` from that Secret's `ca.crt` if present |
-| `snapshot_cron`, `tiering` | `spec.snapshot.cron`, `spec.tiering != nil` |
+| `endpoints` | Host `<serviceName>.<ns>.svc.<clusterDomain>` (service name from `spec.serviceSpec.name`, default the resource name), port 6379, `tls = spec.tlsSecretRef != nil`. When TLS is on: `certificate_not_after` from the `Certificate` whose `spec.secretName` equals `spec.tlsSecretRef.name` (its `status.notAfter`), or, when no such Certificate exists, parsed from `tls.crt`, which is read every 5 minutes (§11.3); `ca_pem` from that Secret's `ca.crt` if present |
+| `snapshot_cron`, `storage_bytes` | `spec.snapshot.cron` and the size of its volume |
+| `tiering`, `tiering_storage_bytes` | `spec.tiering != nil` and the size of its volume |
 | `credentials` | `secret_name` and key from `spec.authentication.passwordFromSecret`; versions from an `InstanceCredential` with the same name if one exists |
 
 #### 11.5.3 `REDIS_HA_RELEASE`
@@ -2821,16 +2828,18 @@ The operator's status is only a phase string, so health is derived. First match 
 | # | Condition | `phase` |
 |---|---|---|
 | 1 | StatefulSet `deletionTimestamp` set | `TERMINATING` |
-| 2 | `status.updateRevision != status.currentRevision` or `status.observedGeneration != metadata.generation` | `UPDATING` |
-| 3 | `readyReplicas == spec.replicas` and the sampler knows a master | `READY` |
-| 4 | `readyReplicas == 0` and the StatefulSet is younger than 10 minutes | `PROVISIONING` |
+| 2 | Any pod's `controller-revision-hash` differs from `status.updateRevision`, or `status.observedGeneration != metadata.generation` | `UPDATING` |
+| 3 | At least `spec.replicas` pods are Ready, and a master is known or no pod could be asked for its role | `READY` |
+| 4 | The StatefulSet is younger than 10 minutes and the Agent has not seen the release `READY` | `PROVISIONING` |
 | 5 | Otherwise | `DEGRADED` |
+
+Row 2 looks at the pods because `status.currentRevision` never catches up with the update strategy `OnDelete`. Row 3 does not hold it against a release if the Agent cannot talk to its pods, since the reason may be a network policy or one of the limitations in §11.6.
 
 | Field | Source |
 |---|---|
 | `version`, `image` | Tag and reference of the container named `redis` |
 | `memory_bytes`, `cpu_millis` | That container's limits and requests |
-| `pods` | StatefulSet pods (`component = ENGINE`), plus the pods matched by the selector of `Deployment/<name>-haproxy` if it exists (`component = PROXY`) |
+| `pods` | StatefulSet pods (`component = ENGINE`), plus the pods with the labels `app=<app>-haproxy` and the same `release` (`component = PROXY`) |
 | `endpoints` | If `Service/<name>-haproxy` exists: its DNS name with the ports named `tcp-haproxy` and `tcp-haproxyreadonly` (the names in chart 4.52.0; fall back to port numbers 6379 and 6380 if no port carries those names). Without HAProxy, `primary_host` is empty and clients use Sentinel. Always: `sentinel_host = <name>.<ns>.svc.<clusterDomain>`, `sentinel_port = 26379`, `sentinel_master_group` |
 | `credentials.secret_name`, `.secret_key` | From the `redis` container's `AUTH` environment variable `valueFrom.secretKeyRef`. Absent means no auth. (The variable name is that of chart 4.52.0.) |
 
@@ -2842,11 +2851,13 @@ Package `internal/agent/access`, type `Resolver`. It answers one question for th
 type Access struct {
     Kind            agentpb.ResourceKind
     Pods            []PodTarget        // engine pods with an IP
+    Replicas        int                // how many there should be
     Port            int                // 6379 for Redis, 9999 (admin) for Dragonfly
     Password        secret.Value       // empty for Dragonfly admin port
     PreviousPassword secret.Value      // tried second; set during a rotation
     SentinelPort    int                // 26379 for Redis, 0 for Dragonfly
     MasterGroup     string             // Sentinel master group name
+    Hosts           map[string]int     // every address by which a Sentinel may know a pod, to its ordinal
 }
 
 type PodTarget struct {
@@ -2860,7 +2871,7 @@ type PodTarget struct {
 | Kind | Port | Auth | Master discovery |
 |---|---|---|---|
 | `REDIS_INSTANCE` | pod IP : 6379, plaintext | `Secret/<name>-credentials` keys `password`, `previous-password` | Sentinel majority (same procedure as §8.7.3) |
-| `REDIS_HA_RELEASE` | pod IP : 6379, plaintext | Secret discovered per §11.5.3 | Sentinel majority; master group parsed from `sentinel monitor <group>` in `ConfigMap/<name>-configmap`, default `mymaster` |
+| `REDIS_HA_RELEASE` | pod IP : 6379, plaintext | Secret discovered per §11.5.3 | Sentinel majority; master group from `MASTER_GROUP="<group>"` in `init.sh` of `ConfigMap/<name>-configmap` (the chart writes `sentinel monitor` only when a pod starts), else from `sentinel monitor <group>` in its `sentinel.conf`, else `mymaster` |
 | `DRAGONFLY` | pod IP : 9999, plaintext | none | Pod label `role=master` |
 
 `secret.Value` (package `internal/secret`) wraps a string, redacts itself as `[REDACTED]` in every formatting and encoding path (§4.2.7 rule 9), and exposes the value only through `Reveal()`.
@@ -3010,8 +3021,8 @@ Cluster-wide when `watchNamespaces` is empty, otherwise a Role per namespace.
 | `nanaki.jkratz55.github.io` | `redisinstances`, `instancecredentials` | get, list, watch, patch | Inventory; restart and rotate annotations |
 | `dragonflydb.io` | `dragonflies` | get, list, watch, patch | Inventory; restart annotation; TLS reload marker |
 | `apps` | `statefulsets` | get, list, watch, patch | Inventory; restart of unmanaged redis-ha |
-| `apps` | `deployments` | get, list, watch | Inventory |
-| `""` | `pods`, `services`, `persistentvolumeclaims`, `configmaps`, `events` | get, list, watch | Inventory, diagnostics |
+| `""` | `pods`, `services` | get, list, watch | Inventory |
+| `""` | `configmaps`, `events` | get, list | Sentinel group of a release; diagnostics |
 | `""` | `pods/log` | get | `logs` diagnostic |
 | `""` | `secrets` | get | Access resolver, reveal. **No** list or watch. |
 | `cert-manager.io` | `certificates` | get, list, watch | Certificate expiry, and noticing renewals without watching Secrets (§11.9) |
@@ -3210,7 +3221,7 @@ message Instance {
   int32 ready_replicas = 14;
   int64 memory_bytes = 15;         // engine container memory limit
   int64 cpu_millis = 16;
-  int64 storage_bytes = 17;        // data or snapshot volume per pod; 0 if none
+  int64 storage_bytes = 17;        // data or snapshot volume per pod; 0 if none (tiering: see field 25)
   int32 shards = 18;               // Dragonfly only
   string snapshot_cron = 19;       // Dragonfly only
   bool tiering = 20;               // Dragonfly only
@@ -3219,6 +3230,7 @@ message Instance {
   Endpoints endpoints = 22;
   CredentialsInfo credentials = 23;
   RolloutInfo rollout = 24;
+  int64 tiering_storage_bytes = 25;   // Dragonfly only; tiering volume per pod
 }
 
 message Condition {
@@ -4285,7 +4297,11 @@ Every connection-state change publishes `cluster.updated`.
 
 #### 13.7.3 Snapshot ingest
 
-Between `SnapshotBegin` and `SnapshotEnd` the session records the `(kind, namespace, name, uid)` of every `InstanceUpdate`. On `SnapshotEnd`, in one transaction, every instance row of that cluster that has an observed resource and was not in the set is processed as if `InstanceRemoved` had been received. `clusters.last_snapshot_at` is set. A snapshot whose `instance_count` does not match the number received is discarded and a `ResyncRequest` is sent; after three consecutive mismatches the hub closes the stream instead, so that a framing bug cannot turn into a tight resync loop.
+Between `SnapshotBegin` and `SnapshotEnd` the session records the `(kind, namespace, name)` of every `InstanceUpdate`, which is stored at once like any other. On `SnapshotEnd`, in one transaction, every instance row of that cluster that has an observed resource and was not in the set is processed as if `InstanceRemoved` had been received. `clusters.last_snapshot_at` is set. A snapshot whose `instance_count` does not match the number received is discarded and a `ResyncRequest` is sent; after three consecutive mismatches the hub closes the stream with `DataLoss` instead, so that a framing bug cannot turn into a tight resync loop.
+
+**Only the current session writes.** Every transaction of §13.7.3 and §13.7.4 first locks the cluster's row (`FOR SHARE`) and compares `connection_id`. If another session has taken over, this one ends as superseded; late messages of an old Agent cannot overwrite newer ones.
+
+**Errors.** If PostgreSQL refuses the data of one instance (error classes 22 and 23), that instance is logged and skipped, because it would be refused again. Any other error ends the session, so that the Agent reconnects and sends a snapshot.
 
 #### 13.7.4 Instance upsert
 
@@ -4296,17 +4312,19 @@ For each `InstanceUpdate`:
 1. **Locate the row.** Rows with status `deleted` or `rejected` are never candidates.
    a. If annotation `nanaki.jkratz55.github.io/instance-id` is a UUID and a live row with that ID exists **in this cluster with the same namespace and name**: use it.
    b. Else the live row with `(cluster_id, namespace, name)`.
-   c. Else insert a new row: `managed = false`, `engine` and `resource_kind` from the message, `environment_id` = the cluster's environment if one exists, team from label `nanaki.jkratz55.github.io/team` if it resolves to an active team (`team_source = label`).
+   c. Else insert a new row: `managed = false`, `engine` and `resource_kind` from the message, `environment_id` = the cluster's environment if one exists, team from label `nanaki.jkratz55.github.io/team` if it resolves to an active team (`team_source = label`). An unknown instance that is already `TERMINATING` is not inserted.
    An `instance-id` annotation that points to a row in another cluster, or with a different name, is ignored and logged: a copied manifest must not hijack another instance.
 2. **Tombstones.** If the `instance-id` annotation names a row that is `deleted`, the update is **dropped** (logged at debug): it describes a resource that Argo CD is in the middle of pruning, or one it briefly created from an intermediate commit. It must neither revive the deleted row nor appear as a new unmanaged instance. The matching `InstanceRemoved` is ignored in the same way.
-3. **Kind change.** If the located row's `resource_kind` differs from the message's (for example an unmanaged redis-ha release was replaced by a managed `RedisInstance` of the same name), mark the old row `deleted` and continue from 1c or 1a.
-4. **Write** `observed` (protojson), `observed_uid`, `observed_at`, `observed_change_id` (from annotation `nanaki.jkratz55.github.io/change-id`), `first_ready_at` (set once when phase first becomes `READY`). For unmanaged rows also write the denormalised `version`, `memory_mb`, `replicas`, `vcpus` from the message.
-5. **Derive status** (§6.9). If it changed, write it.
-6. Publish `instance.updated`. If the instance has a change request in status `merged`, `NOTIFY nanaki_changes`.
+3. **Kind change.** If the located row's `resource_kind` differs from the message's (for example an unmanaged redis-ha release was replaced by a managed `RedisInstance` of the same name), and the row is unmanaged, mark it `deleted` and continue from 1c. If the row is managed, log a warning and drop the update: the manifest in Git still claims the name, and only its owners can settle that.
+4. **Write** `observed` (protojson), `observed_uid`, `observed_at`, `observed_change_id` (from annotation `nanaki.jkratz55.github.io/change-id`), `first_ready_at` (set once when phase first becomes `READY`). For unmanaged rows also write the denormalised `version`, `memory_mb`, `replicas`, `vcpus` from the message, and the team from its label: the assignment follows the label, and ends with it, unless an administrator has assigned the instance.
+5. **Derive status** (§6.9).
+6. If nothing differs from the stored row, which is usual during a snapshot, stop: nothing is written, not even `observed_at`. Otherwise write the row and publish `instance.updated`, also to a team that has just lost the instance. If the instance has a change request in status `merged`, `NOTIFY nanaki_changes`.
 
-`InstanceRemoved`: clear `observed`. Unmanaged → `status = deleted`, `deleted_at = now()`. Managed → derive status: `deleting` when a delete change request is merged, in which case the worker's evidence check (§13.6.5) then marks the change request `applied` and the instance `deleted`; otherwise `missing`.
+`InstanceRemoved` is ignored if its `uid` is not `observed_uid`. Otherwise clear `observed`. Unmanaged → `status = deleted`, `deleted_at = now()`. Managed → derive status: `deleting` when a delete change request is merged, in which case the worker's evidence check (§13.6.5) then marks the change request `applied` and the instance `deleted`; otherwise `missing`.
 
 `observed_at` records when the Portal last stored a **change** for the instance. The Agent does not resend unchanged instances, so this timestamp is not a liveness signal and is never compared with the clock; liveness comes from the cluster's heartbeat (§6.9).
+
+**Environments.** An environment that is created for a cluster adopts the unmanaged instances already found there (`environment_id`).
 
 #### 13.7.5 Metrics ingest
 

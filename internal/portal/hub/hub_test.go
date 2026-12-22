@@ -153,6 +153,20 @@ func (c testCluster) requireDisconnected(t *testing.T) {
 	assert.NotNil(t, c.row(t).DisconnectedAt)
 }
 
+// statuses returns the status of the instances by name.
+func (c testCluster) statuses(t *testing.T) map[string]string {
+	t.Helper()
+	rows, err := c.store.ListInstances(t.Context(), dbgen.ListInstancesParams{
+		Everything: true, IncludeDeleted: true, ClusterID: &c.id, MaxRows: 100,
+	})
+	require.NoError(t, err)
+	found := map[string]string{}
+	for _, row := range rows {
+		found[row.Instance.Name] = row.Instance.Status
+	}
+	return found
+}
+
 func (c testCluster) hello() *agentpb.Hello {
 	return &agentpb.Hello{
 		ProtocolVersion: 1, ClusterName: c.name, SessionId: uuid.NewString(), AgentVersion: "1.2.3", KubernetesVersion: "v1.37.0",
@@ -210,6 +224,23 @@ func (a *fakeAgent) introduce(t *testing.T, hello *agentpb.Hello) {
 func (a *fakeAgent) beat(t *testing.T) {
 	t.Helper()
 	a.send(t, &agentpb.AgentMessage{Body: &agentpb.AgentMessage_Heartbeat{Heartbeat: &agentpb.Heartbeat{}}})
+}
+
+// sendSnapshot sends all of one, but claims a number of instances.
+func (a *fakeAgent) sendSnapshot(t *testing.T, claimed uint32, names ...string) {
+	t.Helper()
+	a.send(t, &agentpb.AgentMessage{Body: &agentpb.AgentMessage_SnapshotBegin{SnapshotBegin: &agentpb.SnapshotBegin{SnapshotId: "s"}}})
+	for _, name := range names {
+		a.send(t, newUpdate(name, "s"))
+	}
+	a.send(t, newSnapshotEnd("s", claimed))
+}
+
+// settle waits until the Portal has handled everything that was sent.
+func (a *fakeAgent) settle(t *testing.T) {
+	t.Helper()
+	a.beat(t)
+	require.NotNil(t, a.receive(t).GetHeartbeatAck())
 }
 
 func (a *fakeAgent) receive(t *testing.T) *agentpb.PortalMessage {

@@ -18,8 +18,8 @@ const publicOperation = "getAuthConfig"
 // laterOperations are in the contract but do not exist yet (SPEC §21). The operation
 // streamEvents is not among them, because no route is generated for it.
 var laterOperations = []string{
-	// WP-31, WP-43 and WP-53
-	"listInstances", "getInstance", "createInstance", "validateNewInstance", "updateInstance", "validateInstanceUpdate",
+	// WP-32, WP-43 and WP-53
+	"createInstance", "validateNewInstance", "updateInstance", "validateInstanceUpdate",
 	"deleteInstance", "assignInstance", "getInstanceMetrics", "listInstanceActivity",
 	// WP-50 and WP-52
 	"revealInstanceCredentials", "listInstanceOperations", "createOperation", "getOperation",
@@ -48,6 +48,7 @@ type api struct {
 	*costCentersHandler
 	*configKeysHandler
 	*usersHandler
+	*instancesHandler
 }
 
 func newAPI(settings config.Config, store *db.Store) api {
@@ -62,6 +63,7 @@ func newAPI(settings config.Config, store *db.Store) api {
 		costCentersHandler:  &costCentersHandler{store: store, access: allowed},
 		configKeysHandler:   &configKeysHandler{store: store, access: allowed},
 		usersHandler:        &usersHandler{store: store, access: allowed},
+		instancesHandler:    &instancesHandler{store: store, access: allowed, gitOps: settings.GitOps},
 	}
 }
 

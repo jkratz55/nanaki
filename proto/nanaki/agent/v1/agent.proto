@@ -166,6 +166,7 @@ message Instance {
   Endpoints endpoints = 22;
   CredentialsInfo credentials = 23;
   RolloutInfo rollout = 24;
+  int64 tiering_storage_bytes = 25;   // Dragonfly only; tiering volume per pod
 }
 
 message Condition {

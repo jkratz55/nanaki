@@ -34,6 +34,8 @@ var (
 var (
 	endSilent  = &ending{code: codes.DeadlineExceeded, message: "the Agent has been silent for too long"}
 	endNoHello = &ending{code: codes.InvalidArgument, message: "the first message must be Hello, and there must be only one"}
+
+	endBadSnapshots = &ending{code: codes.DataLoss, message: "several snapshots in a row were incomplete"}
 )
 
 // Error returns the explanation.

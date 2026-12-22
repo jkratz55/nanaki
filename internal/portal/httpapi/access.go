@@ -47,6 +47,19 @@ func (a *access) toRead(ctx context.Context, permission authz.Action, resource a
 	return nil
 }
 
+// toReadInstance returns who is calling. Whether there is an instance that the caller may
+// not see, they are not told.
+func (a *access) toReadInstance(ctx context.Context, resource authz.Resource) (auth.Caller, error) {
+	caller, ok := auth.CallerFrom(ctx)
+	if !ok {
+		return caller, auth.ErrUnauthenticated
+	}
+	if a.policy.Authorize(caller.Identity, authz.InstanceRead, resource) != nil {
+		return caller, problem.NotFound("instance")
+	}
+	return caller, nil
+}
+
 // toChange returns whom the audit log should name for the change. A refusal is
 // written to it.
 func (a *access) toChange(ctx context.Context, wanted intent) (audit.Source, error) {

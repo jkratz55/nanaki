@@ -36,3 +36,11 @@ WHERE id = @id AND connection_id = @connection_id::uuid AND connected;
 UPDATE clusters SET connected = false, disconnected_at = now()
 WHERE connected AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - make_interval(secs => @seconds::double precision))
 RETURNING id, name;
+
+-- name: LockConnection :one
+-- Returns no row if there is a newer connection. Until the transaction ends, there cannot
+-- be one.
+SELECT id FROM clusters WHERE id = @id AND connection_id = @connection_id::uuid FOR SHARE;
+
+-- name: RecordSnapshot :exec
+UPDATE clusters SET last_snapshot_at = now() WHERE id = @id;

@@ -6,15 +6,17 @@ Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to
-WP-18, WP-20 to WP-23 and WP-30 of SPEC §21 are done: the foundations, the API contracts, and
+WP-18, WP-20 to WP-23, WP-30 and WP-31 of SPEC §21 are done: the foundations, the API contracts, and
 a Controller that creates, upgrades, resizes, restarts, scales and deletes Redis
 instances, with TLS and network policies, and grows their volumes. It also
 rotates the passwords of Redis and Dragonfly instances and publishes them to
 Azure Key Vault. The Portal has its database, background jobs, health checks,
 sign-in and permission rules, and an API for teams, users, clusters and the
-catalog, which can also be exported and imported from the command line. It has no
-web UI and no API for instances yet. The Agent connects to the Portal and stays
-connected, but does not report any instances yet. The CLI only answers `--version`.
+catalog, which can also be exported and imported from the command line. The Agent
+finds the Redis and Dragonfly instances in its cluster, including releases of the
+redis-ha chart that Nanaki did not create, and the Portal's API lists them with
+their status. Creating or operating instances through the Portal is not possible
+yet, there are no metrics and no web UI, and the CLI only answers `--version`.
 
 ## Layout
 

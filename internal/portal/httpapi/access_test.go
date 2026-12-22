@@ -18,6 +18,8 @@ func TestAccess_WithoutCaller(t *testing.T) {
 	assert.ErrorIs(t, a.toRead(t.Context(), authz.CatalogRead, authz.Resource{}), auth.ErrUnauthenticated)
 	_, err := a.toChange(t.Context(), intent{permission: authz.TeamManage})
 	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+	_, err = a.toReadInstance(t.Context(), authz.Resource{})
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
 func TestAccess_ToChange_IsAudited(t *testing.T) {

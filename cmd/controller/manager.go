@@ -78,7 +78,8 @@ func newManager(options options, controllerConfig config.ControllerConfig, level
 	if err := addReconcilers(manager, embedded, options, controllerConfig, capabilities, logger); err != nil {
 		return nil, err
 	}
-	if err := manager.Add(chart.NewCapabilityMonitor(discoveryClient, capabilities, capabilityCheckInterval, logger)); err != nil {
+	discover := func() (chart.Capabilities, error) { return chart.DiscoverCapabilities(discoveryClient) }
+	if err := manager.Add(foreignapi.NewCapabilityMonitor(discover, capabilities, capabilityCheckInterval, logger)); err != nil {
 		return nil, err
 	}
 	if err := manager.AddHealthzCheck("ping", healthz.Ping); err != nil {

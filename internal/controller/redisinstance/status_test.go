@@ -199,6 +199,68 @@ func TestSummarise_NamesTheProblem(t *testing.T) {
 	}
 }
 
+// TestSummarise_LostPods is about instances that were ready with their present spec.
+func TestSummarise_LostPods(t *testing.T) {
+	notReady := []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+	for name, tt := range map[string]struct {
+		change func(*v1alpha1.RedisInstance, *observation)
+		reason string // of the condition Ready
+		phase  v1alpha1.RedisInstancePhase
+	}{
+		"a pod is gone": {
+			change: func(_ *v1alpha1.RedisInstance, o *observation) { o.pods = o.pods[:2] },
+			reason: reasonPodsNotReady, phase: v1alpha1.PhaseDegraded,
+		},
+		"a pod is not ready": {
+			change: func(_ *v1alpha1.RedisInstance, o *observation) { o.pods[0].Status.Conditions = notReady },
+			reason: reasonPodsNotReady, phase: v1alpha1.PhaseDegraded,
+		},
+		"a proxy is gone": {
+			change: func(_ *v1alpha1.RedisInstance, o *observation) {
+				o.proxy.Status.ReadyReplicas, o.proxy.Status.AvailableReplicas = 2, 2
+			},
+			reason: "ProxyDegraded", phase: v1alpha1.PhaseDegraded,
+		},
+		"more pods are wanted": {
+			change: func(i *v1alpha1.RedisInstance, o *observation) { i.Generation++; o.pods = o.pods[:2] },
+			reason: reasonInProgress, phase: v1alpha1.PhaseUpdating,
+		},
+		"more proxies are wanted": {
+			change: func(i *v1alpha1.RedisInstance, o *observation) {
+				i.Generation++
+				o.proxy.Status.ReadyReplicas, o.proxy.Status.AvailableReplicas = 2, 2
+			},
+			reason: "ProxyDegraded", phase: v1alpha1.PhaseUpdating,
+		},
+		"a pod is being replaced": {
+			change: func(i *v1alpha1.RedisInstance, o *observation) {
+				i.Status.Rollout = &v1alpha1.RolloutStatus{State: v1alpha1.RolloutInProgress, Message: "waiting for pods"}
+				o.pods = o.pods[:2]
+			},
+			reason: reasonInProgress, phase: v1alpha1.PhaseUpdating,
+		},
+		"another pod is outdated": {
+			change: func(_ *v1alpha1.RedisInstance, o *observation) {
+				o.pods[0].Labels[appsv1.ControllerRevisionHashLabelKey] = "old"
+				o.pods = o.pods[:2]
+			},
+			reason: reasonInProgress, phase: v1alpha1.PhaseUpdating,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			instance, observed := healthy()
+			summarise(instance, observed, testTime)
+			require.Equal(t, v1alpha1.PhaseReady, instance.Status.Phase)
+			tt.change(instance, &observed)
+			for range 3 { // It has to stay like that until the pod is back.
+				summarise(instance, observed, testTime)
+				assert.Equal(t, tt.reason, meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReady).Reason)
+				assert.Equal(t, tt.phase, instance.Status.Phase)
+			}
+		})
+	}
+}
+
 func TestSummarise_RollingProxiesDoNotMakeAnInstanceUnready(t *testing.T) {
 	instance, observed := healthy()
 	observed.proxy.Generation = 5

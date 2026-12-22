@@ -159,6 +159,11 @@ INSERT INTO environments (id, name, display_name, cluster_id, settings, active, 
 VALUES (@id, @name, @display_name, @cluster_id, @settings, @active, @sort_order)
 ON CONFLICT DO NOTHING RETURNING *;
 
+-- name: AdoptInstancesOfCluster :exec
+-- Instances found before the cluster had an environment belong to it too.
+UPDATE instances SET environment_id = @environment_id::uuid, updated_at = now()
+WHERE cluster_id = @cluster_id AND NOT managed AND environment_id IS NULL;
+
 -- name: UpdateEnvironment :one
 UPDATE environments SET display_name = @display_name, settings = @settings, active = @active, sort_order = @sort_order,
   updated_at = now()

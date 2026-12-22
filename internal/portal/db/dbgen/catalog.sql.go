@@ -11,6 +11,22 @@ import (
 	"github.com/jkratz55/nanaki/internal/instancespec"
 )
 
+const adoptInstancesOfCluster = `-- name: AdoptInstancesOfCluster :exec
+UPDATE instances SET environment_id = $1::uuid, updated_at = now()
+WHERE cluster_id = $2 AND NOT managed AND environment_id IS NULL
+`
+
+type AdoptInstancesOfClusterParams struct {
+	EnvironmentID string
+	ClusterID     string
+}
+
+// Instances found before the cluster had an environment belong to it too.
+func (q *Queries) AdoptInstancesOfCluster(ctx context.Context, arg AdoptInstancesOfClusterParams) error {
+	_, err := q.db.Exec(ctx, adoptInstancesOfCluster, arg.EnvironmentID, arg.ClusterID)
+	return err
+}
+
 const clearDefaultVersion = `-- name: ClearDefaultVersion :exec
 UPDATE versions SET is_default = false, updated_at = now() WHERE engine = $1 AND is_default AND id <> $2
 `

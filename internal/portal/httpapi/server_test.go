@@ -27,6 +27,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jkratz55/nanaki/api/openapi"
+	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/auth/authtest"
@@ -34,6 +35,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
+	"github.com/jkratz55/nanaki/internal/portal/instances"
 	"github.com/jkratz55/nanaki/internal/secret"
 )
 
@@ -185,6 +187,27 @@ func (r running) execute(t *testing.T, statement string) {
 	defer func() { _ = connection.Close(t.Context()) }()
 	_, err = connection.Exec(t.Context(), statement)
 	require.NoError(t, err)
+}
+
+// record stores what an Agent reports about an instance in namespace redis.
+func (r running) record(t *testing.T, clusterID string, message *agentpb.Instance) {
+	t.Helper()
+	message.Ref.Namespace = "redis"
+	require.NoError(t, r.store.WithTx(t.Context(), func(tx *db.Tx) error {
+		return instances.NewRecorder(clusterID, zaptest.NewLogger(t)).Update(t.Context(), tx, message)
+	}))
+}
+
+// instance returns the only instance with the name, for an administrator.
+func (r running) instance(t *testing.T, name string) apigen.InstanceDetail {
+	t.Helper()
+	var list apigen.InstanceList
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodGet, "/instances?name="+name, nil, &list).status)
+	require.Len(t, list.Items, 1)
+	var detail apigen.InstanceDetail
+	path := "/instances/" + list.Items[0].ID.String()
+	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodGet, path, nil, &detail).status)
+	return detail
 }
 
 // answer is a response whose body has been read.

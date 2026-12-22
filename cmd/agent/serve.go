@@ -2,30 +2,32 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"go.uber.org/zap"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/jkratz55/nanaki/internal/agent/access"
 	"github.com/jkratz55/nanaki/internal/agent/config"
 	"github.com/jkratz55/nanaki/internal/agent/inventory"
 	"github.com/jkratz55/nanaki/internal/agent/stream"
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/buildinfo"
+	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/ops"
 )
 
-// noInstances stands in for the inventory until WP-31.
-type noInstances struct{}
-
-// Instances returns nothing.
-func (noInstances) Instances() []*agentpb.Instance { return nil }
+// capabilityCheckInterval is how often to look for APIs that were installed or removed.
+const capabilityCheckInterval = 5 * time.Minute
 
 // serve runs the Agent until the context is over.
 func serve(
-	ctx context.Context, settings config.Config, capabilities inventory.Capabilities, level zap.AtomicLevel, logger *zap.Logger,
+	ctx context.Context, settings config.Config, cluster cluster, level zap.AtomicLevel, logger *zap.Logger,
 ) error {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
@@ -34,21 +36,56 @@ func serve(
 	if err != nil {
 		return err
 	}
-	client := stream.NewClient(settings.Portal, newHello(settings, capabilities), stream.Dependencies{
-		Outbox: stream.NewOutbox(registry), Inventory: noInstances{}, Metrics: registry, Logger: logger,
+	outbox := stream.NewOutbox(registry)
+	instances, err := inventory.New(settings, inventory.Dependencies{
+		Kubernetes: cluster.config, Capabilities: cluster.capabilities, Outbox: outbox, Metrics: registry, Logger: logger,
 	})
+	if err != nil {
+		return err
+	}
+	live, err := client.New(cluster.config, client.Options{})
+	if err != nil {
+		return err
+	}
+	resolver := access.NewResolver(live, instances.Cached(), settings.ClusterDomain)
+	roles := inventory.NewRoleWatcher(instances, resolver, settings.Sampler, logger)
+	portal := stream.NewClient(settings.Portal, newHello(settings, cluster.capabilities), stream.Dependencies{
+		Outbox: outbox, Inventory: instances, Metrics: registry, Logger: logger,
+	})
+	monitor := foreignapi.NewCapabilityMonitor(cluster.discover, cluster.capabilities, capabilityCheckInterval, logger)
 	logger.Info("starting", logging.Cluster(settings.ClusterName), zap.String("portal", settings.Portal.Address))
 
+	return runAll(ctx, opsServer.Run, instances.Run, monitor.Start, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-instances.Synced(): // Before that, the Portal would take all instances for removed.
+		}
+		// Being connected is no condition: a restart would not bring the Portal back.
+		health.Started()
+		var background sync.WaitGroup
+		background.Go(func() { roles.Run(ctx) })
+		portal.Run(ctx)
+		background.Wait()
+		return nil
+	})
+}
+
+// runAll runs all parts of the program until the context is over or one of them ends. It
+// returns when all have ended.
+func runAll(ctx context.Context, parts ...func(context.Context) error) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	var background sync.WaitGroup
-	background.Go(func() { client.Run(ctx) })
-	// Being connected is no condition: a restart would not bring the Portal back.
-	health.Started()
-	err = opsServer.Run(ctx)
-	stop()
-	background.Wait()
-	return err
+	results := make([]error, len(parts))
+	var running sync.WaitGroup
+	for i, run := range parts {
+		running.Go(func() {
+			defer stop()
+			results[i] = run(ctx)
+		})
+	}
+	running.Wait()
+	return errors.Join(results...)
 }
 
 // newHello describes this Agent to the Portal.

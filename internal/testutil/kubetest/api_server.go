@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
@@ -24,6 +25,20 @@ const kubernetesVersion = "1.37.0"
 // The client rejects unknown fields instead of dropping them, as Argo CD and
 // kubectl do, so that a test notices a field the CRD does not define.
 func Start(t *testing.T, scheme *kruntime.Scheme, crdPaths ...string) client.Client {
+	t.Helper()
+	return NewClient(t, StartServer(t, crdPaths...), scheme)
+}
+
+// NewClient returns a client like that of Start for a server that StartServer has started.
+func NewClient(t *testing.T, config *rest.Config, scheme *kruntime.Scheme) client.Client {
+	t.Helper()
+	kubeClient, err := client.New(config, client.Options{Scheme: scheme})
+	require.NoError(t, err)
+	return client.WithFieldValidation(kubeClient, metav1.FieldValidationStrict)
+}
+
+// StartServer is Start for tests of code that makes its own clients.
+func StartServer(t *testing.T, crdPaths ...string) *rest.Config {
 	t.Helper()
 	root := repositoryRoot(t)
 	paths := make([]string, len(crdPaths))
@@ -47,10 +62,7 @@ func Start(t *testing.T, scheme *kruntime.Scheme, crdPaths ...string) client.Cli
 			t.Errorf("stop the test API server: %v", err)
 		}
 	})
-
-	kubeClient, err := client.New(config, client.Options{Scheme: scheme})
-	require.NoError(t, err)
-	return client.WithFieldValidation(kubeClient, metav1.FieldValidationStrict)
+	return config
 }
 
 // lockDownload lets only one process at a time download the binaries: "go test"

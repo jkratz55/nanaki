@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jkratz55/nanaki/api/openapi"
+	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
 )
 
@@ -61,8 +62,11 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	ok(http.MethodPatch, "/admin/cost-centers/"+costCenter, object{"name": "Shared"}, http.StatusOK)
 	ok(http.MethodPatch, "/admin/config-keys/"+key, object{"description": "Nothing"}, http.StatusOK)
 	ok(http.MethodPatch, "/admin/users/"+user, object{"isAdmin": true}, http.StatusOK)
+	r.record(t, cluster, &agentpb.Instance{
+		Ref: &agentpb.InstanceRef{Kind: agentpb.ResourceKind_RESOURCE_KIND_REDIS_HA_RELEASE, Name: "cache"},
+	})
 	for _, path := range []string{
-		"/auth/config", "/me", "/capabilities", "/catalog/environments", "/catalog/versions", "/catalog/cost-centers",
+		"/instances", "/instances/" + r.instance(t, "cache").ID.String(), "/auth/config", "/me", "/capabilities", "/catalog/environments", "/catalog/versions", "/catalog/cost-centers",
 		"/catalog/config-keys", "/teams", "/teams/" + team, "/admin/clusters", "/admin/clusters/" + cluster,
 		"/admin/clusters/" + cluster + "/tokens", "/admin/environments", "/admin/environments/" + environment,
 		"/admin/versions", "/admin/cost-centers", "/admin/config-keys?pageSize=100", "/admin/users",
@@ -100,7 +104,7 @@ func TestRegisterAPI_ProtectsEverythingButTheAuthConfig(t *testing.T) {
 
 func TestRegisterAPI_LaterOperationsDoNotExist(t *testing.T) {
 	r := start(t)
-	for _, path := range []string{"/instances", "/instances/" + uuid.NewString(), "/events", "/admin/audit"} {
+	for _, path := range []string{"/change-requests", "/instances/" + uuid.NewString() + "/metrics", "/events", "/admin/audit"} {
 		r.refused(t, administrator, http.MethodGet, path, nil, http.StatusNotFound)
 	}
 }

@@ -1,0 +1,1189 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "generation": 2,
+        "labels": {
+          "app": "redis-ha",
+          "app.kubernetes.io/managed-by": "Helm",
+          "chart": "redis-ha-4.52.0",
+          "heritage": "Helm",
+          "nanaki.jkratz55.github.io/team": "payments",
+          "old-redis-ha": "replica",
+          "release": "old"
+        },
+        "name": "old-redis-ha-server",
+        "namespace": "legacy",
+        "uid": "8a5fa506-e7ad-46de-a295-20e354691336"
+      },
+      "spec": {
+        "replicas": 3,
+        "selector": {
+          "matchLabels": {
+            "app": "redis-ha",
+            "release": "old"
+          }
+        },
+        "serviceName": "old-redis-ha",
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "redis-ha",
+              "old-redis-ha": "replica",
+              "release": "old"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "redis",
+                "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+                "env": [
+                  {
+                    "name": "AUTH",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "auth",
+                        "name": "old-redis-ha"
+                      }
+                    }
+                  }
+                ],
+                "resources": {
+                  "limits": {
+                    "memory": "300Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m"
+                  }
+                }
+              },
+              {
+                "name": "sentinel",
+                "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+                "env": [
+                  {
+                    "name": "AUTH",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "auth",
+                        "name": "old-redis-ha"
+                      }
+                    }
+                  }
+                ],
+                "resources": {}
+              },
+              {
+                "name": "split-brain-fix",
+                "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+                "env": [
+                  {
+                    "name": "SENTINEL_ID_0",
+                    "value": "b60c48029c89223161684b67c401c80a04884469"
+                  },
+                  {
+                    "name": "SENTINEL_ID_1",
+                    "value": "421da39adc3937b8a59ef98ed66861d64fd953ef"
+                  },
+                  {
+                    "name": "SENTINEL_ID_2",
+                    "value": "2402b782df5d73c8e858abf64759260d75c95111"
+                  },
+                  {
+                    "name": "MAX_STALE_MASTER_FAILURES",
+                    "value": "3"
+                  },
+                  {
+                    "name": "MASTERLESS_CONFIRMATIONS",
+                    "value": "5"
+                  },
+                  {
+                    "name": "MASTERLESS_CONFIRM_INTERVAL",
+                    "value": "5"
+                  },
+                  {
+                    "name": "PROMOTE_SCAN_ATTEMPTS",
+                    "value": "6"
+                  },
+                  {
+                    "name": "AUTH",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "auth",
+                        "name": "old-redis-ha"
+                      }
+                    }
+                  }
+                ],
+                "resources": {}
+              }
+            ]
+          }
+        },
+        "volumeClaimTemplates": [
+          {
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": {
+              "name": "data"
+            },
+            "spec": {
+              "accessModes": [
+                "ReadWriteOnce"
+              ],
+              "resources": {
+                "requests": {
+                  "storage": "1Gi"
+                }
+              },
+              "volumeMode": "Filesystem"
+            },
+            "status": {
+              "phase": "Pending"
+            }
+          }
+        ],
+        "updateStrategy": {
+          "type": "RollingUpdate"
+        }
+      },
+      "status": {
+        "availableReplicas": 3,
+        "collisionCount": 0,
+        "currentReplicas": 3,
+        "currentRevision": "old-redis-ha-server-7786b98fdf",
+        "observedGeneration": 2,
+        "readyReplicas": 3,
+        "replicas": 3,
+        "updateRevision": "old-redis-ha-server-7786b98fdf",
+        "updatedReplicas": 3
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "labels": {
+          "app": "redis-ha",
+          "app.kubernetes.io/managed-by": "Helm",
+          "chart": "redis-ha-4.52.0",
+          "heritage": "Helm",
+          "release": "old"
+        },
+        "name": "old-redis-ha",
+        "namespace": "legacy",
+        "uid": "0362ca01-d0e9-4d58-b7a3-f43ea66d2ada"
+      },
+      "spec": {
+        "type": "ClusterIP",
+        "clusterIP": "None",
+        "ports": [
+          {
+            "name": "tcp-server",
+            "port": 6379,
+            "protocol": "TCP",
+            "targetPort": "redis"
+          },
+          {
+            "name": "tcp-sentinel",
+            "port": 26379,
+            "protocol": "TCP",
+            "targetPort": "sentinel"
+          }
+        ],
+        "selector": {
+          "app": "redis-ha",
+          "release": "old"
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "labels": {
+          "app": "redis-ha",
+          "app.kubernetes.io/managed-by": "Helm",
+          "chart": "redis-ha-4.52.0",
+          "heritage": "Helm",
+          "release": "old"
+        },
+        "name": "old-redis-ha-announce-0",
+        "namespace": "legacy",
+        "uid": "a0bb7606-f6a5-43e6-940a-9cc8d6395004"
+      },
+      "spec": {
+        "type": "ClusterIP",
+        "clusterIP": "10.96.27.198",
+        "ports": [
+          {
+            "name": "tcp-server",
+            "port": 6379,
+            "protocol": "TCP",
+            "targetPort": "redis"
+          },
+          {
+            "name": "tcp-sentinel",
+            "port": 26379,
+            "protocol": "TCP",
+            "targetPort": "sentinel"
+          }
+        ],
+        "selector": {
+          "app": "redis-ha",
+          "release": "old",
+          "statefulset.kubernetes.io/pod-name": "old-redis-ha-server-0"
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "labels": {
+          "app": "redis-ha",
+          "app.kubernetes.io/managed-by": "Helm",
+          "chart": "redis-ha-4.52.0",
+          "heritage": "Helm",
+          "release": "old"
+        },
+        "name": "old-redis-ha-announce-1",
+        "namespace": "legacy",
+        "uid": "60ec4b04-a089-4c11-8d4d-9b12fef76dff"
+      },
+      "spec": {
+        "type": "ClusterIP",
+        "clusterIP": "10.96.141.252",
+        "ports": [
+          {
+            "name": "tcp-server",
+            "port": 6379,
+            "protocol": "TCP",
+            "targetPort": "redis"
+          },
+          {
+            "name": "tcp-sentinel",
+            "port": 26379,
+            "protocol": "TCP",
+            "targetPort": "sentinel"
+          }
+        ],
+        "selector": {
+          "app": "redis-ha",
+          "release": "old",
+          "statefulset.kubernetes.io/pod-name": "old-redis-ha-server-1"
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "labels": {
+          "app": "redis-ha",
+          "app.kubernetes.io/managed-by": "Helm",
+          "chart": "redis-ha-4.52.0",
+          "heritage": "Helm",
+          "release": "old"
+        },
+        "name": "old-redis-ha-announce-2",
+        "namespace": "legacy",
+        "uid": "37ef323b-6605-4770-9551-16b7ad666f47"
+      },
+      "spec": {
+        "type": "ClusterIP",
+        "clusterIP": "10.96.87.38",
+        "ports": [
+          {
+            "name": "tcp-server",
+            "port": 6379,
+            "protocol": "TCP",
+            "targetPort": "redis"
+          },
+          {
+            "name": "tcp-sentinel",
+            "port": 26379,
+            "protocol": "TCP",
+            "targetPort": "sentinel"
+          }
+        ],
+        "selector": {
+          "app": "redis-ha",
+          "release": "old",
+          "statefulset.kubernetes.io/pod-name": "old-redis-ha-server-2"
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "labels": {
+          "app": "redis-ha",
+          "app.kubernetes.io/managed-by": "Helm",
+          "chart": "redis-ha-4.52.0",
+          "component": "haproxy",
+          "heritage": "Helm",
+          "release": "old"
+        },
+        "name": "old-redis-ha-haproxy",
+        "namespace": "legacy",
+        "uid": "d2c961c0-d203-42cb-905a-e67d8a09924e"
+      },
+      "spec": {
+        "type": "ClusterIP",
+        "clusterIP": "10.96.103.55",
+        "ports": [
+          {
+            "name": "tcp-haproxy",
+            "port": 6379,
+            "protocol": "TCP",
+            "targetPort": "redis"
+          },
+          {
+            "name": "tcp-haproxyreadonly",
+            "port": 6380,
+            "protocol": "TCP",
+            "targetPort": 6380
+          }
+        ],
+        "selector": {
+          "app": "redis-ha-haproxy",
+          "release": "old"
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "generation": 1,
+        "labels": {
+          "app": "redis-ha-haproxy",
+          "component": "haproxy",
+          "pod-template-hash": "68648849b4",
+          "release": "old"
+        },
+        "name": "old-redis-ha-haproxy-68648849b4-j6f9t",
+        "namespace": "legacy",
+        "uid": "77ef2fa4-2bb3-448e-a73c-ee373b67d2b3",
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "ReplicaSet",
+            "name": "old-redis-ha-haproxy-68648849b4",
+            "uid": "fb742d57-1dc7-41b6-9d57-d12d4ec79cbf"
+          }
+        ]
+      },
+      "spec": {
+        "nodeName": "nanaki-wp31-control-plane",
+        "containers": [
+          {
+            "name": "haproxy",
+            "image": "public.ecr.aws/docker/library/haproxy:3.5.0-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.13",
+        "startTime": "2026-12-22T17:28:22Z",
+        "conditions": [
+          {
+            "type": "PodReadyToStartContainers",
+            "status": "True"
+          },
+          {
+            "type": "Initialized",
+            "status": "True"
+          },
+          {
+            "type": "Ready",
+            "status": "True"
+          },
+          {
+            "type": "ContainersReady",
+            "status": "True"
+          },
+          {
+            "type": "PodScheduled",
+            "status": "True"
+          }
+        ],
+        "containerStatuses": [
+          {
+            "name": "haproxy",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:28:31Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/haproxy:3.5.0-alpine",
+            "imageID": ""
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "generation": 1,
+        "labels": {
+          "app": "redis-ha-haproxy",
+          "component": "haproxy",
+          "pod-template-hash": "68648849b4",
+          "release": "old"
+        },
+        "name": "old-redis-ha-haproxy-68648849b4-q22kq",
+        "namespace": "legacy",
+        "uid": "67b14a27-b2f9-4b09-b4af-d76f962697a9",
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "ReplicaSet",
+            "name": "old-redis-ha-haproxy-68648849b4",
+            "uid": "fb742d57-1dc7-41b6-9d57-d12d4ec79cbf"
+          }
+        ]
+      },
+      "spec": {
+        "nodeName": "nanaki-wp31-control-plane",
+        "containers": [
+          {
+            "name": "haproxy",
+            "image": "public.ecr.aws/docker/library/haproxy:3.5.0-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.12",
+        "startTime": "2026-12-22T17:28:22Z",
+        "conditions": [
+          {
+            "type": "PodReadyToStartContainers",
+            "status": "True"
+          },
+          {
+            "type": "Initialized",
+            "status": "True"
+          },
+          {
+            "type": "Ready",
+            "status": "True"
+          },
+          {
+            "type": "ContainersReady",
+            "status": "True"
+          },
+          {
+            "type": "PodScheduled",
+            "status": "True"
+          }
+        ],
+        "containerStatuses": [
+          {
+            "name": "haproxy",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:28:31Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/haproxy:3.5.0-alpine",
+            "imageID": ""
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:28:22Z",
+        "generation": 1,
+        "labels": {
+          "app": "redis-ha-haproxy",
+          "component": "haproxy",
+          "pod-template-hash": "68648849b4",
+          "release": "old"
+        },
+        "name": "old-redis-ha-haproxy-68648849b4-zdhff",
+        "namespace": "legacy",
+        "uid": "ed4fb4b2-27a9-4af1-8b25-998431fbe6b6",
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "ReplicaSet",
+            "name": "old-redis-ha-haproxy-68648849b4",
+            "uid": "fb742d57-1dc7-41b6-9d57-d12d4ec79cbf"
+          }
+        ]
+      },
+      "spec": {
+        "nodeName": "nanaki-wp31-control-plane",
+        "containers": [
+          {
+            "name": "haproxy",
+            "image": "public.ecr.aws/docker/library/haproxy:3.5.0-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.11",
+        "startTime": "2026-12-22T17:28:22Z",
+        "conditions": [
+          {
+            "type": "PodReadyToStartContainers",
+            "status": "True"
+          },
+          {
+            "type": "Initialized",
+            "status": "True"
+          },
+          {
+            "type": "Ready",
+            "status": "True"
+          },
+          {
+            "type": "ContainersReady",
+            "status": "True"
+          },
+          {
+            "type": "PodScheduled",
+            "status": "True"
+          }
+        ],
+        "containerStatuses": [
+          {
+            "name": "haproxy",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:28:31Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/haproxy:3.5.0-alpine",
+            "imageID": ""
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:36:15Z",
+        "generation": 1,
+        "labels": {
+          "app": "redis-ha",
+          "apps.kubernetes.io/pod-index": "0",
+          "controller-revision-hash": "old-redis-ha-server-7786b98fdf",
+          "old-redis-ha": "replica",
+          "release": "old",
+          "statefulset.kubernetes.io/pod-name": "old-redis-ha-server-0"
+        },
+        "name": "old-redis-ha-server-0",
+        "namespace": "legacy",
+        "uid": "42ecb31f-2b4f-442b-93c9-2eb253e62641",
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "StatefulSet",
+            "name": "old-redis-ha-server",
+            "uid": "8a5fa506-e7ad-46de-a295-20e354691336"
+          }
+        ]
+      },
+      "spec": {
+        "nodeName": "nanaki-wp31-control-plane",
+        "containers": [
+          {
+            "name": "redis",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {
+              "limits": {
+                "memory": "300Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "300Mi"
+              }
+            }
+          },
+          {
+            "name": "sentinel",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          },
+          {
+            "name": "split-brain-fix",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "SENTINEL_ID_0",
+                "value": "b60c48029c89223161684b67c401c80a04884469"
+              },
+              {
+                "name": "SENTINEL_ID_1",
+                "value": "421da39adc3937b8a59ef98ed66861d64fd953ef"
+              },
+              {
+                "name": "SENTINEL_ID_2",
+                "value": "2402b782df5d73c8e858abf64759260d75c95111"
+              },
+              {
+                "name": "MAX_STALE_MASTER_FAILURES",
+                "value": "3"
+              },
+              {
+                "name": "MASTERLESS_CONFIRMATIONS",
+                "value": "5"
+              },
+              {
+                "name": "MASTERLESS_CONFIRM_INTERVAL",
+                "value": "5"
+              },
+              {
+                "name": "PROMOTE_SCAN_ATTEMPTS",
+                "value": "6"
+              },
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.50",
+        "startTime": "2026-12-22T17:36:15Z",
+        "conditions": [
+          {
+            "type": "PodReadyToStartContainers",
+            "status": "True"
+          },
+          {
+            "type": "Initialized",
+            "status": "True"
+          },
+          {
+            "type": "Ready",
+            "status": "True"
+          },
+          {
+            "type": "ContainersReady",
+            "status": "True"
+          },
+          {
+            "type": "PodScheduled",
+            "status": "True"
+          }
+        ],
+        "containerStatuses": [
+          {
+            "name": "redis",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:36:17Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          },
+          {
+            "name": "sentinel",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:36:17Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          },
+          {
+            "name": "split-brain-fix",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:36:17Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:35:05Z",
+        "generation": 1,
+        "labels": {
+          "app": "redis-ha",
+          "apps.kubernetes.io/pod-index": "1",
+          "controller-revision-hash": "old-redis-ha-server-7786b98fdf",
+          "old-redis-ha": "replica",
+          "release": "old",
+          "statefulset.kubernetes.io/pod-name": "old-redis-ha-server-1"
+        },
+        "name": "old-redis-ha-server-1",
+        "namespace": "legacy",
+        "uid": "1e4cec50-ce9b-4dc8-9ba6-1c9cf5d2d52b",
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "StatefulSet",
+            "name": "old-redis-ha-server",
+            "uid": "8a5fa506-e7ad-46de-a295-20e354691336"
+          }
+        ]
+      },
+      "spec": {
+        "nodeName": "nanaki-wp31-control-plane",
+        "containers": [
+          {
+            "name": "redis",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {
+              "limits": {
+                "memory": "300Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "300Mi"
+              }
+            }
+          },
+          {
+            "name": "sentinel",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          },
+          {
+            "name": "split-brain-fix",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "SENTINEL_ID_0",
+                "value": "b60c48029c89223161684b67c401c80a04884469"
+              },
+              {
+                "name": "SENTINEL_ID_1",
+                "value": "421da39adc3937b8a59ef98ed66861d64fd953ef"
+              },
+              {
+                "name": "SENTINEL_ID_2",
+                "value": "2402b782df5d73c8e858abf64759260d75c95111"
+              },
+              {
+                "name": "MAX_STALE_MASTER_FAILURES",
+                "value": "3"
+              },
+              {
+                "name": "MASTERLESS_CONFIRMATIONS",
+                "value": "5"
+              },
+              {
+                "name": "MASTERLESS_CONFIRM_INTERVAL",
+                "value": "5"
+              },
+              {
+                "name": "PROMOTE_SCAN_ATTEMPTS",
+                "value": "6"
+              },
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.49",
+        "startTime": "2026-12-22T17:35:05Z",
+        "conditions": [
+          {
+            "type": "PodReadyToStartContainers",
+            "status": "True"
+          },
+          {
+            "type": "Initialized",
+            "status": "True"
+          },
+          {
+            "type": "Ready",
+            "status": "True"
+          },
+          {
+            "type": "ContainersReady",
+            "status": "True"
+          },
+          {
+            "type": "PodScheduled",
+            "status": "True"
+          }
+        ],
+        "containerStatuses": [
+          {
+            "name": "redis",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:35:07Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          },
+          {
+            "name": "sentinel",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:35:08Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          },
+          {
+            "name": "split-brain-fix",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:35:08Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-22T17:33:53Z",
+        "generation": 1,
+        "labels": {
+          "app": "redis-ha",
+          "apps.kubernetes.io/pod-index": "2",
+          "controller-revision-hash": "old-redis-ha-server-7786b98fdf",
+          "old-redis-ha": "replica",
+          "release": "old",
+          "statefulset.kubernetes.io/pod-name": "old-redis-ha-server-2"
+        },
+        "name": "old-redis-ha-server-2",
+        "namespace": "legacy",
+        "uid": "cc3e6da3-132a-44d8-b7c7-acdebfba5d97",
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "StatefulSet",
+            "name": "old-redis-ha-server",
+            "uid": "8a5fa506-e7ad-46de-a295-20e354691336"
+          }
+        ]
+      },
+      "spec": {
+        "nodeName": "nanaki-wp31-control-plane",
+        "containers": [
+          {
+            "name": "redis",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {
+              "limits": {
+                "memory": "300Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "300Mi"
+              }
+            }
+          },
+          {
+            "name": "sentinel",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          },
+          {
+            "name": "split-brain-fix",
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "env": [
+              {
+                "name": "SENTINEL_ID_0",
+                "value": "b60c48029c89223161684b67c401c80a04884469"
+              },
+              {
+                "name": "SENTINEL_ID_1",
+                "value": "421da39adc3937b8a59ef98ed66861d64fd953ef"
+              },
+              {
+                "name": "SENTINEL_ID_2",
+                "value": "2402b782df5d73c8e858abf64759260d75c95111"
+              },
+              {
+                "name": "MAX_STALE_MASTER_FAILURES",
+                "value": "3"
+              },
+              {
+                "name": "MASTERLESS_CONFIRMATIONS",
+                "value": "5"
+              },
+              {
+                "name": "MASTERLESS_CONFIRM_INTERVAL",
+                "value": "5"
+              },
+              {
+                "name": "PROMOTE_SCAN_ATTEMPTS",
+                "value": "6"
+              },
+              {
+                "name": "AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "auth",
+                    "name": "old-redis-ha"
+                  }
+                }
+              }
+            ],
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.47",
+        "startTime": "2026-12-22T17:33:53Z",
+        "conditions": [
+          {
+            "type": "PodReadyToStartContainers",
+            "status": "True"
+          },
+          {
+            "type": "Initialized",
+            "status": "True"
+          },
+          {
+            "type": "Ready",
+            "status": "True"
+          },
+          {
+            "type": "ContainersReady",
+            "status": "True"
+          },
+          {
+            "type": "PodScheduled",
+            "status": "True"
+          }
+        ],
+        "containerStatuses": [
+          {
+            "name": "redis",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:33:55Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          },
+          {
+            "name": "sentinel",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:33:55Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          },
+          {
+            "name": "split-brain-fix",
+            "ready": true,
+            "restartCount": 0,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-22T17:33:55Z"
+              }
+            },
+            "image": "public.ecr.aws/docker/library/redis:8.12.2-alpine",
+            "imageID": ""
+          }
+        ]
+      }
+    }
+  ]
+}
