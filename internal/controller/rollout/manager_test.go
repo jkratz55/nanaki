@@ -169,3 +169,11 @@ func TestManager_Advance_ANewInstanceHasNoRollout(t *testing.T) {
 	assert.Nil(t, f.advance(t))
 	f.assertEvents(t)
 }
+
+// A StatefulSet that was created again says nothing about its pods at first.
+func TestManager_Advance_ARecreatedStatefulSetIsNoRollout(t *testing.T) {
+	f := newManagerFixture(t)
+	f.observed.StatefulSet.Status.UpdateRevision = ""
+	assert.Nil(t, f.advance(t))
+	f.assertEvents(t)
+}

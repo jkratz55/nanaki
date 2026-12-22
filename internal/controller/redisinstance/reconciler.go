@@ -32,6 +32,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/chart"
 	"github.com/jkratz55/nanaki/internal/controller/config"
 	"github.com/jkratz55/nanaki/internal/controller/rollout"
+	"github.com/jkratz55/nanaki/internal/controller/volume"
 	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/logging"
@@ -88,7 +89,7 @@ func NewReconciler(dependencies Dependencies) *Reconciler {
 }
 
 func newReconciler(dependencies Dependencies, engine engine) *Reconciler {
-	kube := dependencies.Client
+	kube, logger := dependencies.Client, dependencies.Logger.Named("controller.redisinstance")
 	reader := lookup{client: kube, live: dependencies.Live}
 	applier := apply.NewApplier(kube, fieldManager)
 	observer := &observer{
@@ -112,7 +113,9 @@ func newReconciler(dependencies Dependencies, engine engine) *Reconciler {
 		certifier: certifier,
 		converger: &converger{
 			client: kube, lookup: reader, builder: dependencies.Builder, applier: applier, certifier: certifier, scaler: scaler,
-			config: dependencies.Config, capabilities: dependencies.Capabilities,
+			expander: volume.NewExpander(kube, dependencies.Live, dependencies.Recorder, dependencies.Logger),
+			config:   dependencies.Config, capabilities: dependencies.Capabilities,
+			recorder: dependencies.Recorder, clock: dependencies.Clock, logger: logger,
 		},
 		observer:   observer,
 		rollouts:   rollouts,
@@ -122,7 +125,7 @@ func newReconciler(dependencies Dependencies, engine engine) *Reconciler {
 		recorder:   dependencies.Recorder,
 		metrics:    newMetrics(dependencies.Metrics, dependencies.Builder.ChartVersion()),
 		clock:      dependencies.Clock,
-		logger:     dependencies.Logger.Named("controller.redisinstance"),
+		logger:     logger,
 	}
 }
 

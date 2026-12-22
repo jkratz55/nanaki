@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/controller/volume"
 	"github.com/jkratz55/nanaki/internal/engine/redisconn"
 	"github.com/jkratz55/nanaki/internal/engine/sentinel"
 	"github.com/jkratz55/nanaki/internal/naming"
@@ -54,6 +55,9 @@ func healthy() (*v1alpha1.RedisInstance, observation) {
 		})
 		observed.claims = append(observed.claims, corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: naming.RedisDataVolumeClaim(instance.Name, ordinal)},
+			Spec: corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("2Gi")},
+			}},
 			Status: corev1.PersistentVolumeClaimStatus{
 				Phase:    corev1.ClaimBound,
 				Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("2Gi")},
@@ -119,7 +123,26 @@ func TestSummarise_NamesTheProblem(t *testing.T) {
 		},
 		"a volume is too small": {
 			change: func(i *v1alpha1.RedisInstance, _ *observation) { i.Spec.Persistence.Size = resource.MustParse("4Gi") },
-			reason: "ExpansionNotSupported", phase: v1alpha1.PhaseProvisioning,
+			reason: reasonExpanding, phase: v1alpha1.PhaseUpdating,
+		},
+		"a volume cannot grow": {
+			change: func(i *v1alpha1.RedisInstance, o *observation) {
+				wasReady(i, o)
+				i.Spec.Persistence.Size = resource.MustParse("4Gi")
+				setCondition(i, v1alpha1.ConditionVolumesReady, metav1.ConditionFalse, volume.ReasonRefused, "exceeded quota")
+			},
+			reason: volume.ReasonRefused, phase: v1alpha1.PhaseDegraded,
+		},
+		"a volume grows after all": {
+			change: func(i *v1alpha1.RedisInstance, o *observation) {
+				wasReady(i, o)
+				i.Spec.Persistence.Size = resource.MustParse("4Gi")
+				setCondition(i, v1alpha1.ConditionVolumesReady, metav1.ConditionFalse, volume.ReasonRefused, "exceeded quota")
+				for _, claim := range o.claims {
+					claim.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("4Gi")
+				}
+			},
+			reason: reasonExpanding, phase: v1alpha1.PhaseUpdating,
 		},
 		"a change has not been processed": {
 			change: func(i *v1alpha1.RedisInstance, o *observation) { wasReady(i, o); o.statefulSet.Generation = 3 },
@@ -194,6 +217,17 @@ func TestSummarise_ExplainsPodsThatCannotBeScheduled(t *testing.T) {
 		condition := meta.FindStatusCondition(instance.Status.Conditions, name)
 		assert.Contains(t, condition.Message, "pod orders-cache-server-2 cannot be scheduled: "+reason, name)
 	}
+}
+
+func TestSummarise_ExplainsWhyAVolumeDoesNotGrow(t *testing.T) {
+	instance, observed := healthy()
+	instance.Spec.Persistence.Size = resource.MustParse("4Gi")
+	observed.claims[0].Status.Conditions = []corev1.PersistentVolumeClaimCondition{{
+		Type: corev1.PersistentVolumeClaimControllerResizeError, Status: corev1.ConditionTrue, Message: "the disk is full",
+	}}
+	summarise(instance, observed, testTime)
+	condition := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionVolumesReady)
+	assert.Equal(t, "data-orders-cache-server-0 has 2Gi of 4Gi: the disk is full", condition.Message)
 }
 
 // A restart is done when the pods say so. The StatefulSet's status may still be

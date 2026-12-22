@@ -2,6 +2,7 @@ package redisinstance
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -29,6 +31,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/chart"
 	"github.com/jkratz55/nanaki/internal/controller/config"
 	"github.com/jkratz55/nanaki/internal/controller/credential"
+	"github.com/jkratz55/nanaki/internal/controller/volume"
 	"github.com/jkratz55/nanaki/internal/engine/sentinel"
 	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/naming"
@@ -126,6 +129,9 @@ func TestReconciler_Reconcile(t *testing.T) {
 	t.Run("undoes drift and prunes", func(t *testing.T) { testDriftAndPrune(t, f) })
 	t.Run("restarts", func(t *testing.T) { testRestart(t, f) })
 	t.Run("scales down", func(t *testing.T) { testScaleDown(t, f) })
+	t.Run("grows volumes", func(t *testing.T) { testGrowsVolumes(t, f) })
+	t.Run("moves the master before volumes grow", func(t *testing.T) { testScalesDownAndGrows(t, f) })
+	t.Run("keeps volumes that cannot grow", func(t *testing.T) { testCannotGrow(t, f) })
 	t.Run("refuses invalid specs", func(t *testing.T) { testInvalidSpecs(t, f) })
 	t.Run("refuses the volumes of an earlier instance", func(t *testing.T) { testStaleVolumes(t, f) })
 	t.Run("does nothing while paused", func(t *testing.T) { testPaused(t, f) })
@@ -200,11 +206,13 @@ func (f *fixture) createPod(t *testing.T, instance string, ordinal int, stateful
 func (f *fixture) createClaim(t *testing.T, instance string, ordinal int) {
 	t.Helper()
 	size := corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("2Gi")}
+	class := redistest.NewInstance().Spec.Persistence.StorageClassName
 	claim := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: naming.RedisDataVolumeClaim(instance, ordinal)},
 		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			Resources:   corev1.VolumeResourceRequirements{Requests: size},
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			StorageClassName: &class,
+			Resources:        corev1.VolumeResourceRequirements{Requests: size},
 		},
 	}
 	require.NoError(t, f.kube.Create(t.Context(), claim))
@@ -401,6 +409,132 @@ func testScaleDown(t *testing.T, f *fixture) {
 	f.engine.roles = sentinel.View{}
 }
 
+// orphanPods plays the part of Kubernetes' garbage collector for the next time a
+// StatefulSet is deleted without its pods.
+func (f *fixture) orphanPods(t *testing.T, name string) (done <-chan struct{}) {
+	t.Helper()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		assert.Eventually(t, func() bool {
+			statefulSet := &appsv1.StatefulSet{}
+			err := f.kube.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: naming.RedisStatefulSet(name)}, statefulSet)
+			if err != nil || statefulSet.DeletionTimestamp.IsZero() || !slices.Contains(statefulSet.Finalizers, metav1.FinalizerOrphanDependents) {
+				return false
+			}
+			statefulSet.Finalizers = nil
+			return f.kube.Update(t.Context(), statefulSet) == nil
+		}, 20*time.Second, 20*time.Millisecond)
+	}()
+	return finished
+}
+
+func templateSize(t *testing.T, f *fixture, instance string) string {
+	t.Helper()
+	statefulSet := &appsv1.StatefulSet{}
+	require.True(t, f.exists(t, statefulSet, naming.RedisStatefulSet(instance)))
+	return volume.EffectiveSize(statefulSet).String()
+}
+
+func testGrowsVolumes(t *testing.T, f *fixture) {
+	class := &storagev1.StorageClass{
+		ObjectMeta: metav1.ObjectMeta{Name: redistest.NewInstance().Spec.Persistence.StorageClassName}, Provisioner: "example.com/disk",
+		AllowVolumeExpansion: new(true),
+	}
+	require.NoError(t, f.kube.Create(t.Context(), class))
+	f.create(t, "grows")
+	f.converge(t, "grows")
+	f.run(t, "grows", "r1")
+	f.engine.setMaster(0, 3)
+	instance, _ := f.reconcile(t, "grows")
+	require.Equal(t, v1alpha1.PhaseReady, instance.Status.Phase)
+	f.drainEvents()
+
+	instance.Spec.Persistence.Size = resource.MustParse("4Gi")
+	require.NoError(t, f.kube.Update(t.Context(), instance))
+	done := f.orphanPods(t, "grows")
+	instance, _ = f.reconcile(t, "grows")
+	<-done
+	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionTrue, "Applied")
+	assertCondition(t, instance, v1alpha1.ConditionVolumesReady, metav1.ConditionFalse, reasonExpanding)
+	assert.Equal(t, v1alpha1.PhaseUpdating, instance.Status.Phase)
+	assert.Equal(t, "4Gi", templateSize(t, f, "grows"))
+	assert.Nil(t, instance.Status.Rollout, "no pod has to be replaced")
+	assert.Equal(t, []string{"VolumeExpansionStarted"}, f.drainEvents())
+
+	for ordinal := range 3 {
+		assert.True(t, f.exists(t, &corev1.Pod{}, naming.RedisPod("grows", ordinal)))
+		claim := &corev1.PersistentVolumeClaim{}
+		require.True(t, f.exists(t, claim, naming.RedisDataVolumeClaim("grows", ordinal)))
+		assert.Equal(t, "4Gi", volume.Requested(*claim).String())
+		claim.Status.Capacity[corev1.ResourceStorage] = resource.MustParse("4Gi")
+		require.NoError(t, f.kube.Status().Update(t.Context(), claim))
+	}
+	f.run(t, "grows", "r1")
+	instance, _ = f.reconcile(t, "grows")
+	assertCondition(t, instance, v1alpha1.ConditionVolumesReady, metav1.ConditionTrue, "Bound")
+	assert.Equal(t, v1alpha1.PhaseReady, instance.Status.Phase)
+	assert.Empty(t, f.drainEvents())
+}
+
+// The StatefulSet must not be replaced while the master is on a pod that is about
+// to be removed.
+func testScalesDownAndGrows(t *testing.T, f *fixture) {
+	f.create(t, "both", func(i *v1alpha1.RedisInstance) { i.Spec.Replicas = 5 })
+	f.converge(t, "both")
+	f.run(t, "both", "r1")
+	f.engine.setMaster(4, 5)
+	f.engine.unwillingKnown, f.engine.failedOver = true, nil
+	instance, _ := f.reconcile(t, "both")
+	instance.Spec.Replicas, instance.Spec.Persistence.Size = 3, resource.MustParse("4Gi")
+	require.NoError(t, f.kube.Update(t.Context(), instance))
+	requested := func(ordinal int) string {
+		claim := &corev1.PersistentVolumeClaim{}
+		require.True(t, f.exists(t, claim, naming.RedisDataVolumeClaim("both", ordinal)))
+		return volume.Requested(*claim).String()
+	}
+
+	instance, _ = f.reconcile(t, "both")
+	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionFalse, reasonScalingDown)
+	assert.Equal(t, []int{4}, f.engine.failedOver)
+	assert.Equal(t, "2Gi", templateSize(t, f, "both"))
+	assert.Equal(t, "2Gi", requested(0))
+
+	f.engine.setMaster(0, 5)
+	done := f.orphanPods(t, "both")
+	f.reconcile(t, "both")
+	<-done
+	assert.Equal(t, "4Gi", templateSize(t, f, "both"))
+	assert.Equal(t, "4Gi", requested(2))
+	assert.Equal(t, "2Gi", requested(3), "it is about to be deleted")
+	f.engine.roles = sentinel.View{}
+}
+
+func testCannotGrow(t *testing.T, f *fixture) {
+	class := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: redistest.NewInstance().Spec.Persistence.StorageClassName}}
+	require.NoError(t, f.kube.Delete(t.Context(), class))
+	f.create(t, "stuck")
+	f.converge(t, "stuck")
+	f.run(t, "stuck", "r1")
+	f.engine.setMaster(0, 3)
+	instance, _ := f.reconcile(t, "stuck")
+	instance.Spec.Persistence.Size = resource.MustParse("4Gi")
+	instance.Spec.Proxy.Replicas = new(int32(2))
+	require.NoError(t, f.kube.Update(t.Context(), instance))
+	f.drainEvents()
+	for range 2 {
+		instance, _ = f.reconcile(t, "stuck")
+		assertCondition(t, instance, v1alpha1.ConditionVolumesReady, metav1.ConditionFalse, volume.ReasonNotSupported)
+		assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionTrue, "Applied")
+	}
+	assert.Equal(t, []string{"VolumeExpansionNotSupported"}, f.drainEvents(), "reported once")
+	assert.Equal(t, "2Gi", templateSize(t, f, "stuck"))
+	proxy := &appsv1.Deployment{}
+	require.True(t, f.exists(t, proxy, "stuck-haproxy"))
+	assert.EqualValues(t, 2, *proxy.Spec.Replicas, "everything else can still change")
+	f.engine.roles = sentinel.View{}
+}
+
 func testInvalidSpecs(t *testing.T, f *fixture) {
 	for name, tt := range map[string]struct {
 		change func(*v1alpha1.RedisInstance)
@@ -488,16 +622,27 @@ func testDeletion(t *testing.T, f *fixture) {
 	claim := &corev1.PersistentVolumeClaim{}
 	require.True(t, f.exists(t, claim, "data-creates-server-0"))
 	assert.Nil(t, claim.DeletionTimestamp, "the pods still use the volumes")
+	claim.Finalizers = []string{"kubernetes.io/pvc-protection"}
+	require.NoError(t, f.kube.Update(t.Context(), claim))
 
 	for ordinal := range 3 {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: naming.RedisPod("creates", ordinal)}}
 		require.NoError(t, f.kube.Delete(t.Context(), pod, client.GracePeriodSeconds(0)))
 	}
+	f.reconcile(t, "creates")
+	f.reconcile(t, "creates")
+	require.True(t, f.exists(t, holdBack, "creates"))
+	assert.Nil(t, holdBack.DeletionTimestamp, "the volumes still exist")
+	for ordinal := range 3 {
+		if f.exists(t, claim, naming.RedisDataVolumeClaim("creates", ordinal)) {
+			assert.NotNil(t, claim.DeletionTimestamp)
+			claim.Finalizers = nil
+			require.NoError(t, f.kube.Update(t.Context(), claim))
+		}
+	}
+
 	instance, _ = f.reconcile(t, "creates")
 	assert.NotEmpty(t, instance.Finalizers, "the credential still exists")
-	// A finalizer of Kubernetes keeps claims until nothing uses them.
-	assert.True(t, !f.exists(t, claim, "data-creates-server-0") || claim.DeletionTimestamp != nil)
-
 	require.True(t, f.exists(t, holdBack, "creates"))
 	assert.NotNil(t, holdBack.DeletionTimestamp)
 	holdBack.Finalizers = nil

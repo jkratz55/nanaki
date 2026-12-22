@@ -2,22 +2,30 @@ package redisinstance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"go.uber.org/zap"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/controller/apply"
 	"github.com/jkratz55/nanaki/internal/controller/chart"
 	"github.com/jkratz55/nanaki/internal/controller/config"
+	"github.com/jkratz55/nanaki/internal/controller/volume"
 	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/instancespec"
+	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/naming"
 )
 
@@ -51,8 +59,12 @@ type converger struct {
 	applier      *apply.Applier
 	certifier    *certifier
 	scaler       *scaler
+	expander     *volume.Expander
 	config       config.ControllerConfig
 	capabilities chart.Capabilities
+	recorder     events.EventRecorder
+	clock        clock.Clock
+	logger       *zap.Logger
 }
 
 // converge brings the instance's objects into the state its spec describes. The
@@ -84,6 +96,10 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 	if err := c.scaler.prepare(ctx, instance, statefulSet); err != nil {
 		return err
 	}
+	storage, err := c.planStorage(ctx, instance, statefulSet)
+	if err != nil {
+		return err
+	}
 	objects, err := c.builder.Build(ctx, chart.ValuesInput{
 		Instance:             instance,
 		Config:               c.config,
@@ -91,12 +107,19 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 		FinalizedCredVersion: credential.Status.FinalizedVersion,
 		AcceptedCredVersion:  credential.Status.AcceptedVersion,
 		Certificate:          certificate,
-		EffectiveStorage:     effectiveStorage(instance, statefulSet),
+		EffectiveStorage:     storage.size,
+		VolumeResizeNudge:    storage.nudge,
 		KubeVersion:          c.capabilities.KubeVersion,
 		ServiceMonitors:      c.wantsServiceMonitors(),
 	})
 	if err != nil {
 		return &halt{reason: reasonRenderFailed, message: err.Error(), needsHuman: true}
+	}
+	// Only now is it certain that there is a new one to take its place.
+	if storage.mustBeReplaced {
+		if err := c.expander.Release(ctx, statefulSet); err != nil {
+			return err
+		}
 	}
 	if err := c.applyObjects(ctx, instance, objects); err != nil {
 		return err
@@ -167,17 +190,62 @@ func isStale(claim corev1.PersistentVolumeClaim, instance *v1alpha1.RedisInstanc
 	return isNew && claim.CreationTimestamp.Before(&instance.CreationTimestamp)
 }
 
-// effectiveStorage is the volume size to render. The size in a StatefulSet cannot
-// be changed, so an existing one keeps what it has (SPEC §8.8).
-func effectiveStorage(instance *v1alpha1.RedisInstance, statefulSet *appsv1.StatefulSet) resource.Quantity {
-	if statefulSet != nil {
-		for _, template := range statefulSet.Spec.VolumeClaimTemplates {
-			if size, ok := template.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
-				return size
-			}
-		}
+// storagePlan is what the StatefulSet should say about its volumes.
+type storagePlan struct {
+	size           resource.Quantity
+	nudge          string // restarts the pods if that is what the volumes wait for
+	mustBeReplaced bool   // the StatefulSet, as its volume size cannot be changed
+}
+
+// planStorage grows the volumes that are smaller than the spec says. If the
+// cluster does not allow that, the instance goes on with what it has, since the
+// size in the spec cannot be reduced again (SPEC §8.8).
+func (c *converger) planStorage(ctx context.Context, instance *v1alpha1.RedisInstance, statefulSet *appsv1.StatefulSet) (storagePlan, error) {
+	claims, err := c.lookup.dataVolumeClaims(ctx, instance, int(instance.Spec.Replicas))
+	if err != nil {
+		return storagePlan{}, err
 	}
-	return instance.Spec.Persistence.Size
+	pods, err := c.lookup.pods(ctx, instance, naming.ComponentRedis)
+	if err != nil {
+		return storagePlan{}, err
+	}
+	plan := storagePlan{size: instance.Spec.Persistence.Size}
+	// During a rollout, another change would restart pods that have just restarted.
+	canRestart := meta.IsStatusConditionTrue(instance.Status.Conditions, v1alpha1.ConditionRolloutComplete)
+	plan.nudge = volume.ResizeNudge(statefulSet, pods, claims, plan.size, canRestart, c.clock.Now())
+
+	err = c.expander.Grow(ctx, instance, claims)
+	refusal, isRefused := errors.AsType[*volume.Refusal](err)
+	if err != nil && !isRefused {
+		return storagePlan{}, err
+	}
+	effective := volume.EffectiveSize(statefulSet)
+	switch {
+	case isRefused:
+		c.reportRefusal(ctx, instance, refusal)
+		if effective != nil {
+			plan.size = *effective
+		}
+	case effective != nil:
+		plan.mustBeReplaced = effective.Cmp(plan.size) < 0
+	}
+	return plan, nil
+}
+
+// reportRefusal sets the condition VolumesReady, which summarise keeps for as long
+// as the volumes are too small.
+func (c *converger) reportRefusal(ctx context.Context, instance *v1alpha1.RedisInstance, refusal *volume.Refusal) {
+	previous := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionVolumesReady)
+	isNews := previous == nil || previous.Reason != refusal.Reason
+	setCondition(instance, v1alpha1.ConditionVolumesReady, metav1.ConditionFalse, refusal.Reason, refusal.Message)
+	if isNews && isExpansionProblem(refusal.Reason) {
+		c.recorder.Eventf(instance, nil, corev1.EventTypeWarning, "Volume"+refusal.Reason, "GrowVolumes", "%s", refusal.Message)
+		logging.FromContext(ctx, c.logger).Warn("the volumes cannot grow", zap.String("reason", refusal.Message))
+	}
+}
+
+func isExpansionProblem(reason string) bool {
+	return reason == volume.ReasonNotSupported || reason == volume.ReasonRefused
 }
 
 func (c *converger) wantsServiceMonitors() bool {

@@ -1996,22 +1996,30 @@ Checked by hand on kind: after 5 → 3 with the master on pod 4, every remaining
 
 `volumeClaimTemplates` are immutable, so growing `spec.persistence.size` cannot be done by applying a new StatefulSet. Package `internal/controller/volume`, type `Expander`.
 
-`EffectiveStorage` (input to §8.5) is the storage request currently in the live StatefulSet's claim template, or `spec.persistence.size` when the StatefulSet does not exist. Using it keeps normal applies valid while an expansion is pending.
+`EffectiveStorage` (input to §8.5) is the storage request currently in the live StatefulSet's claim template, or `spec.persistence.size` when the StatefulSet does not exist. Using it keeps normal applies valid while the volumes cannot grow.
 
-When `spec.persistence.size > EffectiveStorage`:
+In step 10 of §8.4, for every PVC `data-<name>-server-<i>` with `i < spec.replicas` that **requests** less than `spec.persistence.size` (PVCs of doomed ordinals are left alone; step 14 deletes them):
 
-1. Read the StorageClass. If `allowVolumeExpansion` is not true: `VolumesReady=False/ExpansionNotSupported` and stop. The instance keeps running at the old size; everything else continues to reconcile.
-2. Patch every PVC `data-<name>-server-<i>` with `i < spec.replicas` to request the new size. PVCs of doomed ordinals are left alone; step 14 deletes them. `VolumesReady=False/Expanding`.
-3. Delete the StatefulSet with `propagationPolicy: Orphan` and wait, inside the same reconcile (poll for up to 30 seconds), until the API server returns `NotFound`. Pods and PVCs survive.
-4. **In the same reconcile**, continue with steps 11 and 12. With no StatefulSet present, `EffectiveStorage` is now `spec.persistence.size`, so the apply recreates the StatefulSet with the new claim template straight away. The window without a StatefulSet is seconds, not a reconcile interval. If the Controller dies inside that window, the next reconcile finds no StatefulSet and does the same thing; the stale-volume guard of step 6 does not fire because `status.inventory` is not empty.
-5. `VolumesReady=True` once every PVC with `i < spec.replicas` reports `status.capacity.storage ≥` the requested size.
+1. Read the StorageClass from the API server. If it does not exist or `allowVolumeExpansion` is not true: `VolumesReady=False/ExpansionNotSupported`.
+2. Patch the PVC to request the new size. If the API server refuses (HTTP 403 or 422, for example because of a quota): `VolumesReady=False/ExpansionRefused` with its message. If the PVC is not bound yet, wait: `VolumesReady=False/Pending`.
+
+**In all three cases the instance goes on at the old size, and everything else continues to reconcile.** It must not become an error of the whole reconcile: `spec.persistence.size` cannot be reduced again, so the instance could no longer be changed at all. A warning event is sent once per reason.
+
+The PVCs are the trigger, not the claim template, so volumes also grow if the StatefulSet happened to be missing when the size changed.
+
+If all PVCs request enough, but the StatefulSet's claim template is smaller than `spec.persistence.size`, the StatefulSet has to be replaced:
+
+3. Render the complete object set (step 11 of §8.4) with `EffectiveStorage = spec.persistence.size`. If that fails, stop; the old StatefulSet stays.
+4. Delete the StatefulSet with `propagationPolicy: Orphan` and wait, inside the same reconcile (poll for up to 30 seconds), until the API server returns `NotFound`. Pods and PVCs survive.
+5. **In the same reconcile**, apply the objects (step 12), which creates the StatefulSet again with the new claim template. The window without a StatefulSet is seconds, not a reconcile interval. If the Controller dies inside that window, the next reconcile finds no StatefulSet and creates it; the stale-volume guard of step 6 does not fire because `status.inventory` is not empty.
+6. `VolumesReady=False/Expanding` until every PVC with `i < spec.replicas` reports `status.capacity.storage ≥` the requested size. The message names the first volume that does not, and repeats the storage provider's error (conditions `ControllerResizeError`, `NodeResizeError`).
 
 Notes:
 
-- **Adoption.** The recreated StatefulSet adopts the orphaned pods and the orphaned `ControllerRevision` objects through its selector. With an unchanged pod template the revision hash is unchanged and no pod restarts. **VERIFY** in e2e (this part runs on kind, which cannot expand volumes but can exercise the orphan path): delete the StatefulSet with `--cascade=orphan`, and assert that the Controller recreates it, that no pod's UID changes, and that `status.currentRevision == status.updateRevision` afterwards.
+- **Adoption.** The recreated StatefulSet adopts the orphaned pods and the orphaned `ControllerRevision` objects through its selector. With an unchanged pod template the revision hash is unchanged and no pod restarts. A StatefulSet without `status.updateRevision` says nothing about its pods, so it does not start a rollout.
 - **Phase.** While `VolumesReady=False/Expanding` the phase is `Updating`, including during the seconds in which no StatefulSet exists (§8.13).
-- **Offline file-system resize.** If a PVC still carries condition `FileSystemResizePending` five minutes after step 2 and no rollout is in progress or about to start, the reconciler adds pod-template annotation `nanaki.jkratz55.github.io/volume-resize = <size>` (through `redis.podAnnotations`). That starts an ordinary rollout, which restarts the pods one at a time and lets the kubelet finish the resize. A storage change that arrives together with a memory change needs no such nudge: the memory change already rolls the pods.
-- **Ordering.** Steps 2 to 4 run before the pod-template change of the same reconcile is applied, so a combined memory-and-storage change expands volumes first.
+- **Offline file-system resize.** If a PVC has had the condition `FileSystemResizePending` for five minutes (`lastTransitionTime`) and `RolloutComplete` is True, the reconciler adds pod-template annotation `nanaki.jkratz55.github.io/volume-resize = <size>` (through `redis.podAnnotations`). That starts an ordinary rollout, which restarts the pods one at a time and lets the kubelet finish the resize. **The annotation then stays**, because removing it would restart every pod again: its value is taken from the live StatefulSet, or from the pods while there is none.
+- **Ordering.** The volumes grow before the pod-template change of the same reconcile is applied, so a combined memory-and-storage change expands volumes first.
 
 ### 8.9 InstanceCredential reconciler
 
@@ -2154,7 +2162,7 @@ This is what makes D-21 acceptable: application namespaces can reach only HAProx
 `RedisInstance` finalizer, in this order:
 
 1. Delete the StatefulSet and Deployment (foreground) and wait until no pod with `nanaki.jkratz55.github.io/instance=<name>` remains.
-2. Delete all PVCs matching `data-<name>-server-*`, except those the stale-volume guard (§8.4 step 6) refuses: an instance that never had objects of its own does not delete volumes older than itself. The rule is evaluated here again and does not rely on the guard having run, since a paused or invalid instance never reaches it. Instance data is destroyed here; the Portal has already required typed confirmation and, in `approval` environments, an approval.
+2. Delete all PVCs matching `data-<name>-server-*` and **wait until they are gone**, except those the stale-volume guard (§8.4 step 6) refuses: an instance that never had objects of its own does not delete volumes older than itself. The rule is evaluated here again and does not rely on the guard having run, since a paused or invalid instance never reaches it. Instance data is destroyed here; the Portal has already required typed confirmation and, in `approval` environments, an approval.
 3. Delete the child `InstanceCredential` and **wait until it is gone**. Its own finalizer removes the Key Vault secret first. The `RedisInstance` still exists during this wait, so the Agent keeps reporting the instance (as `TERMINATING`) and the Portal does not free the name. Without the wait, a new instance of the same name could be created while the old credential was still being torn down, and the old finalizer could delete the new instance's vault secret.
 4. Delete the `Certificate`, `Secret/<name>-proxy-tls` and `Secret/<name>-tls` (the last only if it carries this instance's label, §8.10).
 5. Delete this instance's metric series (§8.14).
@@ -2171,7 +2179,7 @@ For **Dragonfly** there is no Nanaki finalizer on the primary resource: Argo CD 
 | `Reconciled` | All objects for `metadata.generation` were applied | `Paused`, `InvalidSpec`, `RenderFailed`, `ApplyFailed`, `WaitingForCredentials`, `WaitingForCertificate`, `ScalingDown` |
 | `CredentialsReady` | The `InstanceCredential` has `SecretReady=True` | `Pending`, `SecretOwnedByOther`, `SecretCorrupt`, `SecretMissing`. (Still `True` during a rotation, with `RotationInProgress` in the message.) |
 | `CertificateReady` | TLS is off (reason `NotRequired`) or the Certificate is Ready | `Issuing`, `CertManagerNotInstalled`, `Failed` (the last attempt failed: the Certificate's condition `Issuing` is `False`). While a certificate is still valid a failed renewal leaves the condition `True`, with the cause in its message |
-| `VolumesReady` | Every PVC is Bound at the requested size | `Pending`, `Expanding`, `ExpansionNotSupported`, `StaleVolumesFound` |
+| `VolumesReady` | Every PVC is Bound at the requested size | `Pending`, `Expanding`, `ExpansionNotSupported`, `ExpansionRefused`, `StaleVolumesFound` |
 | `RolloutComplete` | The StatefulSet controller has observed the current generation, and every pod is at the update revision and Ready (§8.7.2) | `InProgress`, `Stalled` |
 | `Available` | A master is known and at least one HAProxy pod is Ready | `NoMaster`, `ProxyUnavailable` |
 | `Ready` | All of the above are True, `readyReplicas == spec.replicas`, and all HAProxy replicas are Ready | The reason of the first failing condition |
@@ -2195,7 +2203,7 @@ Phase, first match wins:
 
 ### 8.14 Events and metrics
 
-Kubernetes events (reason): `RolloutStarted`, `PodReplaced`, `FailoverStarted`, `FailoverCompleted`, `FailoverFailed` (warning), `RolloutCompleted`, `RolloutStalled` (warning), `VolumeExpansionStarted`, `VolumeExpansionNotSupported` (warning), `CredentialsRotated`, `RotationFinalized`, `KeyVaultSyncFailed` (warning), `InvalidSpec` (warning).
+Kubernetes events (reason): `RolloutStarted`, `PodReplaced`, `FailoverStarted`, `FailoverCompleted`, `FailoverFailed` (warning), `RolloutCompleted`, `RolloutStalled` (warning), `VolumeExpansionStarted`, `VolumeExpansionNotSupported` (warning), `VolumeExpansionRefused` (warning), `CredentialsRotated`, `RotationFinalized`, `KeyVaultSyncFailed` (warning), `InvalidSpec` (warning).
 
 Prometheus metrics, in addition to controller-runtime's defaults:
 
@@ -2227,7 +2235,7 @@ In each watched namespace (Role when `watchNamespaces` is set, ClusterRole other
 | `monitoring.coreos.com` | `servicemonitors` | get, list, watch, create, update, patch, delete |
 | `dragonflydb.io` | `dragonflies` | get, list, watch (to find pods for §8.9.3) |
 
-Cluster-scoped: `storage.k8s.io/storageclasses` get, list, watch; `apiextensions.k8s.io/customresourcedefinitions` get, list (capability discovery). In its own namespace: `coordination.k8s.io/leases` for leader election.
+Cluster-scoped: `storage.k8s.io/storageclasses` get; `apiextensions.k8s.io/customresourcedefinitions` get, list (capability discovery). In its own namespace: `coordination.k8s.io/leases` for leader election.
 
 ### 8.16 Upgrading the embedded chart
 
@@ -5464,7 +5472,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `controller/chart` | Golden renders for: minimal, TLS, 5 replicas, custom config, service monitors on/off; values-path existence test; forbidden-template-function test; kind allow-list; null normalisation; HAProxy TLS patch (positive, and failure when the anchor is missing); every built object is accepted by the test API server, and applying it twice changes nothing; accepted instance names keep the selectors intact |
 | `controller/rollout` | `Decide` table covering every rule in §8.7.2, including: nothing outdated; scaling; one replica outdated; master outdated only; outdated pod not ready; no sentinel majority; stall timeouts; full simulated rollout sequence for 3 and 5 replicas asserting exactly one `Failover` |
 | `controller/credential` | Password generator (length, alphabet, uniform sampling); state transitions of §8.9.2 and §8.9.3 against a fake engine; Key Vault 409 recovery path against a fake store |
-| `controller/volume` | Expansion sequence; not-supported path; no-op when sizes match |
+| `controller/volume` | Expansion sequence; not-supported and refused paths; no-op when sizes match; the restart annotation is not removed again |
 | `engine/redisconn` | `INFO` parser against fixtures (Redis 7.2, 8.12, Dragonfly 2.2); `CLIENT LIST` and `SLOWLOG` decoding; secret redaction |
 | `engine/sentinel` | Majority computation; announce-IP to ordinal mapping; coordinated failover against a fake |
 | `agent/inventory` | Each builder's phase table (§11.5) row by row; discovery rules (§11.4); change detection suppresses identical messages |

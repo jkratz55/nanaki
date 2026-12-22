@@ -58,21 +58,27 @@ func (t *terminator) deletePods(ctx context.Context, instance *v1alpha1.RedisIns
 }
 
 // deleteVolumes destroys the instance's data. Kubernetes keeps the volumes of a
-// StatefulSet unless told otherwise.
+// StatefulSet unless told otherwise. It waits until the volumes are gone, because
+// a new instance of the same name would refuse to start while they exist.
 func (t *terminator) deleteVolumes(ctx context.Context, instance *v1alpha1.RedisInstance) (done bool, err error) {
 	claims, err := t.lookup.dataVolumeClaims(ctx, instance, maxReplicas)
 	if err != nil {
 		return false, err
 	}
+	done = true
 	for i := range claims {
-		if !claims[i].DeletionTimestamp.IsZero() || isStale(claims[i], instance) {
-			continue // A stale one is somebody else's data.
+		if isStale(claims[i], instance) {
+			continue // It is somebody else's data.
+		}
+		done = false
+		if !claims[i].DeletionTimestamp.IsZero() {
+			continue
 		}
 		if err := t.client.Delete(ctx, &claims[i]); client.IgnoreNotFound(err) != nil {
 			return false, err
 		}
 	}
-	return true, nil
+	return done, nil
 }
 
 // deleteCredential waits until the credential is gone. Its own finalizer may

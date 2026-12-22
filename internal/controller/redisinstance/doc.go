@@ -4,6 +4,4 @@
 // A reconcile has two halves. Converging changes the cluster and may stop at any
 // step, for example to wait for the password. Observing always runs, so that the
 // status tells the truth about an instance that cannot be changed right now.
-//
-// Not implemented yet: growing volumes (WP-16).
 package redisinstance

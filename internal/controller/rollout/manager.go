@@ -131,7 +131,7 @@ func (m *Manager) record(instance *v1alpha1.RedisInstance, snapshot Snapshot, ac
 	}
 	now := metav1.NewTime(m.dependencies.Clock.Now())
 	if status == nil {
-		if len(snapshot.outdated()) == 0 {
+		if snapshot.UpdateRevision == "" || len(snapshot.outdated()) == 0 { // Without a revision nobody can tell.
 			return
 		}
 		status = &v1alpha1.RolloutStatus{StartedAt: now}

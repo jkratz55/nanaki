@@ -2,6 +2,7 @@ package redisinstance
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,8 +12,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/controller/volume"
 	"github.com/jkratz55/nanaki/internal/naming"
 )
+
+const reasonExpanding = "Expanding"
 
 // readyConditions are the conditions Ready depends on, in the order in which
 // they explain why an instance is not.
@@ -22,7 +26,8 @@ var readyConditions = []string{
 }
 
 // summarise completes the instance's status from what was observed. The
-// conditions Reconciled and CredentialsReady were set while converging.
+// conditions Reconciled and CredentialsReady were set while converging, and so was
+// the reason why volumes cannot grow.
 func summarise(instance *v1alpha1.RedisInstance, observed observation, now time.Time) {
 	summariseCounts(instance, observed)
 	summariseMaster(instance, observed, now)
@@ -111,16 +116,48 @@ func summariseVolumes(instance *v1alpha1.RedisInstance, observed observation) {
 			continue
 		}
 		bound++
-		if capacity := claim.Status.Capacity[corev1.ResourceStorage]; capacity.Cmp(instance.Spec.Persistence.Size) < 0 {
-			set(metav1.ConditionFalse, "ExpansionNotSupported", fmt.Sprintf("%s has %s; growing volumes is not implemented yet", claim.Name, capacity.String()))
-			return
-		}
 	}
 	if bound < int(instance.Spec.Replicas) {
 		set(metav1.ConditionFalse, "Pending", fmt.Sprintf("%d of %d volumes are bound", bound, instance.Spec.Replicas))
 		return
 	}
+	if message := growing(instance, observed.claims); message != "" {
+		previous := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionVolumesReady)
+		if previous != nil && isExpansionProblem(previous.Reason) && !isRequested(instance, observed.claims) {
+			return // The converger has found out why they do not grow.
+		}
+		set(metav1.ConditionFalse, reasonExpanding, message)
+		return
+	}
 	set(metav1.ConditionTrue, "Bound", "")
+}
+
+// isRequested reports whether every volume was asked to be as large as the spec
+// says.
+func isRequested(instance *v1alpha1.RedisInstance, claims []corev1.PersistentVolumeClaim) bool {
+	return !slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool {
+		return volume.Requested(c).Cmp(instance.Spec.Persistence.Size) < 0
+	})
+}
+
+// growing describes the first volume that is still too small, or returns "".
+func growing(instance *v1alpha1.RedisInstance, claims []corev1.PersistentVolumeClaim) string {
+	size := instance.Spec.Persistence.Size
+	for _, claim := range claims {
+		capacity := claim.Status.Capacity.Storage()
+		if capacity.Cmp(size) >= 0 {
+			continue
+		}
+		message := fmt.Sprintf("%s has %s of %s", claim.Name, capacity.String(), size.String())
+		for _, condition := range claim.Status.Conditions {
+			isError := condition.Type == corev1.PersistentVolumeClaimControllerResizeError || condition.Type == corev1.PersistentVolumeClaimNodeResizeError
+			if isError && condition.Status == corev1.ConditionTrue {
+				message += ": " + condition.Message
+			}
+		}
+		return message
+	}
+	return ""
 }
 
 // summariseRollout follows SPEC §8.7.2: a rollout is complete when that can be
@@ -223,7 +260,7 @@ func phase(instance *v1alpha1.RedisInstance, observed observation) v1alpha1.Redi
 	switch {
 	case hasFailed(instance):
 		return v1alpha1.PhaseFailed
-	case volumes.Reason == "Expanding":
+	case volumes.Reason == reasonExpanding:
 		return v1alpha1.PhaseUpdating
 	case observed.statefulSet == nil:
 		return v1alpha1.PhasePending
