@@ -34,7 +34,7 @@ export type FieldError = {
      */
     field: string;
     /**
-     * One of the codes in SPEC §6.5
+     * One of the codes in SPEC §6.5 or §14.1
      */
     code: string;
     message: string;

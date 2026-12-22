@@ -55,6 +55,17 @@ func NewOrigin(requestID, sourceIP, userAgent string) Origin {
 	return Origin{RequestID: requestID, SourceIP: address, UserAgent: userAgent}
 }
 
+// Source is on whose behalf, and through which request, something is changed.
+type Source struct {
+	Actor  Actor
+	Origin Origin
+}
+
+// Entry returns an Entry about what the source has done.
+func (s Source) Entry(action string, target Target, details ...Detail) Entry {
+	return Entry{Actor: s.Actor, Action: action, Target: target, Details: details, Origin: s.Origin}
+}
+
 // Detail is a named fact about an entry. Value and Change create it.
 type Detail struct {
 	key   string

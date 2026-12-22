@@ -12,7 +12,7 @@ sql:
         sql_package: pgx/v5
         emit_pointers_for_null_types: true
         emit_empty_slices: true
-        initialisms: [csrf, id, ip, pr, uid, url]
+        initialisms: [csrf, id, ip, pr, uid, url, vcpu]
         overrides:
           # Identifiers are strings everywhere else in Nanaki.
           - {db_type: uuid, go_type: string}
@@ -20,7 +20,19 @@ sql:
           - {db_type: citext, go_type: string}
           - {db_type: timestamptz, go_type: time.Time}
           - {db_type: timestamptz, nullable: true, go_type: {import: time, type: Time, pointer: true}}
-          # Documents whose Go types are defined once, in internal/instancespec.
+          # Types that are defined once, in internal/instancespec.
+          - column: versions.engine
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: Engine}
+          - column: versions.status
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: Status}
+          - column: config_keys.engine
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: Engine}
+          - column: config_keys.status
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: Status}
+          - column: config_keys.value_type
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: ValueType}
+          - column: instances.engine
+            go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: Engine}
           - column: environments.settings
             go_type: {import: github.com/jkratz55/nanaki/internal/instancespec, type: EnvironmentSettings}
           - column: instances.desired_spec

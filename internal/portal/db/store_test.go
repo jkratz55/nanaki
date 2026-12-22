@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/secret"
 	"github.com/jkratz55/nanaki/internal/testutil/postgrestest"
 )
@@ -126,4 +127,70 @@ func TestStore_ConnectIsOutsideThePool(t *testing.T) {
 	defer func() { require.NoError(t, conn.Close(t.Context())) }()
 	require.NoError(t, conn.Ping(t.Context()))
 	assert.Zero(t, store.pool.Stat().AcquiredConns())
+}
+
+func TestStore_WithSnapshot(t *testing.T) {
+	store := newMigratedStore(t)
+	require.NoError(t, store.WithSnapshot(t.Context(), func(queries *dbgen.Queries) error {
+		before, err := queries.ListVersions(t.Context())
+		require.NoError(t, err)
+		require.NoError(t, execute(t, store, "UPDATE versions SET notes = 'changed'"))
+		after, err := queries.ListVersions(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "nothing changes in the meantime")
+		return nil
+	}))
+	err := store.WithSnapshot(t.Context(), func(queries *dbgen.Queries) error {
+		return queries.DeleteCluster(t.Context(), "00000000-0000-0000-0000-000000000000")
+	})
+	assert.ErrorContains(t, err, "read-only")
+}
+
+func TestStore_ListUsers(t *testing.T) {
+	store := newMigratedStore(t)
+	for _, email := range []string{"ada@example.com", "bob_1@example.com", "eve%@example.com"} {
+		require.NoError(t, execute(t, store, `INSERT INTO users (id, email, display_name, is_admin)
+			VALUES (gen_random_uuid(), $1, $2, $3)`, email, "Name of "+email[:3], email[0] == 'a'))
+	}
+	search := func(text string, isAdmin *bool, skip, limit int32) (emails []string) {
+		rows, err := store.ListUsers(t.Context(), dbgen.ListUsersParams{Text: text, IsAdmin: isAdmin, Skip: skip, MaxRows: limit})
+		require.NoError(t, err)
+		for _, row := range rows {
+			emails = append(emails, row.User.Email)
+		}
+		return emails
+	}
+	assert.Len(t, search("", nil, 0, 10), 3)
+	assert.Equal(t, []string{"bob_1@example.com"}, search("", nil, 1, 1))
+	assert.Equal(t, []string{"ada@example.com"}, search("of ADA", nil, 0, 10))
+	assert.Equal(t, []string{"eve%@example.com"}, search("%", nil, 0, 10), "no wildcard")
+	assert.Equal(t, []string{"ada@example.com"}, search("example", new(true), 0, 10))
+	count, err := store.CountUsers(t.Context(), dbgen.CountUsersParams{Text: "example", IsAdmin: new(false)})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), count)
+}
+
+func TestStore_ListTeams(t *testing.T) {
+	store := newMigratedStore(t)
+	require.NoError(t, execute(t, store, `INSERT INTO teams (id, slug, name) VALUES
+		(gen_random_uuid(), 'mine', 'Mine'), (gen_random_uuid(), 'other', 'Other')`))
+	viewer := read[string](t, store, `INSERT INTO users (id, email, display_name)
+		VALUES (gen_random_uuid(), 'ada@example.com', '') RETURNING id::text`)
+	require.NoError(t, execute(t, store, `INSERT INTO team_members (team_id, user_id, role)
+		SELECT id, $1, 'owner' FROM teams WHERE slug = 'mine'`, viewer))
+
+	list := func(everything bool) (result []string) {
+		rows, err := store.ListTeams(t.Context(), dbgen.ListTeamsParams{ViewerID: viewer, Everything: everything})
+		require.NoError(t, err)
+		for _, row := range rows {
+			role := "none"
+			if row.ViewerRole != nil {
+				role = *row.ViewerRole
+			}
+			result = append(result, row.Team.Slug+" "+role)
+		}
+		return result
+	}
+	assert.Equal(t, []string{"mine owner"}, list(false))
+	assert.Equal(t, []string{"mine owner", "other none"}, list(true))
 }

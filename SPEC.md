@@ -397,8 +397,11 @@ nanaki/
 │   │   ├── auth/                   OIDC login, sessions, bearer validation, CSRF
 │   │   │   └── authtest/           An identity provider for tests
 │   │   ├── authz/                  Permission checks
-│   │   ├── catalog/                Versions, environments, cost centers, config keys
-│   │   ├── teams/
+│   │   ├── catalog/                Cost centers, versions, config keys, clusters and their tokens, environments
+│   │   ├── teams/                  Teams, members, platform administrators
+│   │   ├── catalogfile/            Export and import of the catalog as YAML (§13.1)
+│   │   ├── edit/                   Applies a request to a row, collecting audit details and field errors
+│   │   ├── problem/                Errors that users can act on, with the codes of §14.1
 │   │   ├── instances/              Instance service: create, update, delete, read models
 │   │   ├── gitops/                 Change request state machine, worker, indexer
 │   │   │   ├── gitrepo/            go-git wrapper: clone, commit, push
@@ -498,7 +501,9 @@ Helpers used by more than one test file **MUST NOT** live in a `_test.go` file. 
 
 #### 4.2.6 Dependencies between layers (Portal)
 
-Handlers (`httpapi`) call services (`instances`, `teams`, `catalog`, `operations`, `gitops`). Services call the database through sqlc-generated queries wrapped by small repository types defined in the service's own package. Services do not import `httpapi`. Cross-service calls go through narrow interfaces declared by the consumer.
+Handlers (`httpapi`) call services (`instances`, `teams`, `catalog`, `operations`, `gitops`). Services call the sqlc-generated queries of `db/dbgen` directly. Services do not import `httpapi`. Cross-service calls go through narrow interfaces declared by the consumer.
+
+Changes to the catalog and to teams are plain functions that take the caller's transaction and the `audit.Source` (who, and from where), such as `catalog.UpdateVersion(ctx, tx, by, id, input)`. There is no service type to construct, because they have no dependencies, and the API and the importer (§13.1) share every rule while an import stays one transaction. A service returns a `*problem.Error` for what the user can put right; `httpapi` maps its code to the status of §14.1. Any other error is internal. Permissions are the handler's business (§13.4).
 
 #### 4.2.7 Logging with zap
 
@@ -3409,8 +3414,8 @@ Subcommands (cobra):
 |---|---|
 | `portal serve` | Run the servers and background jobs. Default. |
 | `portal migrate` | Apply database migrations and exit. |
-| `portal catalog export [--file f]` | Write teams, cost centers, versions, config keys, clusters (without tokens) and environments as YAML. |
-| `portal catalog import --file f` | Upsert the same from YAML (idempotent; never deletes). |
+| `portal catalog export [--file f]` | Write teams, cost centers, versions, config keys, clusters (without tokens), environments and admins as YAML, to standard output by default. The file is replaced only once the new one is complete. |
+| `portal catalog import --file f` | Upsert the same from YAML (idempotent; never deletes). `-` reads standard input. |
 | `portal reindex` | Force a full re-index of the fleet repo (§13.11). |
 
 **Catalog file format** (`portal catalog export` and `import`). One YAML document. Every list is matched on a natural key, shown in the comments; import inserts missing entries and updates existing ones, and never deletes. References between sections use natural keys, never IDs, so a file exported from one database imports into an empty one.
@@ -3445,7 +3450,14 @@ admins:                            # key: email; sets users.is_admin
   - admin@example.com
 ```
 
-Import validates the whole file first (including every `settings` document and every cross-reference) and applies it in one transaction, in the order shown; any error aborts with nothing changed. A member listed in the file is added or has their role updated; members absent from the file are left alone.
+Import applies the file in one transaction, in the order shown, with the same functions and rules as the admin API. Any error aborts with nothing changed. It carries on after an entry with a problem, so that one run reports everything that is wrong, each with its path (`teams[2].members[0].role`); an entry that only fails because it refers to another entry with a problem is not reported. Unknown keys, and entries with the same natural key twice, are errors.
+
+- A property that an entry leaves out stays as it is, or gets its default if the entry is new. `null` clears `defaultCostCenter`, `min`, `max` and `pattern`; the export writes these nulls, so that a limit which the other database has does not survive an import.
+- A member listed in the file is added or has their role updated; members absent from the file are left alone. The rule about a team's last owner (§14.8) does not apply. `admins` works the same way: it appoints and never demotes.
+- What changes is audited like a change through the API, with the actor `system` and the user agent `portal catalog import`. An entry that changes nothing writes nothing.
+- "Empty" databases contain the versions and config keys that the migrations insert. The import changes those like any others.
+
+Both commands need only the sections `db` and `log` of the configuration, and refuse to run while migrations are pending.
 
 **Startup order.** Load and validate config → start the ops listener (`/healthz` answers, `/readyz` says `starting`) → open the database pool → apply migrations under advisory lock `nanaki:migrate` (when `db.autoMigrate`; otherwise stop with an error if there are pending ones) → OIDC discovery → start the `LISTEN` connection → start background jobs → start the gRPC and HTTP listeners → report ready. The ops listener comes first because a migration can take longer than the liveness probe waits. Migrations of a newer Portal that the database already has are no error: during an upgrade and after a rollback the database is ahead.
 
@@ -4544,6 +4556,8 @@ The contract is `api/openapi/portal.yaml`, written by hand and reviewed like cod
 }
 ```
 
+The codes of `fields` are those of §6.5, and for teams and the catalog also `required`, `invalid_value`, `too_long`, `duplicate` and `unknown_cluster`.
+
 `fields` is present only for `validation_failed`. `message` is safe to show to users. `error.agentErrorCode` is present only for `agent_operation_failed`.
 
 | HTTP | `code` | When |
@@ -4660,6 +4674,8 @@ Readable by any authenticated user; these feed the forms.
 | `POST /instances/{id}/credentials/reveal` | §13.8. `200` `{"username", "password", "passwordVersion"}`. Error responses are listed in §13.8. |
 | `GET /instances/{id}/metrics?range=1h\|6h\|24h\|7d` | §14.5. |
 | `GET /instances/{id}/activity` | Paged, newest first, timeline for the instance: `{"type": "change_request"\|"operation"\|"audit", "at", "actor": {email, name}, "summary", "ref": {id}}`. Each real-world event appears **once**: every change request and every operation is one entry (its latest state), and `audit` entries are included only for actions that are neither, namely credential reveals and team or cost-center assignments. Audit rows that merely record a change request or operation transition are left out; they are visible in the admin audit log. |
+
+**Locks.** The transaction of every create takes `FOR SHARE` locks on the rows of the environment and the team before it reads them. The changes that depend on there being no instances (an engine's namespace, deactivating a team) lock the same rows `FOR UPDATE`, so neither can overlook the other. A create or update also takes the advisory lock `nanaki:versions` in shared mode before it reads the version, for the same reason (§14.9.1, `image`).
 
 **Which statuses allow which action.** Checked by the handlers and reflected in `permissions`. Anything else returns `409 invalid_state`.
 
@@ -4825,9 +4841,9 @@ Approve, reject and cancel never wait for Bitbucket and never return `502`: they
 | `PATCH /teams/{id}` | admin | `name`, `defaultCostCenterId`, `active`. The slug is immutable (it is a pod label). |
 | `POST /teams/{id}/members` | owner, admin | Body `{"email", "role"}`. Creates a placeholder user if the e-mail is unknown (§13.3.3). Idempotent. |
 | `PATCH /teams/{id}/members/{userId}` | owner, admin | Body `{"role"}`. |
-| `DELETE /teams/{id}/members/{userId}` | owner, admin | A team's last owner can be removed only by an admin (`409 invalid_state` otherwise). |
+| `DELETE /teams/{id}/members/{userId}` | owner, admin | A team's last owner can be removed only by an admin (`409 invalid_state` otherwise). The same goes for making them a member. |
 
-A team with live instances cannot be deactivated (`409 invalid_state`).
+A team with live instances cannot be deactivated (`409 invalid_state`). A new `defaultCostCenterId` must be an active cost center; one that the team already has may be retired.
 
 ### 14.9 Administration
 
@@ -4857,17 +4873,18 @@ The table above lists the endpoints; this one fixes their contracts. "Create" ma
 | | `displayName` | required | yes | |
 | | `description` | optional | yes | |
 | | `connected`, `lastHeartbeatAt`, `connectedAt`, `disconnectedAt`, `agentVersion`, `kubernetesVersion`, `capabilities`, `instanceCounts`, `warnings` | read-only | | `warnings` includes "engine namespace not watched by the Agent" (§13.7.2). Sort: `name`. Filter: `connected`. |
-| Cluster token | `description` | required | no | Response to create: `{"id", "token", "createdAt"}`; `token` appears only here. List items: `id`, `description`, `createdBy`, `createdAt`, `lastUsedAt`, `revokedAt` |
+| Cluster token | `description` | required | no | A token is `nnk_` and 32 random bytes in base64url; the database has its SHA-256. Response to create: `{"id", "token", "createdAt"}`; `token` appears only here. List items: `id`, `description`, `createdBy`, `createdAt`, `lastUsedAt`, `revokedAt` |
 | Environment | `name` | required | no | It is a pod label value and part of the fleet repo history |
 | | `clusterId` | required | no | A cluster backs at most one environment (`409 invalid_state` if taken) |
 | | `displayName`, `active`, `sortOrder` | required, optional, optional | yes | Sort: `sortOrder`, then `name` |
 | | `settings` | required | yes, with two exceptions | Validated as a whole against §6.12. **`settings.redis.namespace` and `settings.dragonfly.namespace` cannot change while the environment has a live managed instance of that engine** (`409 invalid_state`): existing instances would be left behind in the old namespace while the Portal rendered them into the new one. All other settings may change at any time and apply to future renders only; values that Kubernetes treats as immutable for an existing instance (storage classes) are pinned in each instance's InstanceSpec at creation and are not re-read (§6.4) |
-| Version | `engine`, `version`, `image` | required | no | To change an image, add a new version. Changing the image under a version would silently alter what existing instances run on their next render |
-| | `status`, `isDefault`, `notes`, `licenseNote`, `countsTowardVcpuLimit` | optional | yes | Sort: `engine`, then version descending (semantic) |
+| Version | `engine`, `version` | required | no | `version` is a semantic version without `v` and without build metadata |
+| | `image` | required | while unused | Immutable while a live managed instance or an open change request has the version: changing it would silently alter what those instances run on their next render, so add a new version instead. Before that it can change, so that a company that mirrors images can correct the versions the migrations insert |
+| | `status`, `isDefault`, `notes`, `licenseNote`, `countsTowardVcpuLimit` | optional | yes | Only an `active` version can be the default. Sort: `engine`, then version descending (semantic) |
 | Cost center | `code` | required | no | Pod label value |
 | | `name`, `active` | required, optional | yes | |
 | Config key | `engine`, `key`, `valueType` | required | no | Rejected if on the hard deny-list (§6.8) |
-| | `enumValues`, `min`, `max`, `pattern`, `description`, `status` | by type | yes | Tightening a constraint does not invalidate values already in use (rule V8) |
+| | `enumValues`, `min`, `max`, `pattern`, `description`, `status` | by type | yes | `enumValues` only and always for `enum`, `min` and `max` only for `int`, `pattern` only for `string`. `status` is `active` or `disabled`. Tightening a constraint does not invalidate values already in use (rule V8) |
 | User | `isAdmin` | n/a | yes | List items: `id`, `email`, `name`, `isAdmin`, `pending` (never signed in), `lastLoginAt`, `teamCount`. Filter: `q` (e-mail or name substring), `isAdmin`. Users are created by signing in or by being added to a team, never through this API |
 | Audit entry | all | read-only | | `id`, `at`, `actor {id, email}`, `action`, `targetType`, `targetId`, `targetName`, `instanceId`, `teamId`, `clusterId`, `outcome`, `details`, `requestId`, `sourceIp`. Sort: `-at` only |
 
@@ -5513,6 +5530,8 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `portal/gitops` | Worker handlers per status with fake `Repo` and `PullRequests`: happy paths for both policies, external merge, external decline, conflict retry, veto, transient error backoff, idempotent re-push; indexer rules of §10.6 |
 | `portal/gitops/bitbucketdc` | Request and response shapes against an `httptest` server using fixture JSON; mergeability fallback when `canMerge` is absent; 409 stale-version retry; 429 backoff; webhook signature verification (valid, invalid, missing) |
 | `portal/operations` | Reveal seal/open round trip; `sealed_result` cleared after read; dispatch claim semantics |
+| `portal/catalog`, `portal/teams` | Every rule of §14.8 and §14.9.1; one default version per engine and one remaining owner under concurrent requests; a change that changes nothing writes no audit row; no token in the audit log |
+| `portal/catalogfile` | Export → import → export is identical, also over differing defaults; importing twice changes nothing; every problem of a file is reported and nothing is applied |
 | `portal/auth` | `returnTo` validation; session expiry rules; CSRF enforcement; user resolution steps |
 | `tools/filelint` | Each check with positive and negative fixtures |
 

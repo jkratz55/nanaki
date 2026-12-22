@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,6 +103,18 @@ func (f *fakeServers) configureDragonfly(_ context.Context, adminAddress string,
 func TestNetwork_ChangesThePasswordsOfRealServers(t *testing.T) {
 	set := enginetest.StartReplicaSet(t)
 	first, second := secret.New(set.Password), secret.New("second-password")
+	isLinkUp := func(c require.TestingT, password secret.Value) bool {
+		client, err := redisconn.Open(t.Context(), redisconn.Options{Address: set.Servers[1], Passwords: []secret.Value{password}, Timeout: podTimeout})
+		require.NoError(c, err)
+		defer func() { _ = client.Close() }()
+		info, err := redisconn.ReadInfo(t.Context(), client, "replication")
+		require.NoError(c, err)
+		return info.Replication().LinkUp
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.True(c, isLinkUp(c, first))
+	}, 30*time.Second, 50*time.Millisecond, "the first synchronisation")
+
 	for i := range set.Servers {
 		change := redisChange{known: []secret.Value{second, first}, accept: []secret.Value{second}}
 		require.NoError(t, network{}.configureRedis(t.Context(), set.Servers[i], change))
@@ -112,12 +125,7 @@ func TestNetwork_ChangesThePasswordsOfRealServers(t *testing.T) {
 		require.NoError(t, network{}.configureSentinel(t.Context(), set.Sentinels[i], second))
 	}
 	for _, password := range []secret.Value{first, second} {
-		client, err := redisconn.Open(t.Context(), redisconn.Options{Address: set.Servers[1], Passwords: []secret.Value{password}, Timeout: podTimeout})
-		require.NoError(t, err)
-		info, err := redisconn.ReadInfo(t.Context(), client, "replication")
-		require.NoError(t, err)
-		assert.True(t, info.Replication().LinkUp)
-		require.NoError(t, client.Close())
+		assert.True(t, isLinkUp(t, password), "the link survives the change")
 	}
 	wrong := redisChange{known: []secret.Value{secret.New("wrong-password")}, accept: []secret.Value{first}}
 	assert.ErrorContains(t, network{}.configureRedis(t.Context(), set.Servers[0], wrong), "WRONGPASS")

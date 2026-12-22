@@ -1186,7 +1186,7 @@ type EventsDiagnostic struct {
 
 // FieldError defines model for FieldError.
 type FieldError struct {
-	// Code One of the codes in SPEC §6.5
+	// Code One of the codes in SPEC §6.5 or §14.1
 	Code string `json:"code"`
 
 	// Field JSON path, such as dragonfly.shards

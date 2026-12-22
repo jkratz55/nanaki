@@ -944,7 +944,7 @@ components:
       required: [field, code, message]
       properties:
         field: {type: string, description: "JSON path, such as dragonfly.shards"}
-        code: {type: string, description: One of the codes in SPEC §6.5}
+        code: {type: string, description: One of the codes in SPEC §6.5 or §14.1}
         message: {type: string}
     Warning:
       type: object

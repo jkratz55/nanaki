@@ -103,15 +103,15 @@ type ClusterToken struct {
 
 type ConfigKey struct {
 	ID          string
-	Engine      string
+	Engine      instancespec.Engine
 	Key         string
-	ValueType   string
+	ValueType   instancespec.ValueType
 	EnumValues  []string
 	MinValue    *int64
 	MaxValue    *int64
 	Pattern     *string
 	Description string
-	Status      string
+	Status      instancespec.Status
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -163,7 +163,7 @@ type Instance struct {
 	EnvironmentID    *string
 	Namespace        string
 	Name             string
-	Engine           string
+	Engine           instancespec.Engine
 	ResourceKind     string
 	Managed          bool
 	TeamID           *string
@@ -284,14 +284,14 @@ type User struct {
 
 type Version struct {
 	ID                    string
-	Engine                string
+	Engine                instancespec.Engine
 	Version               string
 	Image                 string
-	Status                string
+	Status                instancespec.Status
 	IsDefault             bool
 	Notes                 string
 	LicenseNote           string
-	CountsTowardVcpuLimit bool
+	CountsTowardVCPULimit bool
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
 }

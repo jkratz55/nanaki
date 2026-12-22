@@ -1,7 +1,6 @@
 // Command portal serves the Nanaki web UI, REST API and agent hub (SPEC §13).
 //
-// The servers for users and Agents do not exist yet; so far it keeps the database in
-// order and answers health checks (SPEC §21).
+// The web UI, most of the API and the agent hub do not exist yet (SPEC §21).
 package main
 
 import (
@@ -32,7 +31,7 @@ func main() {
 	}
 	root.SetVersionTemplate("nanaki-portal {{.Version}}\n")
 	root.PersistentFlags().StringVar(&configFile, "config", "", "path of the configuration file")
-	root.AddCommand(serve, newMigrateCommand(&configFile))
+	root.AddCommand(serve, newMigrateCommand(&configFile), newCatalogCommand(&configFile))
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "nanaki-portal:", err)
 		stop()

@@ -85,6 +85,15 @@ func (s *Store) WithTx(ctx context.Context, change func(tx *Tx) error) error {
 	})
 }
 
+// WithSnapshot runs read in a transaction that cannot write, and that sees the database
+// as it was at one moment, however many queries it makes.
+func (s *Store) WithSnapshot(ctx context.Context, read func(queries *dbgen.Queries) error) error {
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	return pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
+		return read(s.Queries.WithTx(tx))
+	})
+}
+
 // Ping checks that the database answers.
 func (s *Store) Ping(ctx context.Context) error {
 	return s.pool.Ping(ctx)
