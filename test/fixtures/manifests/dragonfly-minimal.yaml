@@ -1,0 +1,105 @@
+# Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.
+apiVersion: nanaki.jkratz55.github.io/v1alpha1
+kind: InstanceCredential
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: nanaki
+    nanaki.jkratz55.github.io/engine: dragonfly
+    nanaki.jkratz55.github.io/instance: session-store
+  name: session-store
+  namespace: dragonfly
+spec:
+  engine: dragonfly
+  instanceName: session-store
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: nanaki
+    nanaki.jkratz55.github.io/engine: dragonfly
+    nanaki.jkratz55.github.io/instance: session-store
+  name: session-store
+  namespace: dragonfly
+spec:
+  ingress:
+  - from:
+    - namespaceSelector: {}
+    ports:
+    - port: 6379
+      protocol: TCP
+  - from:
+    - podSelector:
+        matchLabels:
+          nanaki.jkratz55.github.io/instance: session-store
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: dragonfly-operator-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: nanaki-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+    ports:
+    - port: 9999
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      nanaki.jkratz55.github.io/instance: session-store
+  policyTypes:
+  - Ingress
+---
+apiVersion: dragonflydb.io/v1alpha1
+kind: Dragonfly
+metadata:
+  annotations:
+    nanaki.jkratz55.github.io/change-id: 0195f2c4-7a10-7c3e-9b1e-2f6d0c1a9e55
+    nanaki.jkratz55.github.io/instance-id: 0195f2c4-79ff-7d21-8a44-51b7e0c3d210
+    nanaki.jkratz55.github.io/requested-by: dev@example.com
+    nanaki.jkratz55.github.io/spec: '{"specVersion":1,"engine":"dragonfly","name":"session-store","environment":"dev","team":"payments","costCenter":"CC-4411","version":"2.2.1","memoryMb":8192,"replicas":2,"tls":false,"dragonfly":{"shards":4}}'
+  labels:
+    app.kubernetes.io/managed-by: nanaki
+    nanaki.jkratz55.github.io/cost-center: CC-4411
+    nanaki.jkratz55.github.io/engine: dragonfly
+    nanaki.jkratz55.github.io/environment: dev
+    nanaki.jkratz55.github.io/instance: session-store
+    nanaki.jkratz55.github.io/team: payments
+  name: session-store
+  namespace: dragonfly
+spec:
+  args:
+  - --proactor_threads=4
+  authentication:
+    passwordFromSecret:
+      key: password
+      name: session-store-credentials
+  image: docker.dragonflydb.io/dragonflydb/dragonfly:v2.2.1
+  ownedObjectsMetadata:
+    labels:
+      nanaki.jkratz55.github.io/engine: dragonfly
+      nanaki.jkratz55.github.io/instance: session-store
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete
+    whenScaled: Delete
+  podMetadata:
+    labels:
+      nanaki.jkratz55.github.io/cost-center: CC-4411
+      nanaki.jkratz55.github.io/engine: dragonfly
+      nanaki.jkratz55.github.io/instance: session-store
+      nanaki.jkratz55.github.io/team: payments
+  replicas: 2
+  resources:
+    limits:
+      cpu: "4"
+      memory: 8Gi
+    requests:
+      cpu: "4"
+      memory: 8Gi
+  topologySpreadConstraints:
+  - labelSelector:
+      matchLabels:
+        app: session-store
+    maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway

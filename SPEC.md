@@ -1146,7 +1146,9 @@ Each environment row carries a `settings` JSON document. It is the cluster-speci
     "issuerName": "internal-ca",
     "issuerGroup": "cert-manager.io",
     "duration": "8760h",
-    "renewBefore": "720h"
+    "renewBefore": "720h",
+    "clusterDomain": "cluster.local"         // DNS domain of the cluster, for the names in Dragonfly certificates;
+                                             // the same as clusterDomain of the Controller and the Agent
   },
   "keyVault": {                              // omit to disable Key Vault push
     "vaultUrl": "https://kv-platform-prod.vault.azure.net",
@@ -1192,7 +1194,7 @@ Each environment row carries a `settings` JSON document. It is the cluster-speci
 | `mergePolicy` | `auto` or `approval` |
 | All namespaces | Valid DNS labels. The two engine namespaces differ, because each engine directory of the fleet repo holds a marker object with the same name (§10.4) |
 | `networkPolicy.monitoringPodSelector` | Valid label keys and values |
-| `tls` | `issuerName` and `issuerGroup` set; `issuerKind` is `ClusterIssuer` or `Issuer`; `duration` at least 1h; `renewBefore` positive and shorter than `duration`. Both use Go syntax (`8760h`, not `365d`) |
+| `tls` | `issuerName` and `issuerGroup` set; `issuerKind` is `ClusterIssuer` or `Issuer`; `duration` at least 1h; `renewBefore` positive and shorter than `duration`. Both use Go syntax (`8760h`, not `365d`). `clusterDomain` is a DNS name |
 | `keyVault` | `vaultUrl` is an `https://….vault.…` address; `secretNamePrefix` starts with a letter, has only letters, digits and dashes, and is at most 87 characters (so that prefix and name fit Key Vault's 127); `deletionPolicy` is `Delete` or `Retain` |
 | Memory limits | `memoryStepMb` and `minMemoryMb` positive; `maxMemoryMb ≥ minMemoryMb` |
 | Replicas | `allowedReplicas` not empty and containing `defaultReplicas`. Redis: odd, 3 to 7. Dragonfly: at least 1 |
@@ -1473,7 +1475,7 @@ type InventoryEntry struct {
 }
 ```
 
-Example, as the Portal writes it to the fleet repo:
+Example, as the Portal writes it to the fleet repo (there with all keys sorted; the exact text of such files is in `test/fixtures/manifests/`):
 
 ```yaml
 # Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.
@@ -1499,8 +1501,8 @@ spec:
   version: 8.12.2
   replicas: 3
   resources:
-    requests: {cpu: 500m, memory: 4096Mi}
-    limits: {memory: 4096Mi}
+    requests: {cpu: 500m, memory: 4Gi}
+    limits: {memory: 4Gi}
   maxMemoryPercent: 75
   config:
     maxmemory-policy: allkeys-lru
@@ -1509,8 +1511,8 @@ spec:
     storageClassName: managed-csi-premium
   tls:
     issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: internal-ca}
-    duration: 8760h
-    renewBefore: 720h
+    duration: 8760h0m0s
+    renewBefore: 720h0m0s
   proxy:
     replicas: 3
   credentials:
@@ -2297,7 +2299,7 @@ The `Dragonfly` resource is the **primary resource**: it alone carries `nanaki.j
 
 ### 9.2 Field mapping
 
-`manifest.RenderDragonfly(spec, env, version)` produces the bundle. All four documents get the standard labels of §6.3.
+`manifest.Render` (§10.2) produces the bundle. All four documents get the standard labels of §6.3.
 
 | `Dragonfly` field | Value |
 |---|---|
@@ -2307,13 +2309,13 @@ The `Dragonfly` resource is the **primary resource**: it alone carries `nanaki.j
 | `spec.resources.requests` = `.limits` | `cpu: "<shards>"`, `memory: "<memoryMb>Mi"` |
 | `spec.args` | `--proactor_threads=<shards>`; then, when a snapshot volume exists, `--dbfilename=snapshot`; then one `--<key>=<value>` per `config` entry in ascending key order |
 | `spec.podMetadata.labels` | `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=dragonfly`, `nanaki.jkratz55.github.io/team`, `nanaki.jkratz55.github.io/cost-center` |
-| `spec.ownedObjectsMetadata.labels` | `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=dragonfly`, `app.kubernetes.io/managed-by=nanaki` |
+| `spec.ownedObjectsMetadata.labels` | `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=dragonfly`. **Not** `app.kubernetes.io/managed-by`: the operator (1.9.0) sets that label itself and stops with an error, creating nothing, if the resource gives it another value. The CRD does not say so, and `status` stays empty |
 | `spec.authentication.passwordFromSecret` | `{name: <name>-credentials, key: password}` |
 | `spec.tlsSecretRef.name` | `<name>-tls` when `tls` |
 | `spec.snapshot.cron` | `dragonfly.snapshot.cron`; omitted when empty |
 | `spec.snapshot.persistentVolumeClaimSpec` | `accessModes: [ReadWriteOnce]`, `storageClassName: <snapshot.storageClassName>` (pinned in the InstanceSpec at creation from `env.dragonfly.storageClassName`, §6.4), `resources.requests.storage: <snapshot.storageGb>Gi`; present iff `dragonfly.snapshot` is set |
 | `spec.tiering.persistentVolumeClaimSpec` | Same shape with `<tiering.storageClassName>` (pinned at creation from `env.dragonfly.tieringStorageClassName`) and `<tiering.storageGb>Gi`; present iff `dragonfly.tiering` is set. The operator mounts it at `/dragonfly/tiering` and adds `--tiered_prefix` itself |
-| `spec.persistentVolumeClaimRetentionPolicy` | `{whenDeleted: Delete, whenScaled: Delete}`. Deleting the instance removes its volumes, and so does scaling it down, which matches Redis (§8.7.6). No snapshot or tiering volume can outlive the pod it belonged to and be mounted by a later instance of the same name. A replica that is scaled back up starts empty and syncs from the master, which it would do in any case. **VERIFY** in e2e: scale 3 → 1, delete the instance, and assert that no PVC named `df-<name>-*` or `tiering-<name>-*` remains |
+| `spec.persistentVolumeClaimRetentionPolicy` | `{whenDeleted: Delete, whenScaled: Delete}`. Deleting the instance removes its volumes, and so does scaling it down, which matches Redis (§8.7.6). No snapshot or tiering volume can outlive the pod it belonged to and be mounted by a later instance of the same name. A replica that is scaled back up starts empty and syncs from the master, which it would do in any case. Checked with operator 1.9.0; **VERIFY** in e2e: scale 3 → 1, delete the instance, and assert that no PVC named `df-<name>-*` or `tiering-<name>-*` remains |
 | `spec.terminationGracePeriodSeconds` | `300` when a snapshot volume exists (Dragonfly writes a snapshot on shutdown); omitted otherwise |
 | `spec.topologySpreadConstraints` | One soft constraint: `maxSkew: 1`, `topologyKey: kubernetes.io/hostname`, `whenUnsatisfiable: ScheduleAnyway`, `labelSelector.matchLabels: {app: <name>}` |
 | `spec.nodeSelector`, `spec.tolerations` | `env.scheduling` |
@@ -2322,11 +2324,13 @@ Fields deliberately **not** emitted: `networkPolicyEnabled` (removed in operator
 
 `--dbfilename=snapshot` is set because Dragonfly never prunes snapshots; the default timestamped file name fills the volume.
 
-The `Certificate` has `secretName: <name>-tls`, a `secretTemplate` carrying the standard labels (which lets the TLS secret janitor of §8.10 delete the Secret once the instance and its Certificate are gone; cert-manager itself would leave the private key behind), DNS names `<name>`, `<name>.<ns>`, `<name>.<ns>.svc`, `<name>.<ns>.svc.<clusterDomain>`, `usages: [server auth]`, RSA 2048 with `rotationPolicy: Always`, and duration, renewal window and issuer from `env.tls`.
+The `Certificate` has `secretName: <name>-tls`, a `secretTemplate` carrying the standard labels (which lets the TLS secret janitor of §8.10 delete the Secret once the instance and its Certificate are gone; cert-manager itself would leave the private key behind), DNS names `<name>`, `<name>.<ns>`, `<name>.<ns>.svc`, `<name>.<ns>.svc.<clusterDomain>` (`env.tls.clusterDomain`; the common name is `<name>.<ns>.svc`, left out when longer than 64 characters), `usages: [server auth]`, RSA 2048 with `rotationPolicy: Always`, and duration, renewal window and issuer from `env.tls`.
 
 The `InstanceCredential` has `engine: dragonfly`, `instanceName: <name>`, and `keyVault` from `env.keyVault` (`secretName = <prefix><name>`).
 
 ### 9.3 Example
+
+For reading, not to the letter: in the file all keys are sorted, see `test/fixtures/manifests/dragonfly-full.yaml`.
 
 ```yaml
 # Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.
@@ -2362,8 +2366,8 @@ spec:
     - session-store.dragonfly.svc.cluster.local
   usages: [server auth]
   privateKey: {algorithm: RSA, size: 2048, rotationPolicy: Always}
-  duration: 8760h
-  renewBefore: 720h
+  duration: 8760h0m0s
+  renewBefore: 720h0m0s
   issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: internal-ca}
 ---
 apiVersion: networking.k8s.io/v1
@@ -2406,8 +2410,8 @@ spec:
   image: docker.dragonflydb.io/dragonflydb/dragonfly:v2.2.1
   replicas: 2
   resources:
-    requests: {cpu: "4", memory: 8192Mi}
-    limits: {cpu: "4", memory: 8192Mi}
+    requests: {cpu: "4", memory: 8Gi}
+    limits: {cpu: "4", memory: 8Gi}
   args:
     - --proactor_threads=4
     - --dbfilename=snapshot
@@ -2420,7 +2424,6 @@ spec:
       nanaki.jkratz55.github.io/team: identity
   ownedObjectsMetadata:
     labels:
-      app.kubernetes.io/managed-by: nanaki
       nanaki.jkratz55.github.io/engine: dragonfly
       nanaki.jkratz55.github.io/instance: session-store
   authentication:
@@ -2518,10 +2521,10 @@ type Parsed struct {
     Engine      instancespec.Engine
     Name        string
     Namespace   string
-    InstanceID  string
-    ChangeID    string
+    InstanceID  string                     // as written: may be empty or not a UUID
+    ChangeID    string                     // likewise
     RequestedBy string                     // annotation requested-by; needed to re-render byte-for-byte
-    Spec        *instancespec.InstanceSpec // nil if the annotation is missing or invalid
+    Spec        *instancespec.InstanceSpec // nil if the annotation is missing or invalid; not validated
     SpecError   error                      // why Spec is nil
     Labels      map[string]string          // nanaki.jkratz55.github.io/* labels of the primary resource
 }
@@ -2529,6 +2532,10 @@ type Parsed struct {
 // Meta returns the RenderMeta that reproduces this file.
 func (p Parsed) Meta() RenderMeta
 ```
+
+`Render` does not validate, but refuses inputs that do not fit together: options of the wrong engine, a `VersionRef` of another version, TLS in an environment without an issuer.
+
+`Parse` finds the one document whose kind is `RedisInstance` or `Dragonfly`, whatever the order of the documents and the version of their API. It fails if the file is not YAML, or has no such document, more than one, or one without a name. `SpecError` is set if the annotation is missing, has a key that InstanceSpec does not (a misspelled key would otherwise be lost silently), or is about another engine or name than the resource.
 
 `Render` takes `instancespec.VersionRef` (§6.4), not a Portal catalog type: `internal/manifest` is shared code and must not import `internal/portal` (§4.1). The Portal converts its catalog row to a `VersionRef` at the call site.
 
@@ -2539,8 +2546,11 @@ Determinism rules:
 3. `nanaki.jkratz55.github.io/spec` is exactly `instancespec.CanonicalJSON(spec)` (§6.4): struct field order, sorted map keys, **no HTML escaping**. Plain `json.Marshal` is not equivalent, because it escapes `<`, `>` and `&`.
 4. Lists whose order is not semantically meaningful are sorted (Dragonfly config args by key, DNS names in the order given in §8.10 and §9.2).
 5. No timestamps, no random values.
+6. Quantities and durations have the canonical form of Kubernetes: `8Gi` and not `8192Mi`, `8760h0m0s` and not `8760h`. cert-manager writes durations back like this, and Argo CD would otherwise show a difference forever.
 
-**Out-of-band edit detection.** `manifest.IsCanonical(data, spec, env, version, meta)` re-renders and compares bytes. The indexer (§13.6.7) uses it to set `instances.manifest_drift`. Environment settings and catalog entries can change after a file was written, so the comparison needs the inputs that were in force when the file was rendered. They are chosen as follows:
+The YAML library wraps long texts at spaces, so the annotation of an instance with a snapshot schedule takes two lines. An upgrade of the library that changes how it writes YAML would make every existing file look edited; the golden files show it.
+
+**Out-of-band edit detection.** `manifest.IsCanonical(data, spec, env, version, meta)` re-renders and compares bytes; it is false if rendering fails. The indexer (§13.6.7) uses it to set `instances.manifest_drift`. Environment settings and catalog entries can change after a file was written, so the comparison needs the inputs that were in force when the file was rendered. They are chosen as follows:
 
 | Situation | Render inputs used | Result |
 |---|---|---|
@@ -2549,7 +2559,7 @@ Determinism rules:
 
 Two consequences are accepted and documented for operators. A consistent hand edit (spec annotation and manifest changed together, under current settings) is **not** drift. After a database rebuild, an instance last rendered under environment settings that have since changed shows as drifted until its next Portal change re-renders it; the only effect is the extra confirmation of §10.6.
 
-Golden files under `test/fixtures/manifests/` cover: minimal Redis, Redis with TLS + Key Vault + config, minimal Dragonfly, Dragonfly with snapshot + tiering + TLS + config. Tests also validate every golden file against the CRD schemas in `test/fixtures/crds/`.
+Golden files under `test/fixtures/manifests/` (`{redis,dragonfly}-{minimal,full}.yaml`) cover instances with nothing and with everything optional. `go test ./internal/manifest -update` rewrites them. Another test creates the same objects on a test API server with the CRDs of `api/crds` and `test/fixtures/crds`, which refuses unknown fields. That does not replace trying them with the real operators, which check more than their CRDs say.
 
 ### 10.3 Commits, branches and pull requests
 
@@ -5559,7 +5569,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `logging` | JSON output has the keys and time format of §4.2.7 rule 7 and no sampling; level parsing and the `/loglevel` handler; `FromContext` returns the context logger, else the fallback; each bridge subpackage (`kubelog`, `echolog`, `grpclog`) delivers entries to the same core, asserted with `zaptest/observer` in that subpackage's own test file; field helpers emit the documented keys |
 | `naming` | Valid and invalid names (length bounds, reserved suffixes, numeric suffix), derived object names, label-value safety |
 | `instancespec` | Every rule in §6.5 has at least one passing and one failing case; sizing formulas at boundaries; `ParseEnvironmentSettings` and `ValidateSettings` (every row of the table in §6.12); JSON round-trip stability (marshal → unmarshal → marshal is byte-identical) |
-| `manifest` | Golden files (§10.2); `Parse(Render(x))` recovers the spec; `IsCanonical` detects a one-character edit; rendered objects validate against vendored CRD schemas (contract test for `foreignapi`) |
+| `manifest` | Golden files (§10.2); `Parse(Render(x))` recovers the spec; `IsCanonical` detects a one-character edit; rendered objects are accepted by a test API server with the vendored CRDs; no policy rule for the admin port is ever open to everyone; no label that the Dragonfly operator reserves |
 | `controller/chart` | Golden renders for: minimal, TLS, 5 replicas, custom config, service monitors on/off; values-path existence test; forbidden-template-function test; kind allow-list; null normalisation; HAProxy TLS patch (positive, and failure when the anchor is missing); every built object is accepted by the test API server, and applying it twice changes nothing; accepted instance names keep the selectors intact |
 | `controller/rollout` | `Decide` table covering every rule in §8.7.2, including: nothing outdated; scaling; one replica outdated; master outdated only; outdated pod not ready; no sentinel majority; stall timeouts; full simulated rollout sequence for 3 and 5 replicas asserting exactly one `Failover` |
 | `controller/credential` | Password generator (length, alphabet, uniform sampling); state transitions of §8.9.2 and §8.9.3 against a fake engine; Key Vault 409 recovery path against a fake store |

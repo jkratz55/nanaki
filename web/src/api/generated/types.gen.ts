@@ -1197,6 +1197,7 @@ export type EnvironmentSettings = {
         issuerGroup: string;
         duration: string;
         renewBefore: string;
+        clusterDomain: string;
     };
     /**
      * Absent when passwords are not published

@@ -45,6 +45,7 @@ func TestValidateSettings_ReportsTheField(t *testing.T) {
 		{"tls.duration", func(s *EnvironmentSettings) { s.TLS.Duration = "365d" }},
 		{"tls.renewBefore", func(s *EnvironmentSettings) { s.TLS.RenewBefore = "0s" }},
 		{"tls.renewBefore", func(s *EnvironmentSettings) { s.TLS.RenewBefore = "8760h" }},
+		{"tls.clusterDomain", func(s *EnvironmentSettings) { s.TLS.ClusterDomain = "" }},
 		{"keyVault.vaultUrl", func(s *EnvironmentSettings) { s.KeyVault.VaultURL = "http://example.com" }},
 		{"keyVault.secretNamePrefix", func(s *EnvironmentSettings) { s.KeyVault.SecretNamePrefix = "nanaki_" }},
 		{"keyVault.secretNamePrefix", func(s *EnvironmentSettings) {

@@ -95,6 +95,8 @@ func checkTLSSettings(c *settingsCheck, s TLSSettings) {
 	if err == nil && renewErr == nil {
 		c.require(renewBefore < duration, "tls.renewBefore", "must be shorter than the certificate's duration")
 	}
+	c.require(len(validation.IsDNS1123Subdomain(s.ClusterDomain)) == 0,
+		"tls.clusterDomain", "must be a DNS name, such as cluster.local")
 }
 
 func checkKeyVaultSettings(c *settingsCheck, s KeyVaultSettings) {

@@ -50,6 +50,9 @@ type TLSSettings struct {
 	IssuerGroup string `json:"issuerGroup"`
 	Duration    string `json:"duration"`
 	RenewBefore string `json:"renewBefore"`
+	// ClusterDomain is the cluster's DNS domain, for the names in certificates. The
+	// Controller has the same setting, for those of Redis instances.
+	ClusterDomain string `json:"clusterDomain"`
 }
 
 // KeyVaultSettings say where instance passwords are published.
@@ -159,10 +162,11 @@ func DefaultEnvironmentSettings() EnvironmentSettings {
 // which have no defaults of their own until they are present.
 func defaultTLSSettings() TLSSettings {
 	return TLSSettings{
-		IssuerKind:  "ClusterIssuer",
-		IssuerGroup: "cert-manager.io",
-		Duration:    "8760h",
-		RenewBefore: "720h",
+		IssuerKind:    "ClusterIssuer",
+		IssuerGroup:   "cert-manager.io",
+		Duration:      "8760h",
+		RenewBefore:   "720h",
+		ClusterDomain: "cluster.local",
 	}
 }
 

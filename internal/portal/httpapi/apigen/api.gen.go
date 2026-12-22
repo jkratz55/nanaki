@@ -1513,11 +1513,12 @@ type EnvironmentSettings struct {
 
 	// TLS Absent when TLS is not offered
 	TLS *struct {
-		Duration    string `json:"duration"`
-		IssuerGroup string `json:"issuerGroup"`
-		IssuerKind  string `json:"issuerKind"`
-		IssuerName  string `json:"issuerName"`
-		RenewBefore string `json:"renewBefore"`
+		ClusterDomain string `json:"clusterDomain"`
+		Duration      string `json:"duration"`
+		IssuerGroup   string `json:"issuerGroup"`
+		IssuerKind    string `json:"issuerKind"`
+		IssuerName    string `json:"issuerName"`
+		RenewBefore   string `json:"renewBefore"`
 	} `json:"tls,omitempty"`
 }
 

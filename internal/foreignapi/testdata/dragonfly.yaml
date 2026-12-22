@@ -33,7 +33,6 @@ spec:
       nanaki.jkratz55.github.io/team: identity
   ownedObjectsMetadata:
     labels:
-      app.kubernetes.io/managed-by: nanaki
       nanaki.jkratz55.github.io/engine: dragonfly
       nanaki.jkratz55.github.io/instance: session-store
   authentication:

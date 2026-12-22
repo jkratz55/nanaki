@@ -30,7 +30,7 @@ func TestParseEnvironmentSettings_OverridesOnlyWhatIsPresent(t *testing.T) {
 	want.NetworkPolicy.MonitoringNamespaces = []string{}
 	want.TLS = &TLSSettings{
 		IssuerKind: "ClusterIssuer", IssuerName: "internal-ca", IssuerGroup: "cert-manager.io",
-		Duration: "8760h", RenewBefore: "720h",
+		Duration: "8760h", RenewBefore: "720h", ClusterDomain: "cluster.local",
 	}
 	want.KeyVault = &KeyVaultSettings{
 		VaultURL: "https://kv-prod.vault.azure.net", SecretNamePrefix: "nanaki-", DeletionPolicy: "Delete",
