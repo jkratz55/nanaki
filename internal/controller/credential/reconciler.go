@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
@@ -28,7 +29,7 @@ import (
 )
 
 const (
-	maxConcurrentReconciles = 2
+	maxConcurrentReconciles = 4 // Key Vault can keep one busy for a while.
 	resyncInterval          = 10 * time.Minute
 	conflictRetryInterval   = time.Second
 )
@@ -39,20 +40,22 @@ type Dependencies struct {
 	// Live must read from the API server and not from a cache: which password is
 	// the right one is too important to ask a cache that may be behind.
 	Live     client.Reader
-	Config   config.CredentialsConfig
+	Store    SecretStore
+	Config   config.ControllerConfig
 	Recorder events.EventRecorder
 	Clock    clock.Clock
 	Logger   *zap.Logger
 }
 
-// Reconciler gives every InstanceCredential a Secret with a password, and
-// replaces the password when asked to.
+// Reconciler gives every InstanceCredential a Secret with a password, replaces the
+// password when asked to, and publishes it to Azure Key Vault.
 type Reconciler struct {
-	client   client.Client
-	live     client.Reader
-	rotator  *rotator
-	recorder events.EventRecorder
-	logger   *zap.Logger
+	client    client.Client
+	live      client.Reader
+	rotator   *rotator
+	publisher *publisher
+	recorder  events.EventRecorder
+	logger    *zap.Logger
 }
 
 // NewReconciler returns a Reconciler.
@@ -71,9 +74,18 @@ func newReconciler(dependencies Dependencies, servers servers) *Reconciler {
 				string(instancespec.EngineRedis):     &redisEngine{live: dependencies.Live, servers: servers},
 				string(instancespec.EngineDragonfly): &dragonflyEngine{live: dependencies.Live, servers: servers},
 			},
-			config: dependencies.Config,
+			config: dependencies.Config.Credentials,
 			clock:  dependencies.Clock,
 			logger: logger,
+		},
+		publisher: &publisher{
+			store:         dependencies.Store,
+			isEnabled:     dependencies.Config.KeyVault.Enabled,
+			clusterDomain: dependencies.Config.ClusterDomain,
+			retries:       newRetries(dependencies.Clock),
+			clock:         dependencies.Clock,
+			recorder:      dependencies.Recorder,
+			logger:        logger,
 		},
 		recorder: dependencies.Recorder,
 		logger:   logger,
@@ -95,12 +107,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	ctx = logging.WithContext(ctx, r.logger.With(logging.Instance(request.Namespace, request.Name)))
 	credential := &v1alpha1.InstanceCredential{}
 	if err := r.client.Get(ctx, request.NamespacedName, credential); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.publisher.retries.forget(request.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	reconcile := r.reconcile
 	if !credential.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil // Kubernetes deletes the Secret, which the credential owns.
+		reconcile = r.finalize
 	}
+	checkAfter, err := reconcile(ctx, credential)
+	if apierrors.IsConflict(err) {
+		// Something else changed the object. Look again rather than report an error.
+		return ctrl.Result{RequeueAfter: conflictRetryInterval}, nil
+	}
+	return ctrl.Result{RequeueAfter: checkAfter}, err
+}
 
+func (r *Reconciler) reconcile(ctx context.Context, credential *v1alpha1.InstanceCredential) (checkAfter time.Duration, err error) {
+	if r.publisher.needsFinalizer(credential) { // Before there is anything to delete.
+		if err := r.changeFinalizer(ctx, credential, controllerutil.AddFinalizer); err != nil {
+			return 0, err
+		}
+	}
 	before := credential.DeepCopy()
 	existing, err := r.ensureSecret(ctx, credential)
 	refused, isRefused := errors.AsType[*refusal](err)
@@ -109,18 +138,70 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		updateVersions(&credential.Status, existing)
 		progress, err = r.rotator.advance(ctx, credential, existing)
 	}
-	if err == nil || isRefused {
-		updateConditions(credential, refused, progress.obstacle)
-		if err = r.saveStatus(ctx, before, credential); err == nil {
-			r.reportRefusal(before, credential, refused)
-			r.reportRotation(before, credential)
-		}
+	if err != nil && !isRefused {
+		return 0, err
 	}
-	if apierrors.IsConflict(err) {
-		// Something else changed the object. Look again rather than report an error.
-		return ctrl.Result{RequeueAfter: conflictRetryInterval}, nil
+	updateConditions(credential, refused, progress.obstacle)
+	r.publisher.updateCondition(credential)
+	updateReady(credential)
+	if err := r.saveStatus(ctx, before, credential); err != nil {
+		return 0, err
 	}
-	return ctrl.Result{RequeueAfter: progress.checkAfter}, err
+	r.reportRefusal(before, credential, refused)
+	r.reportRotation(before, credential)
+	if isRefused {
+		return progress.checkAfter, nil
+	}
+	return r.publish(ctx, credential, existing, progress.checkAfter)
+}
+
+// publish updates Key Vault. The rest of the status has been saved by then, because
+// others wait for it and Azure may take its time.
+func (r *Reconciler) publish(
+	ctx context.Context, credential *v1alpha1.InstanceCredential, existing *corev1.Secret, checkAfter time.Duration,
+) (time.Duration, error) {
+	before := credential.DeepCopy()
+	if retryAfter := r.publisher.publish(ctx, credential, passwordsOf(existing).current); retryAfter > 0 {
+		checkAfter = min(checkAfter, retryAfter)
+	}
+	r.publisher.updateCondition(credential)
+	updateReady(credential)
+	if err := r.saveStatus(ctx, before, credential); err != nil {
+		return 0, err
+	}
+	if !r.publisher.isEnabled || r.publisher.needsFinalizer(credential) {
+		return checkAfter, nil
+	}
+	return checkAfter, r.changeFinalizer(ctx, credential, controllerutil.RemoveFinalizer)
+}
+
+// finalize lets the credential go once its secret has been deleted from Key Vault.
+// Kubernetes deletes the Secret, which the credential owns.
+func (r *Reconciler) finalize(ctx context.Context, credential *v1alpha1.InstanceCredential) (checkAfter time.Duration, err error) {
+	if !controllerutil.ContainsFinalizer(credential, finalizer) {
+		return 0, nil
+	}
+	before := credential.DeepCopy()
+	if retryAfter := r.publisher.retract(ctx, credential); retryAfter > 0 {
+		return retryAfter, r.saveStatus(ctx, before, credential)
+	}
+	err = r.changeFinalizer(ctx, credential, controllerutil.RemoveFinalizer)
+	return 0, client.IgnoreNotFound(err) // The cache may not have caught up with an earlier call.
+}
+
+// changeFinalizer adds or removes the finalizer.
+func (r *Reconciler) changeFinalizer(
+	ctx context.Context, credential *v1alpha1.InstanceCredential, change func(client.Object, string) bool,
+) error {
+	before := credential.DeepCopy()
+	if !change(credential, finalizer) {
+		return nil
+	}
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := r.client.Patch(ctx, credential, patch); err != nil {
+		return fmt.Errorf("change the finalizer: %w", err)
+	}
+	return nil
 }
 
 // ensureSecret returns the credential's Secret, creating or repairing it if

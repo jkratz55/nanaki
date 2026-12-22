@@ -11,7 +11,8 @@ import (
 	"github.com/jkratz55/nanaki/internal/naming"
 )
 
-// updateConditions derives the conditions of credential. refused is the reason
+// updateConditions derives the conditions of credential, except KeyVaultSynced and
+// Ready. refused is the reason
 // there is no usable Secret, and holdup what keeps a rotation from going on.
 func updateConditions(credential *v1alpha1.InstanceCredential, refused *refusal, holdup *obstacle) {
 	credential.Status.ObservedGeneration = credential.Generation
@@ -21,8 +22,6 @@ func updateConditions(credential *v1alpha1.InstanceCredential, refused *refusal,
 		setCondition(credential, v1alpha1.ConditionSecretReady, metav1.ConditionTrue, "Available", "")
 	}
 	updateApplied(credential, holdup)
-	updateKeyVaultSynced(credential)
-	updateReady(credential)
 }
 
 // updateVersions copies what the Secret says into the status. If the status has
@@ -58,17 +57,6 @@ func updateApplied(credential *v1alpha1.InstanceCredential, holdup *obstacle) {
 	}
 	setCondition(credential, v1alpha1.ConditionApplied, metav1.ConditionFalse, "Pending",
 		fmt.Sprintf("the instance accepts password version %d, the Secret holds version %d", status.AcceptedVersion, status.PasswordVersion))
-}
-
-// updateKeyVaultSynced is honest about Key Vault not being implemented (WP-17), so
-// that nobody waits for a secret to appear there.
-func updateKeyVaultSynced(credential *v1alpha1.InstanceCredential) {
-	if credential.Spec.KeyVault == nil {
-		meta.RemoveStatusCondition(&credential.Status.Conditions, v1alpha1.ConditionKeyVaultSynced)
-		return
-	}
-	setCondition(credential, v1alpha1.ConditionKeyVaultSynced, metav1.ConditionFalse, "NotImplemented",
-		"this version of the Controller does not publish passwords to Key Vault")
 }
 
 // updateReady summarises the other conditions.

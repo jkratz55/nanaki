@@ -11,5 +11,7 @@
 // may restart at any moment, and a Redis pod that its peers refuse takes itself for
 // the only one and becomes a second master.
 //
-// Azure Key Vault (WP-17) is not implemented yet.
+// The password is also published to Azure Key Vault if the credential says so. That
+// is a copy for clients outside the cluster: nothing is ever read back from it, and
+// no failure there holds up the instance.
 package credential

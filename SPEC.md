@@ -1637,7 +1637,7 @@ The Controller turns a `RedisInstance` into a running redis-ha deployment and ke
 | Own namespace | Read from the `POD_NAMESPACE` environment variable, which the chart sets through the Downward API. Used for the leader-election Lease and as the always-allowed admin namespace in NetworkPolicies (§8.11). Startup fails if it is empty. |
 | Flags | `--config=<path>` (required), `--metrics-bind-address=:8080`, `--health-probe-bind-address=:8081`, `--leader-elect=true`, `--log-level=info`, `--log-format=json` |
 | Cache scope | `watchNamespaces` from config. Empty means all namespaces. The Helm chart sets it to the two engine namespaces (`redis`, `dragonfly`) so that the Controller needs only namespaced RBAC there. It needs the Dragonfly namespace because it reconciles `InstanceCredential` resources for Dragonfly instances. |
-| Reconcilers | `redisinstance.Reconciler` (max 4 concurrent), `credential.Reconciler` (max 2 concurrent), `tlssecret.Janitor` (max 1, §8.10) |
+| Reconcilers | `redisinstance.Reconciler` (max 4 concurrent), `credential.Reconciler` (max 4 concurrent), `tlssecret.Janitor` (max 1, §8.10) |
 | Optional APIs | Whether the cert-manager and Prometheus Operator CRDs are installed is checked at startup and every 5 minutes. When the answer changes, the Controller exits cleanly and is restarted, so installing cert-manager later needs no manual step. |
 | Resync | Every object is re-reconciled at least every 10 minutes. A `RedisInstance` is reconciled every minute while it is Ready and every 10 seconds while it is not: no Kubernetes event announces that Sentinel has elected another master, or that there is none, so `status.master` and `Available` are only as fresh as the last look. An invalid instance is still observed, because only changing it is suspended. A paused one is observed when it or one of its objects changes. |
 | Restart on changed APIs | `chart.CapabilityMonitor` performs the check of "Optional APIs" in every replica, not only in the leader. An API server that does not answer counts as no change. |
@@ -2085,17 +2085,23 @@ Existing client connections stay authenticated; new connections must use the new
 
 #### 8.9.4 Key Vault sync
 
-Package `internal/controller/keyvault`, type `Client` (interface `SecretStore` with `Set`, `Delete`, so tests use a fake).
+Package `internal/controller/keyvault`, type `Client`. Its consumer, `controller/credential`, declares the interface `SecretStore` with `Set` and `Delete`, so tests use a fake.
 
-- Credential: `azidentity.NewWorkloadIdentityCredential(nil)`. One `azsecrets.Client` per vault URL, cached.
-- **When it runs.** The triple `(spec.keyVault.vaultUrl, spec.keyVault.secretName, passwordVersion)` is compared with `(status.keyVault.vaultUrl, status.keyVault.secretName, status.keyVault.syncedPasswordVersion)`. A sync runs only when they differ. It never runs otherwise, because every `SetSecret` creates a new secret version in the vault.
-- **Relocation.** If the vault URL or secret name changed, the password is written to the new location first; the secret at the old location is then deleted when `deletionPolicy` is `Delete` (best effort, warning event on failure). If `spec.keyVault` was removed, the old secret is handled the same way and `status.keyVault` is cleared.
+- Credential: `azidentity.NewWorkloadIdentityCredential`, created at first use. A cluster without an Azure identity can run the Controller; only its attempts to publish fail (`AuthenticationFailed`). One `azsecrets.Client` per vault, cached.
+- **When it runs.** The triple `(spec.keyVault.vaultUrl, spec.keyVault.secretName, passwordVersion)` is compared with `(status.keyVault.vaultUrl, status.keyVault.secretName, status.keyVault.syncedPasswordVersion)`. A sync runs only when they differ. It never runs otherwise, because every `SetSecret` creates a new secret version in the vault. **Vault and secret names are compared without regard to case** and without a final slash, as Azure does: otherwise a change of case would count as a relocation, whose last step would delete the secret just written.
+- **Only a usable password is published**: a sync waits until `acceptedVersion == passwordVersion`. The rest of the status is saved before the vault is called, because the `RedisInstance` waits for it.
+- **Relocation.** If the vault URL or secret name changed, the password is written to the new location first; the secret at the old location is then deleted when `deletionPolicy` is `Delete` (best effort: one attempt, with a warning event `KeyVaultCleanupSkipped` on failure). If `spec.keyVault` was removed, the old secret is handled the same way and `status.keyVault` is cleared. The policy is gone from the spec by then; the presence of the finalizer says that it was `Delete`.
 - `SetSecret(name, {Value: password, ContentType: "text/plain", Tags})`. Tags: `managed-by=nanaki`, `instance`, `engine`, `namespace`, `host` (the primary client host from §6.2), `port`, `password-version`.
-- HTTP 409 on set means the name is soft-deleted (an earlier instance with the same name was deleted). Handle by `RecoverDeletedSecret`, polling `GetSecret` until it succeeds (up to 60 seconds), then `SetSecret` again.
-- HTTP 403: `KeyVaultSynced=False/Forbidden` (the identity lacks Key Vault Secrets Officer on the vault). HTTP 429: retry with backoff 1, 2, 4, 8, 16 seconds.
-- Key Vault failures never block instance readiness. They surface only through `KeyVaultSynced`, which the Agent reports and the Portal shows. A failed sync is retried with `RequeueAfter` backoff from 30 seconds to 10 minutes.
+- **Deleting checks the owner first**: a secret is deleted only if its tags `managed-by`, `namespace`, `engine` and `instance` name this instance. Two instances may have exchanged their secret names, and one must not delete what the other has just written.
+- HTTP 409 on set means the name is soft-deleted (an earlier instance with the same name was deleted). `RecoverDeletedSecret` is called and `KeyVaultSynced=False/RestoringDeletedSecret` is set; a later attempt succeeds once Azure has restored the secret. Answers 404 and 409 to the recovery mean that Azure is still deleting or already restoring it.
+- **No call waits or polls.** Each request is limited by `keyVault.requestTimeout`. The SDK itself repeats a request at most twice, and only after a connection error or a status 500, 502, 503 or 504. Everything else is left to the next attempt, so that a slow vault does not occupy the workers that other instances' rotations need.
+- A failed sync is retried after 5, 10, 20, … seconds, up to 10 minutes, whatever else causes a reconcile in between. A changed spec or a new password is tried at once.
+- Reasons of `KeyVaultSynced=False`: `Pending`, `Disabled` (§8.2), `RestoringDeletedSecret`, `Forbidden` (HTTP 403: the identity lacks Key Vault Secrets Officer on the vault, or the vault's firewall refuses the cluster), `AuthenticationFailed` (HTTP 401, or Entra ID refuses the identity, or there is none), `Throttled` (HTTP 429), `RequestFailed`. The first failure of a sync also emits the warning event `KeyVaultSyncFailed`.
+- Key Vault failures never block instance readiness. They surface only through `KeyVaultSynced` and `Ready` of the `InstanceCredential`, which the Agent reports and the Portal shows.
 - Secret names must match `^[a-zA-Z][0-9a-zA-Z-]{0,126}$`. The Portal generates `<secretNamePrefix><instance-name>`.
-- Outbound HTTP honours `HTTPS_PROXY` and `NO_PROXY` and trusts the extra CA bundle of §8.2, for clusters that reach Azure through an inspecting proxy.
+- Outbound HTTP honours `HTTPS_PROXY` and `NO_PROXY`, trusts the extra CA bundle of §8.2, for clusters that reach Azure through an inspecting proxy, and never follows a redirect. An unreadable bundle stops the Controller at start.
+
+> **VERIFY** against a real vault: (a) publishing with a federated workload identity; (b) deleting an instance and creating it again with the same name; (c) the message shown when the role is missing. So far these were checked on kind against a stand-in for Entra ID and Key Vault written from Microsoft's documentation.
 
 ### 8.10 TLS certificate (Redis)
 
@@ -2173,7 +2179,7 @@ This is what makes D-21 acceptable: application namespaces can reach only HAProx
 5. Delete this instance's metric series (§8.14).
 6. Remove the finalizer. Remaining children (Services, ConfigMaps, ServiceAccounts, NetworkPolicies) are garbage-collected through owner references.
 
-`InstanceCredential` finalizer: if `spec.keyVault.deletionPolicy == Delete`, call `DeleteSecret` (a soft delete; 404 is success), then remove the finalizer. A Key Vault that cannot be reached blocks finalization for at most 10 minutes, measured from `metadata.deletionTimestamp`; after that the finalizer is removed with a warning event `KeyVaultCleanupSkipped`, so that a vault outage cannot wedge deletion.
+`InstanceCredential` finalizer: if `spec.keyVault.deletionPolicy == Delete`, delete the secret at the location in the spec and, if different, at the one in `status.keyVault` (§8.9.4; a soft delete; 404 is success), then remove the finalizer. While that fails, `KeyVaultSynced` says why. A Key Vault that cannot be reached blocks finalization for at most 10 minutes, measured from `metadata.deletionTimestamp`; after that the finalizer is removed with a warning event `KeyVaultCleanupSkipped`, so that a vault outage cannot wedge deletion. The same event is emitted, without waiting, if `keyVault.enabled` has been turned off meanwhile.
 
 For **Dragonfly** there is no Nanaki finalizer on the primary resource: Argo CD prunes the `Dragonfly` resource and its sibling `InstanceCredential` together. The equivalent guarantee is provided by the Agent, which keeps reporting a Dragonfly instance as `TERMINATING` until both are gone (§11.5.2).
 
@@ -2208,7 +2214,7 @@ Phase, first match wins:
 
 ### 8.14 Events and metrics
 
-Kubernetes events (reason): `RolloutStarted`, `PodReplaced`, `FailoverStarted`, `FailoverCompleted`, `FailoverFailed` (warning), `RolloutCompleted`, `RolloutStalled` (warning), `VolumeExpansionStarted`, `VolumeExpansionNotSupported` (warning), `VolumeExpansionRefused` (warning), `CredentialsRotated`, `RotationFinalized`, `KeyVaultSyncFailed` (warning), `InvalidSpec` (warning).
+Kubernetes events (reason): `RolloutStarted`, `PodReplaced`, `FailoverStarted`, `FailoverCompleted`, `FailoverFailed` (warning), `RolloutCompleted`, `RolloutStalled` (warning), `VolumeExpansionStarted`, `VolumeExpansionNotSupported` (warning), `VolumeExpansionRefused` (warning), `CredentialsRotated`, `RotationFinalized`, `RotationAlreadyInProgress` (warning), `KeyVaultSyncFailed` (warning), `KeyVaultCleanupSkipped` (warning), `InvalidSpec` (warning).
 
 Prometheus metrics, in addition to controller-runtime's defaults:
 
@@ -2217,7 +2223,7 @@ Prometheus metrics, in addition to controller-runtime's defaults:
 | `nanaki_redisinstance_phase` | gauge (1 for the current phase). Exactly one series exists per instance: on every phase change the reconciler deletes the previous label set (`DeleteLabelValues`), and finalization deletes all of the instance's series. Otherwise stale `phase="..."` series would accumulate for ever. | `namespace`, `name`, `phase` |
 | `nanaki_controller_rollout_duration_seconds` | histogram; completed rollouts only, stalled ones are visible as a phase and an event | none |
 | `nanaki_controller_failovers_total` | counter | `result`: `succeeded`, `failed` |
-| `nanaki_controller_keyvault_requests_total` | counter | `operation`, `result` |
+| `nanaki_controller_keyvault_requests_total` | counter | `operation`: `get`, `set`, `delete`, `recover`; `result`: `succeeded`, `declined` (HTTP 404 or 409, which are part of normal operation), `failed` |
 | `nanaki_controller_chart_info` | gauge (always 1) | `chart_version` |
 
 ### 8.15 RBAC

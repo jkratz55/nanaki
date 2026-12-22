@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,6 +33,7 @@ type fixture struct {
 	kube       client.Client
 	reconciler *Reconciler
 	servers    *fakeServers
+	store      *fakeStore
 	clock      *clock.Fake
 	events     chan string
 	logs       *observer.ObservedLogs
@@ -46,11 +48,11 @@ func newFixture(t *testing.T) *fixture {
 	recorder := events.NewFakeRecorder(100)
 	core, logs := observer.New(zap.DebugLevel)
 	f := &fixture{
-		kube: kube, servers: &fakeServers{}, clock: clock.NewFake(time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)),
+		kube: kube, servers: &fakeServers{}, store: newFakeStore(), clock: clock.NewFake(time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)),
 		events: recorder.Events, logs: logs,
 	}
 	f.reconciler = newReconciler(Dependencies{
-		Client: kube, Live: kube, Config: config.Default().Credentials, Recorder: recorder, Clock: f.clock, Logger: zap.New(core),
+		Client: kube, Live: kube, Store: f.store, Config: config.Default(), Recorder: recorder, Clock: f.clock, Logger: zap.New(core),
 	}, f.servers)
 	return f
 }
@@ -76,6 +78,27 @@ func (f *fixture) reconcile(t *testing.T, name string) *v1alpha1.InstanceCredent
 	credential := &v1alpha1.InstanceCredential{}
 	require.NoError(t, f.kube.Get(t.Context(), key, credential))
 	return credential
+}
+
+// change edits the spec of a credential and reconciles it.
+func (f *fixture) change(t *testing.T, name string, edit func(*v1alpha1.InstanceCredential)) *v1alpha1.InstanceCredential {
+	t.Helper()
+	credential := &v1alpha1.InstanceCredential{}
+	require.NoError(t, f.kube.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: name}, credential))
+	edit(credential)
+	require.NoError(t, f.kube.Update(t.Context(), credential))
+	return f.reconcile(t, name)
+}
+
+// remove deletes a credential and reconciles it once. It returns when the reconciler
+// wants to try again, and whether the credential is gone.
+func (f *fixture) remove(t *testing.T, name string) (retryAfter time.Duration, isGone bool) {
+	t.Helper()
+	credential := &v1alpha1.InstanceCredential{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}}
+	require.NoError(t, client.IgnoreNotFound(f.kube.Delete(t.Context(), credential)))
+	result, err := f.reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(credential)})
+	require.NoError(t, err)
+	return result.RequeueAfter, apierrors.IsNotFound(f.kube.Get(t.Context(), client.ObjectKeyFromObject(credential), credential))
 }
 
 func (f *fixture) secret(t *testing.T, name string) *corev1.Secret {
@@ -159,7 +182,6 @@ func TestReconciler_Reconcile(t *testing.T) {
 	t.Run("refuses the secret of someone else", func(t *testing.T) { testForeignSecret(t, f) })
 	t.Run("never replaces a lost password", func(t *testing.T) { testLostPassword(t, f) })
 	t.Run("takes a restored password", func(t *testing.T) { testRestoredPassword(t, f) })
-	t.Run("admits that it cannot use Key Vault", func(t *testing.T) { testKeyVault(t, f) })
 	t.Run("ignores what does not exist", func(t *testing.T) {
 		_, err := f.reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "default", Name: "nobody"}})
 		assert.NoError(t, err)
@@ -273,16 +295,4 @@ func testRestoredPassword(t *testing.T, f *fixture) {
 	restored := f.secret(t, "deleted")
 	assert.Equal(t, "restored", string(restored.Data[v1alpha1.SecretKeyPassword]))
 	assert.Equal(t, credential.UID, metav1.GetControllerOf(restored).UID)
-}
-
-func testKeyVault(t *testing.T, f *fixture) {
-	f.create(t, "vault", func(c *v1alpha1.InstanceCredential) {
-		c.Spec.KeyVault = &v1alpha1.KeyVaultSpec{
-			VaultURL: "https://example.vault.azure.net", SecretName: "vault", DeletionPolicy: "Retain",
-		}
-	})
-	credential := f.reconcile(t, "vault")
-	assertCondition(t, credential, v1alpha1.ConditionSecretReady, metav1.ConditionTrue, "Available")
-	assertCondition(t, credential, v1alpha1.ConditionKeyVaultSynced, metav1.ConditionFalse, "NotImplemented")
-	assertCondition(t, credential, v1alpha1.ConditionReady, metav1.ConditionFalse, "NotImplemented")
 }

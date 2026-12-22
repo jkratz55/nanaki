@@ -28,6 +28,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/chart"
 	"github.com/jkratz55/nanaki/internal/controller/config"
 	"github.com/jkratz55/nanaki/internal/controller/credential"
+	"github.com/jkratz55/nanaki/internal/controller/keyvault"
 	"github.com/jkratz55/nanaki/internal/controller/redisinstance"
 	"github.com/jkratz55/nanaki/internal/controller/tlssecret"
 	"github.com/jkratz55/nanaki/internal/foreignapi"
@@ -98,8 +99,15 @@ func addReconcilers(
 	if err := instances.SetupWithManager(manager); err != nil {
 		return err
 	}
+	vaults, err := keyvault.New(keyvault.Options{
+		ExtraCAFile: controllerConfig.TLS.ExtraCAFile, Timeout: controllerConfig.KeyVault.RequestTimeout,
+		Metrics: metrics.Registry, Logger: logger,
+	})
+	if err != nil {
+		return err
+	}
 	credentials := credential.NewReconciler(credential.Dependencies{
-		Client: manager.GetClient(), Live: manager.GetAPIReader(), Config: controllerConfig.Credentials,
+		Client: manager.GetClient(), Live: manager.GetAPIReader(), Store: vaults, Config: controllerConfig,
 		Recorder: recorder, Clock: clock.System{}, Logger: logger,
 	})
 	if err := credentials.SetupWithManager(manager); err != nil {
