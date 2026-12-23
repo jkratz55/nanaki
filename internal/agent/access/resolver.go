@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -92,6 +93,24 @@ func (r *Resolver) Resolve(ctx context.Context, instance *agentpb.Instance) (Acc
 	return access, err
 }
 
+// Password returns the password that clients of the instance use, and its version, which is
+// 0 if Nanaki does not manage it. Unlike Resolve, it does so for Dragonfly as well.
+func (r *Resolver) Password(ctx context.Context, instance *agentpb.Instance) (password secret.Value, version int64, err error) {
+	if !instance.GetCredentials().GetAuthEnabled() {
+		return password, 0, fmt.Errorf("%w: it has none", ErrNoPassword)
+	}
+	found, err := r.readSecret(ctx, instance)
+	if err != nil {
+		return password, 0, err
+	}
+	// Only Nanaki's own Secrets have the annotation.
+	version, err = strconv.ParseInt(found.Annotations[naming.AnnotationPasswordVersion], 10, 64)
+	if err != nil {
+		version = 0
+	}
+	return secret.New(string(found.Data[instance.GetCredentials().GetSecretKey()])), version, nil
+}
+
 func targets(instance *agentpb.Instance) []PodTarget {
 	var pods []PodTarget
 	for _, pod := range instance.GetPods() {
@@ -104,22 +123,30 @@ func targets(instance *agentpb.Instance) []PodTarget {
 
 // passwords returns the present password and, during a rotation, the previous one.
 func (r *Resolver) passwords(ctx context.Context, instance *agentpb.Instance) (current, previous secret.Value, err error) {
-	credentials := instance.GetCredentials()
-	if !credentials.GetAuthEnabled() {
+	if !instance.GetCredentials().GetAuthEnabled() {
 		return current, previous, nil
 	}
-	found := &corev1.Secret{}
-	key := client.ObjectKey{Namespace: instance.GetRef().GetNamespace(), Name: credentials.GetSecretName()}
-	err = r.secrets.Get(ctx, key, found)
-	password := found.Data[credentials.GetSecretKey()]
-	if apierrors.IsNotFound(err) || err == nil && len(password) == 0 {
-		return current, previous, fmt.Errorf("%w: key %s of Secret %s", ErrNoPassword, credentials.GetSecretKey(), key)
-	}
+	found, err := r.readSecret(ctx, instance)
 	if err != nil {
-		return current, previous, fmt.Errorf("read the password: %w", err)
+		return current, previous, err
 	}
+	password := found.Data[instance.GetCredentials().GetSecretKey()]
 	// Only Nanaki's own Secrets have this key.
 	return secret.New(string(password)), secret.New(string(found.Data[v1alpha1.SecretKeyPreviousPassword])), nil
+}
+
+// readSecret returns the Secret with the instance's password, which is not empty.
+func (r *Resolver) readSecret(ctx context.Context, instance *agentpb.Instance) (*corev1.Secret, error) {
+	credentials, found := instance.GetCredentials(), &corev1.Secret{}
+	key := client.ObjectKey{Namespace: instance.GetRef().GetNamespace(), Name: credentials.GetSecretName()}
+	err := r.secrets.Get(ctx, key, found)
+	if apierrors.IsNotFound(err) || err == nil && len(found.Data[credentials.GetSecretKey()]) == 0 {
+		return nil, fmt.Errorf("%w: key %s of Secret %s", ErrNoPassword, credentials.GetSecretKey(), key)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the password: %w", err)
+	}
+	return found, nil
 }
 
 // hosts returns the addresses by which Sentinels may know the pods. With the chart's

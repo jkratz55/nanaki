@@ -86,6 +86,38 @@ func TestResolver_Resolve_Redis(t *testing.T) {
 	assert.Contains(t, access.Hosts, "a-announce-2")
 }
 
+func TestResolver_Password(t *testing.T) {
+	stored := newSecret(map[string]string{"password": "new", "previous-password": "old", "next-password": "next"})
+	stored.Annotations = map[string]string{"nanaki.jkratz55.github.io/password-version": "7"}
+	ask := func(kube client.Reader, change func(*agentpb.Instance)) (string, int64, error) {
+		message := newMessage(agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY)
+		change(message)
+		password, version, err := NewResolver(kube, nil, "cluster.local").Password(t.Context(), message)
+		return password.Reveal(), version, err
+	}
+	as := func(*agentpb.Instance) {}
+	password, version, err := ask(fake.NewClientBuilder().WithObjects(stored).Build(), as)
+	require.NoError(t, err)
+	assert.Equal(t, "new", password)
+	assert.EqualValues(t, 7, version)
+
+	stored.Annotations = nil
+	kube := fake.NewClientBuilder().WithObjects(stored).Build()
+	_, version, err = ask(kube, as)
+	require.NoError(t, err)
+	assert.Zero(t, version, "it is not Nanaki's")
+	for name, change := range map[string]func(*agentpb.Instance){
+		"no password": func(i *agentpb.Instance) { i.Credentials.AuthEnabled = false },
+		"unknown":     func(i *agentpb.Instance) { i.Credentials = nil },
+		"no Secret":   func(i *agentpb.Instance) { i.Credentials.SecretName = "x" },
+		"no key":      func(i *agentpb.Instance) { i.Credentials.SecretKey = "x" },
+	} {
+		password, _, err = ask(kube, change)
+		require.ErrorIs(t, err, ErrNoPassword, name)
+		assert.Empty(t, password, name)
+	}
+}
+
 func TestResolver_Resolve_Dragonfly(t *testing.T) {
 	resolver := NewResolver(nil, nil, "cluster.local")
 	access, err := resolver.Resolve(t.Context(), newMessage(agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY))

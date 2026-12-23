@@ -25,6 +25,9 @@ const (
 	CodeConfirmationMismatch Code = "confirmation_mismatch"
 	CodeNoSuchDiagnostic     Code = "diagnostic_not_supported"
 	CodeLicenceExceeded      Code = "dragonfly_vcpu_limit_exceeded"
+	CodeNoCredentials        Code = "no_credentials"
+	CodeAgentFailed          Code = "agent_operation_failed"
+	CodeOperationTimedOut    Code = "operation_timed_out"
 	CodePreconditionRequired Code = "precondition_required"
 	CodePreconditionFailed   Code = "precondition_failed"
 )
@@ -43,6 +46,8 @@ type Error struct {
 	Code    Code
 	Message string
 	Fields  []instancespec.FieldError // only for CodeInvalid
+	// AgentCode is what the Agent calls the problem. Only for CodeAgentFailed.
+	AgentCode string
 }
 
 // Error returns the message, and what is wrong with each field.

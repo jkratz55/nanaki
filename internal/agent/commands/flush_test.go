@@ -29,7 +29,8 @@ func newTestFlusher(t *testing.T, address string, passwords ...string) *flusher 
 // executeFlush runs a command that empties a database, or all of them.
 func executeFlush(t *testing.T, f *flusher, database *int32) (map[string]any, error) {
 	t.Helper()
-	return f.execute(t.Context(), work{command: &agentpb.Command{Action: &agentpb.Command_Flush{Flush: &agentpb.FlushCommand{Db: database}}}})
+	output, err := f.execute(t.Context(), work{command: &agentpb.Command{Action: &agentpb.Command_Flush{Flush: &agentpb.FlushCommand{Db: database}}}})
+	return output.content, err
 }
 
 // fill puts keys into the databases 0 and 3 and returns a function that counts them.
@@ -86,7 +87,7 @@ func TestFlusher_Execute_EmptiesOnlyWhatItShould(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, map[string]any{"masterPod": testMaster, "db": int32(3), "keysBefore": int64(3)}, result)
 			assert.Equal(t, [2]int64{2, 0}, count())
-			assert.Equal(t, agentpb.CommandResult_STATUS_SUCCEEDED, newResult(result, nil, false).GetStatus(), "it can be sent")
+			assert.Equal(t, agentpb.CommandResult_STATUS_SUCCEEDED, newResult(output{content: result}, nil, false).GetStatus(), "it can be sent")
 
 			count = fill(t, address, password)
 			result, err = executeFlush(t, f, nil)

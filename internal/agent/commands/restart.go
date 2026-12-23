@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	"go.uber.org/zap"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -78,7 +77,7 @@ type restartMethod interface {
 }
 
 // execute implements executor.
-func (r *restarter) execute(ctx context.Context, work work) (map[string]any, error) {
+func (r *restarter) execute(ctx context.Context, work work) (output, error) {
 	started := time.Now()
 	ref := work.command.GetTarget()
 	name := client.ObjectKey{Namespace: ref.GetNamespace(), Name: ref.GetName()}
@@ -91,47 +90,32 @@ func (r *restarter) execute(ctx context.Context, work work) (map[string]any, err
 	case agentpb.ResourceKind_RESOURCE_KIND_REDIS_HA_RELEASE:
 		method, name.Name = releaseRestart{}, naming.RedisStatefulSet(ref.GetName())
 	default:
-		return nil, newRejection(agentpb.CommandResult_ERROR_CODE_UNSUPPORTED, "This version of the Agent does not know this kind of instance.")
+		return output{}, newRejection(agentpb.CommandResult_ERROR_CODE_UNSUPPORTED, "This version of the Agent does not know this kind of instance.")
 	}
 	request := restart{
 		kubernetes: r.kubernetes, name: name, uid: types.UID(ref.GetUid()), marker: started.UTC().Format(time.RFC3339),
 	}
 	if err := method.request(ctx, request); err != nil {
-		return nil, err
+		return output{}, err
 	}
 	state, err := r.wait(ctx, method, request, work)
 	if err != nil {
-		return nil, err
+		return output{}, err
 	}
-	return map[string]any{"podsRestarted": state.total, "durationSeconds": int(time.Since(started).Seconds())}, nil
+	return output{content: map[string]any{"podsRestarted": state.total, "durationSeconds": int(time.Since(started).Seconds())}}, nil
 }
 
 // wait returns when the restart is complete or will not be.
-func (r *restarter) wait(ctx context.Context, method restartMethod, request restart, work work) (restartState, error) {
-	reported := ""
-	for {
-		state, err := method.observe(ctx, request)
-		known, isFinal := errors.AsType[*failure](err)
-		switch {
-		case isFinal:
-			return state, known
-		case err != nil && ctx.Err() == nil:
-			// The restart goes on, whether the API server answers or not.
-			work.logger.Warn("cannot see how the restart is going", zap.Error(err))
-		case err == nil && state.String() != reported:
-			reported = state.String()
-			work.report(reported)
-		}
-		if err == nil && state.isDone {
-			return state, nil
-		}
-		select {
-		case <-ctx.Done():
-			return state, newFailure(agentpb.CommandResult_ERROR_CODE_UNSPECIFIED,
-				"The restart has taken too long, but it may still go on in the cluster. At last: %s", reported)
-		case <-time.After(r.interval):
-		}
+func (r *restarter) wait(ctx context.Context, method restartMethod, request restart, work work) (state restartState, err error) {
+	last, err := follow(ctx, work, r.interval, func(ctx context.Context) (progress string, isDone bool, err error) {
+		state, err = method.observe(ctx, request)
+		return state.String(), state.isDone, err
+	})
+	if errors.Is(err, errTimeUp) {
+		return state, newFailure(agentpb.CommandResult_ERROR_CODE_UNSPECIFIED,
+			"The restart has taken too long, but it may still go on in the cluster. At last: %s", last)
 	}
+	return state, err
 }
 
 // read gets the resource and makes sure that it is the one that was meant.

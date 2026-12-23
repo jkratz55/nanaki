@@ -29,6 +29,8 @@ func TestParams_Encode(t *testing.T) {
 		{"diagnostic of a pod", engine.OperationDiagnostic, Params{
 			Diagnostic: engine.DiagnosticLogs, DiagnosticParams: engine.DiagnosticParams{Pod: "a", Container: "b", Previous: new(false)},
 		}, `{"diagnostic": "logs", "pod": "a", "container": "b", "previous": false}`, nil},
+		{"key of the recipient", engine.OperationRevealCredentials, Params{RecipientPublicKey: []byte("key")}, `{"recipientPublicKey": "a2V5"}`, nil},
+		{"key without a use", engine.OperationRotateCredentials, Params{RecipientPublicKey: []byte("key")}, "", []string{"params.recipientPublicKey"}},
 		{"which diagnostic", engine.OperationDiagnostic, Params{}, "", []string{"params.diagnostic"}},
 		{"no diagnostic of a database", engine.OperationDiagnostic, Params{DB: new(0), Diagnostic: engine.DiagnosticInfo}, "", []string{"params.db"}},
 		{"of another diagnostic", engine.OperationDiagnostic, Params{

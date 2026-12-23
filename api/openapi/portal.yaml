@@ -277,6 +277,9 @@ paths:
       responses:
         "200":
           description: The credentials; the response must not be cached
+          headers:
+            Cache-Control: {required: true, schema: {type: string}, description: no-store}
+            Pragma: {required: true, schema: {type: string}, description: no-cache}
           content: {application/json: {schema: {$ref: "#/components/schemas/RevealedCredentials"}}}
         default: {$ref: "#/components/responses/Error"}
   /instances/{id}/metrics:
@@ -1624,7 +1627,7 @@ components:
       properties:
         username: {type: string}
         password: {type: string}
-        passwordVersion: {type: integer, format: int64}
+        passwordVersion: {type: integer, format: int64, description: 0 if Nanaki does not manage the password}
     MetricSeries:
       type: array
       description: One value per timestamp; null where there is no data
@@ -1813,6 +1816,7 @@ components:
       oneOf:
         - $ref: "#/components/schemas/RestartResult"
         - $ref: "#/components/schemas/FlushResult"
+        - $ref: "#/components/schemas/RevealCredentialsResult"
         - $ref: "#/components/schemas/RotateCredentialsResult"
         - $ref: "#/components/schemas/DiagnosticResult"
     RestartResult:
@@ -1828,13 +1832,20 @@ components:
         masterPod: {type: string}
         db: {type: integer, nullable: true, description: Null for all databases}
         keysBefore: {type: integer, format: int64}
+    RevealCredentialsResult:
+      type: object
+      description: The credentials themselves are only in the response to whoever asked for them
+      additionalProperties: false
+      required: [passwordVersion]
+      properties:
+        passwordVersion: {type: integer, format: int64, description: 0 if Nanaki does not manage the password}
     RotateCredentialsResult:
       type: object
       required: [passwordVersion, finalizeAfter, keyVaultSynced]
       properties:
         passwordVersion: {type: integer, format: int64}
-        finalizeAfter: {type: string, format: date-time, nullable: true}
-        keyVaultSynced: {type: boolean}
+        finalizeAfter: {type: string, format: date-time, nullable: true, description: When the previous password stops working; null if it already has}
+        keyVaultSynced: {type: boolean, description: Whether Key Vault holds the new password; false if the instance does not use it}
 
     # Diagnostic results. "kind" says which one it is.
     DiagnosticResult:

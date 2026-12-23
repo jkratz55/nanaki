@@ -93,11 +93,29 @@ func TestCreate_NeedsAnInstanceInAConnectedCluster(t *testing.T) {
 
 func TestCreate_OnlyWhatIsPossible(t *testing.T) {
 	f := newFixture(t)
-	for _, kind := range []engine.Operation{engine.OperationRotateCredentials, engine.OperationRevealCredentials, "", "x"} {
+	// Nanaki manages none of them, so their passwords are not Nanaki's to change.
+	for _, kind := range []engine.Operation{engine.OperationRotateCredentials, "", "x"} {
 		_, err := f.create(t, f.orders, Request{Kind: kind, ConfirmName: "orders"})
 		requireProblem(t, problem.CodeInvalid, err)
 	}
 	_, err := f.create(t, f.orders, Request{Kind: engine.OperationFlush, Params: Params{DB: new(16)}, ConfirmName: "orders"})
 	requireProblem(t, problem.CodeInvalid, err)
 	assert.Empty(t, f.query(t, `SELECT id::text FROM operations`))
+}
+
+func TestCreate_Credentials(t *testing.T) {
+	f := newFixture(t)
+	f.execute(t, `UPDATE instances SET managed = true, resource_kind = 'redis_instance' WHERE id = $1`, f.orders)
+	_, err := f.create(t, f.orders, Request{Kind: engine.OperationRotateCredentials})
+	requireProblem(t, problem.CodeConfirmationMismatch, err)
+	rotation, err := f.create(t, f.orders, Request{Kind: engine.OperationRotateCredentials, ConfirmName: "orders"})
+	require.NoError(t, err)
+	assert.Equal(t, 45*time.Minute, rotation.Deadline.Sub(rotation.CreatedAt))
+
+	// To look at a password changes nothing, so it needs neither a name nor any patience.
+	reveal, err := f.create(t, f.orders, Request{Kind: engine.OperationRevealCredentials, Params: Params{RecipientPublicKey: []byte("key")}})
+	require.NoError(t, err)
+	assert.Equal(t, 15*time.Second, reveal.Deadline.Sub(reveal.CreatedAt))
+	_, err = f.create(t, f.orders, Request{Kind: engine.OperationRestart})
+	requireProblem(t, problem.CodeOperationInProgress, err)
 }

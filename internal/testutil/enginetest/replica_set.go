@@ -48,7 +48,7 @@ func StartReplicaSet(t *testing.T) ReplicaSet {
 		fmt.Fprintf(&script, "redis-sentinel /data/%d/sentinel.conf &\n", i)
 	}
 	script.WriteString("wait\n")
-	container := start(t, redisImage, []string{"sh", "-c", script.String()}, ports...)
+	container := start(t, redisImage, []string{"sh", "-c", script.String()}, ports)
 	for i := range size {
 		set.Servers = append(set.Servers, endpoint(t, container, ports[2*i]))
 		set.Sentinels = append(set.Sentinels, endpoint(t, container, ports[2*i+1]))

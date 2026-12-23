@@ -3,7 +3,6 @@ package operations
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,11 +23,10 @@ var timeLimits = map[engine.Operation]time.Duration{
 	engine.OperationFlush:   2 * time.Minute,
 
 	engine.OperationDiagnostic: 30 * time.Second,
-}
 
-// available are the kinds of operations that exist so far. Those on credentials come with
-// WP-52.
-var available = []engine.Operation{engine.OperationRestart, engine.OperationFlush, engine.OperationDiagnostic}
+	engine.OperationRevealCredentials: 15 * time.Second,
+	engine.OperationRotateCredentials: 45 * time.Minute, // The instance may have to finish something else first.
+}
 
 // Request is a request for an operation.
 type Request struct {
@@ -84,9 +82,6 @@ func Create(ctx context.Context, tx *db.Tx, by audit.Source, instanceID string, 
 // check returns the parameters to store, or an error if the request is not possible.
 func check(ctx context.Context, queries *dbgen.Queries, row dbgen.GetInstanceRow, request Request) ([]byte, error) {
 	instance := row.Instance
-	if !slices.Contains(available, request.Kind) {
-		return nil, problem.Invalid(instancespec.FieldError{Field: "kind", Code: problem.FieldInvalid, Message: "is not available yet"})
-	}
 	if !engine.SupportsOperation(engine.ResourceKind(instance.ResourceKind), instance.Managed, request.Kind) {
 		return nil, problem.Invalid(instancespec.FieldError{Field: "kind", Code: problem.FieldInvalid, Message: "is not possible for this instance"})
 	}

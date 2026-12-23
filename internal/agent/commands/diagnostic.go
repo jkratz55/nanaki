@@ -53,10 +53,10 @@ func newDiagnoser(resolver Resolver, kubernetes client.Client, pods corev1client
 }
 
 // execute implements executor.
-func (d *diagnoser) execute(ctx context.Context, work work) (map[string]any, error) {
+func (d *diagnoser) execute(ctx context.Context, work work) (output, error) {
 	question, err := newQuestion(work.command.GetDiagnostic(), work.instance)
 	if err != nil {
-		return nil, err
+		return output{}, err
 	}
 	source, ok := d.others[question.diagnostic]
 	if !ok {
@@ -64,9 +64,10 @@ func (d *diagnoser) execute(ctx context.Context, work work) (map[string]any, err
 	}
 	answer, err := source.ask(ctx, question)
 	if err != nil {
-		return nil, err
+		return output{}, err
 	}
-	return answer.encode(question.diagnostic, time.Now())
+	content, err := answer.encode(question.diagnostic, time.Now())
+	return output{content: content}, err
 }
 
 // newQuestion checks a command. The Portal has done so too, but it does not know the pods as

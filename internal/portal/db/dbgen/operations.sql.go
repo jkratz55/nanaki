@@ -263,9 +263,10 @@ func (q *Queries) FailOperationsOfOtherSessions(ctx context.Context, arg FailOpe
 }
 
 const finishOperation = `-- name: FinishOperation :many
-UPDATE operations SET status = $1, error_code = $2, error_message = $3, result = $4, finished_at = now()
+UPDATE operations SET status = $1, error_code = $2, error_message = $3, result = $4, finished_at = now(),
+  sealed_result = CASE WHEN operations.kind = 'reveal_credentials' THEN $5::bytea END
 FROM (SELECT o.id, o.status FROM operations o
-  WHERE o.id = $5 AND o.cluster_id = $6 AND o.status IN ('queued', 'dispatched', 'running') FOR UPDATE) AS before, instances
+  WHERE o.id = $6 AND o.cluster_id = $7 AND o.status IN ('queued', 'dispatched', 'running') FOR UPDATE) AS before, instances
 WHERE operations.id = before.id AND instances.id = operations.instance_id
 RETURNING operations.id, operations.instance_id, operations.cluster_id, operations.kind, operations.params, operations.status, operations.error_code, operations.error_message, operations.result, operations.sealed_result, operations.progress, operations.requested_by, operations.dispatched_by, operations.agent_session_id, operations.deadline, operations.created_at, operations.dispatched_at, operations.started_at, operations.finished_at, before.status AS status_before, instances.namespace AS instance_namespace,
   instances.name AS instance_name, instances.team_id
@@ -276,6 +277,7 @@ type FinishOperationParams struct {
 	ErrorCode    *string
 	ErrorMessage *string
 	Result       []byte
+	SealedResult []byte
 	ID           string
 	ClusterID    string
 }
@@ -288,12 +290,14 @@ type FinishOperationRow struct {
 	TeamID            *string
 }
 
+// Only the credentials that somebody has asked to see are sealed.
 func (q *Queries) FinishOperation(ctx context.Context, arg FinishOperationParams) ([]FinishOperationRow, error) {
 	rows, err := q.db.Query(ctx, finishOperation,
 		arg.Status,
 		arg.ErrorCode,
 		arg.ErrorMessage,
 		arg.Result,
+		arg.SealedResult,
 		arg.ID,
 		arg.ClusterID,
 	)
@@ -637,6 +641,20 @@ func (q *Queries) ReturnOperations(ctx context.Context, ids []string) ([]ReturnO
 	return items, nil
 }
 
+const scrubSealedResults = `-- name: ScrubSealedResults :execrows
+UPDATE operations SET sealed_result = NULL
+WHERE sealed_result IS NOT NULL AND finished_at < now() - interval '60 seconds'
+`
+
+// Whoever has asked for these does not wait any more.
+func (q *Queries) ScrubSealedResults(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, scrubSealedResults)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const startOperation = `-- name: StartOperation :many
 UPDATE operations SET status = 'running', started_at = now()
 FROM (SELECT o.id, o.status FROM operations o
@@ -702,6 +720,21 @@ func (q *Queries) StartOperation(ctx context.Context, arg StartOperationParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const takeSealedResult = `-- name: TakeSealedResult :one
+UPDATE operations SET sealed_result = NULL
+FROM (SELECT o.id, o.sealed_result FROM operations o WHERE o.id = $1 FOR UPDATE) AS before
+WHERE operations.id = before.id
+RETURNING before.sealed_result
+`
+
+// Returns what the Agent has sealed, which nobody can take a second time.
+func (q *Queries) TakeSealedResult(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, takeSealedResult, id)
+	var sealed_result []byte
+	err := row.Scan(&sealed_result)
+	return sealed_result, err
 }
 
 const timeOutOperations = `-- name: TimeOutOperations :many

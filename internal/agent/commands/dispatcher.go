@@ -20,6 +20,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/engine"
 	"github.com/jkratz55/nanaki/internal/logging"
+	"github.com/jkratz55/nanaki/internal/secret"
 )
 
 // maxResultBytes keeps results well below the size of a message that would end the connection
@@ -41,6 +42,9 @@ type Outbox interface {
 // Resolver finds out how to connect to an instance.
 type Resolver interface {
 	Resolve(ctx context.Context, instance *agentpb.Instance) (access.Access, error)
+	// Password returns what clients sign in with. The error is access.ErrNoPassword if there
+	// is no such thing.
+	Password(ctx context.Context, instance *agentpb.Instance) (password secret.Value, version int64, err error)
 }
 
 // Dependencies is what a Dispatcher works with.
@@ -56,10 +60,15 @@ type Dependencies struct {
 
 // executor carries out one type of command.
 type executor interface {
-	// execute returns what the Portal shows as the result. An error should be a failure,
-	// which says what the user needs to know. The time that there is for the command ends
-	// with the context.
-	execute(ctx context.Context, work work) (result map[string]any, err error)
+	// execute returns the result. An error should be a failure, which says what the user
+	// needs to know. The time that there is for the command ends with the context.
+	execute(ctx context.Context, work work) (output, error)
+}
+
+// output is the result of a command.
+type output struct {
+	content map[string]any // which the Portal shows
+	sealed  []byte         // which only the replica can open that has asked for it
 }
 
 // work is a command that has passed all checks.
@@ -95,6 +104,8 @@ type Dispatcher struct {
 	restarter executor
 	flusher   executor
 	diagnoser executor
+	revealer  executor
+	rotator   executor
 	metrics   metrics
 	logger    *zap.Logger
 
@@ -113,7 +124,8 @@ func New(settings config.CommandsConfig, dependencies Dependencies) *Dispatcher 
 		inventory: dependencies.Inventory, outbox: dependencies.Outbox,
 		restarter: newRestarter(dependencies.Kubernetes), flusher: newFlusher(dependencies.Resolver),
 		diagnoser: newDiagnoser(dependencies.Resolver, dependencies.Kubernetes, dependencies.Pods),
-		metrics:   newMetrics(dependencies.Metrics), logger: dependencies.Logger.Named("commands"),
+		revealer:  &revealer{resolver: dependencies.Resolver}, rotator: newRotator(dependencies.Kubernetes),
+		metrics: newMetrics(dependencies.Metrics), logger: dependencies.Logger.Named("commands"),
 		arrivals: make(chan *agentpb.Command), workers: make(chan struct{}, settings.Concurrency),
 		running: map[string]bool{}, changing: map[instanceKey]bool{},
 		results: newResultCache(settings.ResultCacheSize, settings.ResultCacheMaxBytes),
@@ -192,13 +204,13 @@ func (d *Dispatcher) process(ctx context.Context, command *agentpb.Command) {
 
 	limited, cancel := context.WithDeadline(ctx, command.GetDeadline().AsTime())
 	defer cancel()
-	content, err := d.attempt(limited, kind, command, logger)
+	output, err := d.attempt(limited, kind, command, logger)
 	if ctx.Err() != nil && err != nil {
 		logger.Warn("command abandoned: the agent is stopping")
 		return
 	}
 	isLate := errors.Is(limited.Err(), context.DeadlineExceeded)
-	result := newResult(content, err, isLate)
+	result := newResult(output, err, isLate)
 	result.CommandId, result.StartedAt, result.FinishedAt = command.GetId(), timestamppb.New(started), timestamppb.Now()
 
 	d.mu.Lock()
@@ -219,10 +231,10 @@ func (d *Dispatcher) typeOf(command *agentpb.Command) commandType {
 		return commandType{operation: engine.OperationFlush, executor: d.flusher}
 	case *agentpb.Command_Diagnostic:
 		return commandType{operation: engine.OperationDiagnostic, executor: d.diagnoser}
-	case *agentpb.Command_Reveal: // comes with WP-52
-		return commandType{operation: engine.OperationRevealCredentials}
-	case *agentpb.Command_Rotate: // comes with WP-52
-		return commandType{operation: engine.OperationRotateCredentials}
+	case *agentpb.Command_Reveal:
+		return commandType{operation: engine.OperationRevealCredentials, executor: d.revealer}
+	case *agentpb.Command_Rotate:
+		return commandType{operation: engine.OperationRotateCredentials, executor: d.rotator, onlyWaits: true}
 	default: // from a newer Portal
 		return commandType{operation: "unknown"}
 	}
@@ -231,18 +243,18 @@ func (d *Dispatcher) typeOf(command *agentpb.Command) commandType {
 // attempt checks whether a command is possible, and if so waits for its turn and runs it.
 func (d *Dispatcher) attempt(
 	ctx context.Context, kind commandType, command *agentpb.Command, logger *zap.Logger,
-) (result map[string]any, err error) {
+) (result output, err error) {
 	if kind.executor == nil {
-		return nil, newRejection(agentpb.CommandResult_ERROR_CODE_UNSUPPORTED, "This version of the Agent cannot do this.")
+		return output{}, newRejection(agentpb.CommandResult_ERROR_CODE_UNSUPPORTED, "This version of the Agent cannot do this.")
 	}
 	instance := d.find(command.GetTarget())
 	if instance == nil {
-		return nil, newRejection(agentpb.CommandResult_ERROR_CODE_NOT_FOUND, "The instance does not exist in the cluster.")
+		return output{}, newRejection(agentpb.CommandResult_ERROR_CODE_NOT_FOUND, "The instance does not exist in the cluster.")
 	}
 	if kind.operation.IsMutating() {
 		key := keyOf(command.GetTarget())
 		if !d.beginChange(key) {
-			return nil, newRejection(agentpb.CommandResult_ERROR_CODE_BUSY, "Something else is being done to this instance.")
+			return output{}, newRejection(agentpb.CommandResult_ERROR_CODE_BUSY, "Something else is being done to this instance.")
 		}
 		defer d.endChange(key)
 	}
@@ -256,13 +268,13 @@ func (d *Dispatcher) attempt(
 		}
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return output{}, ctx.Err()
 	}
 	defer func() {
 		// A mistake in here must not end the Agent.
 		if cause := recover(); cause != nil {
 			logger.Error("command panicked", zap.Any("cause", cause), zap.Stack("stack"))
-			result, err = nil, fmt.Errorf("panic: %v", cause)
+			result, err = output{}, fmt.Errorf("panic: %v", cause)
 		}
 	}()
 	report := func(progress string) {
@@ -302,16 +314,16 @@ func (d *Dispatcher) endChange(key instanceKey) {
 }
 
 // newResult describes how a command has ended. isLate says that its time was up.
-func newResult(content map[string]any, err error, isLate bool) *agentpb.CommandResult {
+func newResult(output output, err error, isLate bool) *agentpb.CommandResult {
 	if err == nil {
-		encoded, invalid := structpb.NewStruct(content)
+		encoded, invalid := structpb.NewStruct(output.content)
 		switch {
 		case invalid != nil:
 			err = invalid // which would be a mistake in the executor
 		case proto.Size(encoded) > maxResultBytes:
 			err = newFailure(agentpb.CommandResult_ERROR_CODE_INTERNAL, "The result is too large for the Portal.")
 		default:
-			return &agentpb.CommandResult{Status: agentpb.CommandResult_STATUS_SUCCEEDED, Result: encoded}
+			return &agentpb.CommandResult{Status: agentpb.CommandResult_STATUS_SUCCEEDED, Result: encoded, Sealed: output.sealed}
 		}
 	}
 	failure := asFailure(err)

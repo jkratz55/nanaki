@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -168,6 +169,12 @@ func proxyValues(in ValuesInput) (values, error) {
 		},
 		"serviceAccount": values{"create": true, "automountToken": false},
 		"networkPolicy":  values{"enabled": false},
+	}
+	if in.Config.Proxy.HardAntiAffinity {
+		// If every node has a pod, there is no room for a new one until an old one has gone.
+		result["deploymentStrategy"] = values{
+			"type": string(appsv1.RollingUpdateDeploymentStrategyType), "rollingUpdate": values{"maxSurge": int64(0), "maxUnavailable": int64(1)},
+		}
 	}
 	if in.tls() {
 		result["tls"] = values{

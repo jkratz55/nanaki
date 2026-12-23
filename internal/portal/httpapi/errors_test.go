@@ -32,6 +32,9 @@ func TestRefusalOf(t *testing.T) {
 		{problem.NameTaken("team", "a"), http.StatusConflict, apigen.ErrorCodeNameTaken},
 		{problem.InvalidState("no"), http.StatusConflict, apigen.ErrorCodeInvalidState},
 		{problem.Invalid(), http.StatusUnprocessableEntity, apigen.ErrorCodeValidationFailed},
+		{problem.New(problem.CodeNoCredentials, "none"), http.StatusUnprocessableEntity, apigen.ErrorCodeNoCredentials},
+		{problem.New(problem.CodeAgentFailed, "no"), http.StatusBadGateway, apigen.ErrorCodeAgentOperationFailed},
+		{problem.New(problem.CodeOperationTimedOut, "late"), http.StatusGatewayTimeout, apigen.ErrorCodeOperationTimedOut},
 		{errors.New("password of the database"), http.StatusInternalServerError, apigen.ErrorCodeInternal},
 	} {
 		answer := refusalOf(fmt.Errorf("while testing: %w", test.err))

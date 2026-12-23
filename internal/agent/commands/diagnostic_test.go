@@ -47,9 +47,9 @@ func diagnose(
 	if err != nil {
 		return nil, err
 	}
-	requireContract(t, diagnostic, result)
+	requireContract(t, diagnostic, result.content)
 	require.Equal(t, agentpb.CommandResult_STATUS_SUCCEEDED, newResult(result, nil, false).GetStatus(), "it can be sent")
-	return result["data"].(map[string]any), nil
+	return result.content["data"].(map[string]any), nil
 }
 
 // requireContract checks a result against the schema for its kind in the API's contract.

@@ -53,7 +53,13 @@ func TestOperationsHandler_CreateOperation(t *testing.T) {
 	r.execute(t, `UPDATE instances SET engine = 'dragonfly' WHERE name = 'a'`)
 	assert.EqualValues(t, "diagnostic_not_supported", r.refused(t, ada, http.MethodPost, mine,
 		object{"kind": "diagnostic", "params": object{"diagnostic": "latency"}}, http.StatusUnprocessableEntity).Code)
+	// Nanaki does not manage this one, so its password is not Nanaki's to change.
 	r.refused(t, ada, http.MethodPost, mine, object{"kind": "rotate_credentials", "confirmName": "a"}, http.StatusUnprocessableEntity)
+	r.execute(t, `UPDATE operations SET status = 'failed'; UPDATE instances SET managed = true, resource_kind = 'dragonfly' WHERE name = 'a'`)
+	r.refused(t, ada, http.MethodPost, mine, object{"kind": "rotate_credentials"}, http.StatusUnprocessableEntity)
+	rotation := operate(t, r, ada, "a", object{"kind": "rotate_credentials", "confirmName": "a"})
+	assert.Equal(t, rotation.ID, r.instance(t, "a").ActiveOperation.ID)
+	assert.Equal(t, 45*time.Minute, rotation.Deadline.Sub(rotation.CreatedAt).Round(time.Second))
 	r.execute(t, `UPDATE clusters SET connected = false`)
 	assert.EqualValues(t, "cluster_offline", r.refused(t, administrator, http.MethodPost, others, object{"kind": "restart"}, http.StatusConflict).Code)
 	assert.Equal(t, []string{"success"}, r.outcomes(t, "operation.flush"))

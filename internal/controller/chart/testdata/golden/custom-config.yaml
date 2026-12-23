@@ -2162,6 +2162,9 @@ spec:
       component: haproxy
       release: orders-cache
   strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
     type: RollingUpdate
   template:
     metadata:

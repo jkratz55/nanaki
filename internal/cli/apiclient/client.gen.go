@@ -1765,18 +1765,29 @@ type RestartResult struct {
 	PodsRestarted   int `json:"podsRestarted"`
 }
 
+// RevealCredentialsResult The credentials themselves are only in the response to whoever asked for them
+type RevealCredentialsResult struct {
+	// PasswordVersion 0 if Nanaki does not manage the password
+	PasswordVersion int64 `json:"passwordVersion"`
+}
+
 // RevealedCredentials defines model for RevealedCredentials.
 type RevealedCredentials struct {
-	Password        string `json:"password"`
+	Password string `json:"password"`
+
+	// PasswordVersion 0 if Nanaki does not manage the password
 	PasswordVersion int64  `json:"passwordVersion"`
 	Username        string `json:"username"`
 }
 
 // RotateCredentialsResult defines model for RotateCredentialsResult.
 type RotateCredentialsResult struct {
-	FinalizeAfter   *time.Time `json:"finalizeAfter"`
-	KeyVaultSynced  bool       `json:"keyVaultSynced"`
-	PasswordVersion int64      `json:"passwordVersion"`
+	// FinalizeAfter When the previous password stops working; null if it already has
+	FinalizeAfter *time.Time `json:"finalizeAfter"`
+
+	// KeyVaultSynced Whether Key Vault holds the new password; false if the instance does not use it
+	KeyVaultSynced  bool  `json:"keyVaultSynced"`
+	PasswordVersion int64 `json:"passwordVersion"`
 }
 
 // SentinelDiagnostic defines model for SentinelDiagnostic.
@@ -2729,6 +2740,32 @@ func (t *OperationResult) FromFlushResult(v FlushResult) error {
 
 // MergeFlushResult performs a merge with any union data inside the OperationResult, using the provided FlushResult
 func (t *OperationResult) MergeFlushResult(v FlushResult) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsRevealCredentialsResult returns the union data inside the OperationResult as a RevealCredentialsResult
+func (t OperationResult) AsRevealCredentialsResult() (RevealCredentialsResult, error) {
+	var body RevealCredentialsResult
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRevealCredentialsResult overwrites any union data inside the OperationResult as the provided RevealCredentialsResult
+func (t *OperationResult) FromRevealCredentialsResult(v RevealCredentialsResult) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRevealCredentialsResult performs a merge with any union data inside the OperationResult, using the provided RevealCredentialsResult
+func (t *OperationResult) MergeRevealCredentialsResult(v RevealCredentialsResult) error {
 	b, err := runtime.JSONMarshal(v)
 	if err != nil {
 		return err
@@ -6980,6 +7017,12 @@ func (r AssignInstanceResponse) ContentType() string {
 	return ""
 }
 
+// RevealInstanceCredentialsResponse200Headers the declared response headers of an HTTP 200 response for RevealInstanceCredentials
+type RevealInstanceCredentialsResponse200Headers struct {
+	CacheControl string
+	Pragma       string
+}
+
 type RevealInstanceCredentialsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -6987,6 +7030,8 @@ type RevealInstanceCredentialsResponse struct {
 	JSON200 *RevealedCredentials
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *Error
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *RevealInstanceCredentialsResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -8966,6 +9011,26 @@ func ParseRevealInstanceCredentialsResponse(rsp *http.Response) (*RevealInstance
 		}
 		response.JSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers RevealInstanceCredentialsResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = value
+		}
+		if values := rsp.Header.Values("Pragma"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Pragma", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Pragma = value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil

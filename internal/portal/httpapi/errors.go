@@ -22,6 +22,8 @@ type refusal struct {
 	code    apigen.ErrorCode
 	message string // for the user
 	fields  []instancespec.FieldError
+	// agentCode is what the Agent calls the problem, if it was there.
+	agentCode string
 }
 
 // statusOf returns the HTTP status for each kind of problem.
@@ -39,6 +41,9 @@ var statusOf = map[problem.Code]int{
 	problem.CodeConfirmationMismatch: http.StatusUnprocessableEntity,
 	problem.CodeNoSuchDiagnostic:     http.StatusUnprocessableEntity,
 	problem.CodeLicenceExceeded:      http.StatusUnprocessableEntity,
+	problem.CodeNoCredentials:        http.StatusUnprocessableEntity,
+	problem.CodeAgentFailed:          http.StatusBadGateway,
+	problem.CodeOperationTimedOut:    http.StatusGatewayTimeout,
 	problem.CodePreconditionRequired: http.StatusPreconditionRequired,
 	problem.CodePreconditionFailed:   http.StatusPreconditionFailed,
 }
@@ -50,7 +55,9 @@ func refusalOf(err error) refusal {
 	var malformed *malformedError
 	switch {
 	case errors.As(err, &found):
-		return refusal{status: statusOf[found.Code], code: apigen.ErrorCode(found.Code), message: found.Message, fields: found.Fields}
+		return refusal{
+			status: statusOf[found.Code], code: apigen.ErrorCode(found.Code), message: found.Message, fields: found.Fields, agentCode: found.AgentCode,
+		}
 	case errors.Is(err, echo.ErrStatusRequestEntityTooLarge):
 		return newRefusal(http.StatusRequestEntityTooLarge, apigen.ErrorCodeBadRequest, "The request is too large.")
 	case errors.As(err, &malformed):
@@ -89,6 +96,9 @@ func (r refusal) body(requestID string) apigen.ErrorResponse {
 		detail.Fields = new(convert(r.fields, func(field instancespec.FieldError) apigen.FieldError {
 			return apigen.FieldError{Field: field.Field, Code: string(field.Code), Message: field.Message}
 		}))
+	}
+	if r.agentCode != "" {
+		detail.AgentErrorCode = &r.agentCode
 	}
 	return apigen.ErrorResponse{Error: detail}
 }

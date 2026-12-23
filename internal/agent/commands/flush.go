@@ -21,29 +21,29 @@ func newFlusher(resolver Resolver) *flusher {
 }
 
 // execute implements executor.
-func (f *flusher) execute(ctx context.Context, work work) (map[string]any, error) {
+func (f *flusher) execute(ctx context.Context, work work) (output, error) {
 	database := work.command.GetFlush().Db
 	if database != nil && (*database < 0 || *database > maxDatabase) {
-		return nil, newRejection(agentpb.CommandResult_ERROR_CODE_INVALID_ARGUMENT, "The database must be from 0 to %d.", maxDatabase)
+		return output{}, newRejection(agentpb.CommandResult_ERROR_CODE_INVALID_ARGUMENT, "The database must be from 0 to %d.", maxDatabase)
 	}
 	target, err := f.resolve(ctx, work.instance)
 	if err != nil {
-		return nil, err
+		return output{}, err
 	}
 	master := f.findMaster(ctx, target)
 	if master == nil {
-		return nil, newFailure(agentpb.CommandResult_ERROR_CODE_NO_MASTER, "The instance has no master at the moment.")
+		return output{}, newFailure(agentpb.CommandResult_ERROR_CODE_NO_MASTER, "The instance has no master at the moment.")
 	}
 	address := net.JoinHostPort(master.IP, strconv.Itoa(target.Port))
 	keys, err := flush(ctx, redisconn.Options{Address: address, Passwords: target.Passwords(), Timeout: serverTimeout}, database)
 	if err != nil {
-		return nil, explainServer(err)
+		return output{}, explainServer(err)
 	}
 	result := map[string]any{"masterPod": master.Name, "db": nil, "keysBefore": keys}
 	if database != nil {
 		result["db"] = *database
 	}
-	return result, nil
+	return output{content: result}, nil
 }
 
 // flush empties a database, or all of them if there is none given, and returns how many keys

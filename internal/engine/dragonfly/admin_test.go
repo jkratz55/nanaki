@@ -1,6 +1,13 @@
 package dragonfly
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"math/big"
 	"testing"
 	"time"
 
@@ -82,4 +89,36 @@ func TestSetPassword_AndDiagnosticsWorkOnTheAdminPort(t *testing.T) {
 			assert.True(t, redisconn.IsUnsupported(err), "%v: %v", command, err)
 		}
 	})
+}
+
+// newCertificate returns a self-signed certificate and its key.
+func newCertificate(t *testing.T, serial int64) (certificate, key []byte) {
+	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(serial), NotAfter: time.Now().Add(time.Hour)}
+	signed, err := x509.CreateCertificate(rand.Reader, template, template, private.Public(), private)
+	require.NoError(t, err)
+	encoded, err := x509.MarshalPKCS8PrivateKey(private)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signed}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded})
+}
+
+func TestReloadCertificate(t *testing.T) {
+	password := secret.New("first-password")
+	certificate, key := newCertificate(t, 1)
+	server := enginetest.StartTLSDragonfly(t, password.Reveal(), certificate, key)
+	serial := func() int64 {
+		dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // The test looks at the certificate itself.
+		connection, err := dialer.DialContext(t.Context(), "tcp", server.ClientAddress)
+		require.NoError(t, err)
+		defer func() { _ = connection.Close() }()
+		return connection.(*tls.Conn).ConnectionState().PeerCertificates[0].SerialNumber.Int64()
+	}
+	require.EqualValues(t, 1, serial())
+	certificate, key = newCertificate(t, 2)
+	server.Renew(t, certificate, key)
+	assert.EqualValues(t, 1, serial(), "it does not notice")
+	require.NoError(t, ReloadCertificate(t.Context(), open(t, server.AdminAddress)))
+	assert.EqualValues(t, 2, serial())
 }

@@ -615,6 +615,9 @@ export type ValidationResult = {
 export type RevealedCredentials = {
     username: string;
     password: string;
+    /**
+     * 0 if Nanaki does not manage the password
+     */
     passwordVersion: number;
 };
 
@@ -757,7 +760,7 @@ export type OperationList = PageInfo & {
     items: Array<Operation>;
 };
 
-export type OperationResult = RestartResult | FlushResult | RotateCredentialsResult | DiagnosticResult;
+export type OperationResult = RestartResult | FlushResult | RevealCredentialsResult | RotateCredentialsResult | DiagnosticResult;
 
 export type RestartResult = {
     podsRestarted: number;
@@ -773,9 +776,25 @@ export type FlushResult = {
     keysBefore: number;
 };
 
+/**
+ * The credentials themselves are only in the response to whoever asked for them
+ */
+export type RevealCredentialsResult = {
+    /**
+     * 0 if Nanaki does not manage the password
+     */
+    passwordVersion: number;
+};
+
 export type RotateCredentialsResult = {
     passwordVersion: number;
+    /**
+     * When the previous password stops working; null if it already has
+     */
     finalizeAfter: string | null;
+    /**
+     * Whether Key Vault holds the new password; false if the instance does not use it
+     */
     keyVaultSynced: boolean;
 };
 

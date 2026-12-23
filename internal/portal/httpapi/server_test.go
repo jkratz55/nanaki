@@ -190,10 +190,16 @@ func (r running) userID(t *testing.T, email string) string {
 // outcomes returns how the changes of one kind went, according to the audit log.
 func (r running) outcomes(t *testing.T, action string) []string {
 	t.Helper()
+	return r.query(t, `SELECT outcome FROM audit_log WHERE action = $1 ORDER BY id`, action)
+}
+
+// query returns the text that a statement selects.
+func (r running) query(t *testing.T, statement string, arguments ...any) []string {
+	t.Helper()
 	connection, err := r.store.Connect(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = connection.Close(t.Context()) }()
-	rows, err := connection.Query(t.Context(), `SELECT outcome FROM audit_log WHERE action = $1 ORDER BY id`, action)
+	rows, err := connection.Query(t.Context(), statement, arguments...)
 	require.NoError(t, err)
 	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	require.NoError(t, err)

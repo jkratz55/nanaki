@@ -28,6 +28,7 @@ const (
 	// MaxClaim is how many operations Claim returns at most.
 	MaxClaim      = 10
 	sweepInterval = 5 * time.Second
+	scrubInterval = 15 * time.Second
 
 	messageAgentRestarted = "The Agent was restarted meanwhile. Nobody knows how far this had come, so look at the instance."
 	messageTimedOut       = "This has taken too long. It may still go on in the cluster."
@@ -77,30 +78,33 @@ func (t *Tracker) newCommand(row dbgen.ClaimOperationsRow) *agentpb.Command {
 		Id: row.Operation.ID, Deadline: timestamppb.New(row.Operation.Deadline),
 		Target: instances.NewRef(row.ResourceKind, row.InstanceNamespace, row.InstanceName, row.ObservedUID),
 	}
+	var params Params
+	if err := json.Unmarshal(row.Operation.Params, &params); err != nil {
+		// The Agent refuses a command without an action. To flush everything instead of one
+		// database would be much worse.
+		t.logger.Error("cannot read the parameters", logging.OperationID(row.Operation.ID), zap.Error(err))
+		return command
+	}
 	switch engine.Operation(row.Operation.Kind) {
 	case engine.OperationRestart:
 		command.Action = &agentpb.Command_Restart{Restart: &agentpb.RestartCommand{}}
 	case engine.OperationFlush:
-		var params Params
-		if err := json.Unmarshal(row.Operation.Params, &params); err != nil {
-			// The Agent refuses a command without an action. To flush everything instead of
-			// one database would be much worse.
-			t.logger.Error("cannot read the parameters", logging.OperationID(row.Operation.ID), zap.Error(err))
-			return command
-		}
 		flush := &agentpb.FlushCommand{}
 		if params.DB != nil {
 			flush.Db = new(int32(*params.DB)) //nolint:gosec // It is at most 15.
 		}
 		command.Action = &agentpb.Command_Flush{Flush: flush}
 	case engine.OperationDiagnostic:
-		diagnostic, err := newDiagnosticCommand(row.Operation.Params)
+		diagnostic, err := newDiagnosticCommand(params)
 		if err != nil {
-			t.logger.Error("cannot read the parameters", logging.OperationID(row.Operation.ID), zap.Error(err))
+			t.logger.Error("cannot describe the diagnostic", logging.OperationID(row.Operation.ID), zap.Error(err))
 			return command
 		}
 		command.Action = &agentpb.Command_Diagnostic{Diagnostic: diagnostic}
-	default: // Others cannot be created yet.
+	case engine.OperationRevealCredentials:
+		command.Action = &agentpb.Command_Reveal{Reveal: &agentpb.RevealCredentialsCommand{RecipientPublicKey: params.RecipientPublicKey}}
+	case engine.OperationRotateCredentials:
+		command.Action = &agentpb.Command_Rotate{Rotate: &agentpb.RotateCredentialsCommand{}}
 	}
 	return command
 }
@@ -159,6 +163,9 @@ func (t *Tracker) Finish(ctx context.Context, clusterID string, result *agentpb.
 		}
 		params.Result = db.StorableJSON(document)
 	}
+	if status == StatusSucceeded {
+		params.SealedResult = result.GetSealed()
+	}
 	return t.record(ctx, result.GetCommandId(), func(tx *db.Tx) ([]change, error) {
 		rows, err := tx.FinishOperation(ctx, params)
 		return convert(rows), err
@@ -182,6 +189,7 @@ func (t *Tracker) Jobs() []jobs.Job {
 	return []jobs.Job{
 		{Name: "ops-redelivery", Every: sweepInterval, Singleton: true, Run: t.requeueLost},
 		{Name: "ops-deadline-sweeper", Every: sweepInterval, Singleton: true, Run: t.timeOut},
+		{Name: "sealed-result-scrubber", Every: scrubInterval, Singleton: true, Run: t.scrub},
 	}
 }
 
@@ -190,6 +198,15 @@ func (t *Tracker) requeueLost(ctx context.Context) error {
 		rows, err := tx.RequeueLostOperations(ctx, t.ackTimeout.Seconds())
 		return convert(rows), err
 	})
+}
+
+// scrub deletes sealed credentials that nobody has fetched.
+func (t *Tracker) scrub(ctx context.Context) error {
+	scrubbed, err := t.store.ScrubSealedResults(ctx)
+	if scrubbed > 0 {
+		t.logger.Info("sealed credentials deleted that nobody has fetched", zap.Int64("number", scrubbed))
+	}
+	return err
 }
 
 func (t *Tracker) timeOut(ctx context.Context) error {

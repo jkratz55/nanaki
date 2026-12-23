@@ -25,6 +25,8 @@ type rateLimit struct {
 var (
 	loginLimit = rateLimit{perSecond: 10.0 / 60, burst: 10} // per address
 	apiLimit   = rateLimit{perSecond: 50, burst: 100}       // per session or user
+
+	revealLimit = rateLimit{perSecond: 10.0 / 60, burst: 10} // per user
 )
 
 // middleware enforces the limit for each client, whom identify tells apart.
@@ -44,6 +46,15 @@ func (l rateLimit) middleware(identify func(c *echo.Context) (string, error)) ec
 
 func byAddress(c *echo.Context) (string, error) {
 	return c.RealIP(), nil
+}
+
+// byUser counts all sessions of a user together.
+func byUser(c *echo.Context) (string, error) {
+	caller, ok := auth.CallerFrom(c.Request().Context())
+	if !ok {
+		return "", auth.ErrUnauthenticated
+	}
+	return caller.UserID, nil
 }
 
 func byCaller(c *echo.Context) (string, error) {

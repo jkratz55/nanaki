@@ -70,12 +70,14 @@ type Inventory struct {
 	cache    *clusterCache
 	source   objectReader // the cache, except in tests
 	details  *detailReader
+	reloader *certificateReloader // nil in tests
 	outbox   Outbox
 	counts   *prometheus.GaugeVec
 	logger   *zap.Logger
 
-	wake   chan struct{} // holds one entry if something has changed
-	synced chan struct{} // closed when the instances are known
+	wake      chan struct{} // holds one entry if something has changed
+	refreshed chan struct{} // holds one entry if the instances have been looked at since
+	synced    chan struct{} // closed when the instances are known
 
 	// settled has the UIDs of the instances that have been ready. Only refresh uses it.
 	settled map[instanceKey]string
@@ -96,6 +98,7 @@ func New(settings config.Config, dependencies Dependencies) (*Inventory, error) 
 		return nil, err
 	}
 	i.source = i.cache
+	i.reloader = newCertificateReloader(i.source, live, i.refreshed, i.logger)
 	return i, nil
 }
 
@@ -104,7 +107,7 @@ func newInventory(settings config.Config, live client.Reader, dependencies Depen
 	return &Inventory{
 		settings: settings, details: newDetailReader(live, logger), outbox: dependencies.Outbox,
 		counts: newInstanceCounts(dependencies.Metrics), logger: logger,
-		wake: make(chan struct{}, 1), synced: make(chan struct{}),
+		wake: make(chan struct{}, 1), refreshed: make(chan struct{}, 1), synced: make(chan struct{}),
 		instances: map[instanceKey]*agentpb.Instance{}, roles: map[instanceKey]access.Roles{}, settled: map[instanceKey]string{},
 	}
 }
@@ -139,7 +142,11 @@ func (i *Inventory) Run(ctx context.Context) error {
 	}()
 	err := i.cache.subscribe(ctx)
 	if ctx.Err() == nil && err == nil {
+		// Pods that do not answer must not keep the Portal from hearing about others.
+		var reloading sync.WaitGroup
+		reloading.Go(func() { i.reloader.run(ctx) })
 		i.follow(ctx)
+		reloading.Wait()
 	}
 	if ctx.Err() != nil {
 		err = nil // It was interrupted. If the watching has failed, its error says why.
@@ -179,9 +186,12 @@ func (i *Inventory) follow(ctx context.Context) {
 }
 
 // changed says that it is time to look again. It never waits.
-func (i *Inventory) changed() {
+func (i *Inventory) changed() { announce(i.wake) }
+
+// announce puts an entry into a channel that has room for one.
+func announce(channel chan<- struct{}) {
 	select {
-	case i.wake <- struct{}{}:
+	case channel <- struct{}{}:
 	default: // Already announced.
 	}
 }
@@ -223,6 +233,7 @@ func (i *Inventory) refresh(ctx context.Context) {
 		return // Details may be missing.
 	}
 	i.replace(previous, current, now)
+	announce(i.refreshed)
 }
 
 // build describes the instances that there are.

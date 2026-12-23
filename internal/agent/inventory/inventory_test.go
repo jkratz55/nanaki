@@ -231,6 +231,7 @@ func TestInventory_Follow(t *testing.T) {
 		assert.Equal(t, 2, reads(), "once for all changes")
 		time.Sleep(refreshInterval)
 		assert.Equal(t, 3, reads(), "without a change")
+		assert.Len(t, i.refreshed, 1, "whoever else needs to know is told")
 		i.changed()
 		synctest.Wait()
 		stop()

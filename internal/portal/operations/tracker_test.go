@@ -375,7 +375,7 @@ func TestTracker_Jobs_EndWhatTakesTooLong(t *testing.T) {
 		assert.True(t, job.Singleton)
 		names = append(names, job.Name)
 	}
-	assert.Equal(t, []string{"ops-redelivery", "ops-deadline-sweeper"}, names)
+	assert.Equal(t, []string{"ops-redelivery", "ops-deadline-sweeper", "sealed-result-scrubber"}, names)
 }
 
 // To begin a restart again that another process has begun would restart everything twice.
@@ -442,4 +442,64 @@ func TestTracker_NewCommand_Diagnostic(t *testing.T) {
 	assert.Equal(t, "orders-server-1", command.GetPod())
 	assert.Equal(t, map[string]any{"tailLines": 5.0, "previous": false}, command.GetParams().AsMap())
 	assert.Nil(t, f.newCommand(dbgen.ClaimOperationsRow{Operation: dbgen.Operation{Kind: "diagnostic", Params: []byte(`{"count": "x"}`)}}).GetAction())
+}
+
+// reveal creates a request for credentials that the Agent has received.
+func (f *fixture) reveal(t *testing.T) (id string) {
+	t.Helper()
+	operation, err := f.create(t, f.orders, Request{Kind: engine.OperationRevealCredentials, Params: Params{RecipientPublicKey: []byte("key")}})
+	require.NoError(t, err)
+	commands, err := f.Claim(t.Context(), f.cluster, f.connection)
+	require.NoError(t, err)
+	require.Len(t, commands, 1)
+	assert.Equal(t, "key", string(commands[0].GetReveal().GetRecipientPublicKey()))
+	return operation.ID
+}
+
+func TestTracker_Finish_KeepsSealedCredentials(t *testing.T) {
+	f := newFixture(t)
+	sealedResult := func(id string, status agentpb.CommandResult_Status) *agentpb.CommandResult {
+		return &agentpb.CommandResult{CommandId: id, Status: status, Sealed: []byte("sealed")}
+	}
+	id := f.reveal(t)
+	f.finish(t, sealedResult(id, agentpb.CommandResult_STATUS_SUCCEEDED))
+	assert.Equal(t, "sealed", string(f.get(t, id).SealedResult))
+	taken, err := f.store.TakeSealedResult(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "sealed", string(taken))
+	taken, err = f.store.TakeSealedResult(t.Context(), id)
+	require.NoError(t, err)
+	assert.Empty(t, taken, "only once")
+
+	id = f.reveal(t)
+	f.finish(t, sealedResult(id, agentpb.CommandResult_STATUS_FAILED))
+	assert.Nil(t, f.get(t, id).SealedResult)
+	id = f.restart(t, f.orders)
+	f.claim(t)
+	f.finish(t, sealedResult(id, agentpb.CommandResult_STATUS_SUCCEEDED))
+	assert.Nil(t, f.get(t, id).SealedResult, "nobody has asked for one")
+	assert.NotContains(t, fmt.Sprint(f.audited(t)), "recipientPublicKey")
+}
+
+func TestTracker_Jobs_DeleteSealedCredentials(t *testing.T) {
+	f := newFixture(t)
+	var ids []string
+	for _, age := range []string{"59 seconds", "61 seconds"} {
+		id := f.reveal(t)
+		f.finish(t, &agentpb.CommandResult{CommandId: id, Status: agentpb.CommandResult_STATUS_SUCCEEDED, Sealed: []byte("sealed")})
+		f.execute(t, `UPDATE operations SET finished_at = now() - $2::interval WHERE id = $1`, id, age)
+		ids = append(ids, id)
+	}
+	require.NoError(t, f.scrub(t.Context()))
+	assert.NotNil(t, f.get(t, ids[0]).SealedResult)
+	assert.Nil(t, f.get(t, ids[1]).SealedResult)
+	f.requireStatus(t, ids[1], StatusSucceeded)
+	require.NoError(t, f.scrub(t.Context()))
+	assert.Equal(t, 1, f.logs.FilterMessage("sealed credentials deleted that nobody has fetched").Len())
+}
+
+func TestTracker_NewCommand_Rotate(t *testing.T) {
+	f := &fixture{Tracker: NewTracker(nil, config.OperationsConfig{}, prometheus.NewRegistry(), zap.NewNop())}
+	command := f.newCommand(dbgen.ClaimOperationsRow{Operation: dbgen.Operation{Kind: "rotate_credentials", Params: []byte("{}")}, ResourceKind: "dragonfly"})
+	assert.NotNil(t, command.GetRotate())
 }

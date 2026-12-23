@@ -61,7 +61,9 @@ RETURNING sqlc.embed(operations), before.status AS status_before, instances.name
   instances.name AS instance_name, instances.team_id;
 
 -- name: FinishOperation :many
-UPDATE operations SET status = @status, error_code = @error_code, error_message = @error_message, result = @result, finished_at = now()
+-- Only the credentials that somebody has asked to see are sealed.
+UPDATE operations SET status = @status, error_code = @error_code, error_message = @error_message, result = @result, finished_at = now(),
+  sealed_result = CASE WHEN operations.kind = 'reveal_credentials' THEN sqlc.narg(sealed_result)::bytea END
 FROM (SELECT o.id, o.status FROM operations o
   WHERE o.id = @id AND o.cluster_id = @cluster_id AND o.status IN ('queued', 'dispatched', 'running') FOR UPDATE) AS before, instances
 WHERE operations.id = before.id AND instances.id = operations.instance_id
@@ -107,6 +109,18 @@ FROM (SELECT o.id, o.status FROM operations o
 WHERE operations.id = before.id AND instances.id = operations.instance_id
 RETURNING sqlc.embed(operations), before.status AS status_before, instances.namespace AS instance_namespace,
   instances.name AS instance_name, instances.team_id;
+
+-- name: TakeSealedResult :one
+-- Returns what the Agent has sealed, which nobody can take a second time.
+UPDATE operations SET sealed_result = NULL
+FROM (SELECT o.id, o.sealed_result FROM operations o WHERE o.id = @id FOR UPDATE) AS before
+WHERE operations.id = before.id
+RETURNING before.sealed_result;
+
+-- name: ScrubSealedResults :execrows
+-- Whoever has asked for these does not wait any more.
+UPDATE operations SET sealed_result = NULL
+WHERE sealed_result IS NOT NULL AND finished_at < now() - interval '60 seconds';
 
 -- Reading ------------------------------------------------------------------
 

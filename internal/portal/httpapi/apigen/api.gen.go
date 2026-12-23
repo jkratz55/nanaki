@@ -2186,18 +2186,29 @@ type RestartResult struct {
 	PodsRestarted   int `json:"podsRestarted"`
 }
 
+// RevealCredentialsResult The credentials themselves are only in the response to whoever asked for them
+type RevealCredentialsResult struct {
+	// PasswordVersion 0 if Nanaki does not manage the password
+	PasswordVersion int64 `json:"passwordVersion"`
+}
+
 // RevealedCredentials defines model for RevealedCredentials.
 type RevealedCredentials struct {
-	Password        string `json:"password"`
+	Password string `json:"password"`
+
+	// PasswordVersion 0 if Nanaki does not manage the password
 	PasswordVersion int64  `json:"passwordVersion"`
 	Username        string `json:"username"`
 }
 
 // RotateCredentialsResult defines model for RotateCredentialsResult.
 type RotateCredentialsResult struct {
-	FinalizeAfter   *time.Time `json:"finalizeAfter"`
-	KeyVaultSynced  bool       `json:"keyVaultSynced"`
-	PasswordVersion int64      `json:"passwordVersion"`
+	// FinalizeAfter When the previous password stops working; null if it already has
+	FinalizeAfter *time.Time `json:"finalizeAfter"`
+
+	// KeyVaultSynced Whether Key Vault holds the new password; false if the instance does not use it
+	KeyVaultSynced  bool  `json:"keyVaultSynced"`
+	PasswordVersion int64 `json:"passwordVersion"`
 }
 
 // SentinelDiagnostic defines model for SentinelDiagnostic.
@@ -3373,6 +3384,32 @@ func (t *OperationResult) FromFlushResult(v FlushResult) error {
 
 // MergeFlushResult performs a merge with any union data inside the OperationResult, using the provided FlushResult
 func (t *OperationResult) MergeFlushResult(v FlushResult) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsRevealCredentialsResult returns the union data inside the OperationResult as a RevealCredentialsResult
+func (t OperationResult) AsRevealCredentialsResult() (RevealCredentialsResult, error) {
+	var body RevealCredentialsResult
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRevealCredentialsResult overwrites any union data inside the OperationResult as the provided RevealCredentialsResult
+func (t *OperationResult) FromRevealCredentialsResult(v RevealCredentialsResult) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRevealCredentialsResult performs a merge with any union data inside the OperationResult, using the provided RevealCredentialsResult
+func (t *OperationResult) MergeRevealCredentialsResult(v RevealCredentialsResult) error {
 	b, err := runtime.JSONMarshal(v)
 	if err != nil {
 		return err
@@ -6931,15 +6968,37 @@ type RevealInstanceCredentialsResponseObject interface {
 	VisitRevealInstanceCredentialsResponse(w http.ResponseWriter) error
 }
 
-type RevealInstanceCredentials200JSONResponse RevealedCredentials
+type RevealInstanceCredentials200ResponseHeaders struct {
+	CacheControl string
+	Pragma       string
+}
+
+type RevealInstanceCredentials200JSONResponse struct {
+	Body    RevealedCredentials
+	Headers RevealInstanceCredentials200ResponseHeaders
+}
 
 func (response RevealInstanceCredentials200JSONResponse) VisitRevealInstanceCredentialsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	{
+		v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return fmt.Errorf("error styling response header Cache-Control: %w", err)
+		}
+		w.Header().Set("Cache-Control", v)
+	}
+	{
+		v, err := runtime.StyleParamWithOptions("simple", false, "Pragma", response.Headers.Pragma, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return fmt.Errorf("error styling response header Pragma: %w", err)
+		}
+		w.Header().Set("Pragma", v)
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err

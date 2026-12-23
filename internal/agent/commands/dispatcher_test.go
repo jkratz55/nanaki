@@ -66,7 +66,7 @@ type fakeExecutor struct {
 	finish  map[string]chan error
 }
 
-func (e *fakeExecutor) execute(ctx context.Context, work work) (map[string]any, error) {
+func (e *fakeExecutor) execute(ctx context.Context, work work) (output, error) {
 	id := work.command.GetId()
 	e.started = append(e.started, id)
 	work.report("begun")
@@ -75,9 +75,9 @@ func (e *fakeExecutor) execute(ctx context.Context, work work) (map[string]any, 
 		if err != nil && err.Error() == "panic" {
 			panic("oops")
 		}
-		return map[string]any{"id": id}, err
+		return output{content: map[string]any{"id": id}, sealed: []byte("sealed")}, err
 	case <-ctx.Done():
-		return nil, newFailure(agentpb.CommandResult_ERROR_CODE_UNSPECIFIED, "only half done")
+		return output{}, newFailure(agentpb.CommandResult_ERROR_CODE_UNSPECIFIED, "only half done")
 	}
 }
 
@@ -99,7 +99,7 @@ func newTestDispatcher(t *testing.T, instances ...string) *testDispatcher {
 	d.Dispatcher = New(config.CommandsConfig{Concurrency: 1, ResultCacheSize: 10, ResultCacheMaxBytes: 1000}, Dependencies{
 		Inventory: inventory, Outbox: d.outbox, Metrics: prometheus.NewRegistry(), Logger: zap.NewNop(),
 	})
-	d.restarter, d.flusher, d.diagnoser = d.executor, d.executor, d.executor
+	d.restarter, d.flusher, d.diagnoser, d.revealer, d.rotator = d.executor, d.executor, d.executor, d.executor, d.executor
 	ctx, stop := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() {
@@ -131,6 +131,9 @@ func isFlush(command *agentpb.Command) {
 	command.Action = &agentpb.Command_Flush{Flush: &agentpb.FlushCommand{}}
 }
 
+func isReveal(command *agentpb.Command) { command.Action = &agentpb.Command_Reveal{} }
+func isRotate(command *agentpb.Command) { command.Action = &agentpb.Command_Rotate{} }
+
 // send hands a command to the Dispatcher and waits until nothing happens any more.
 func (d *testDispatcher) send(command *agentpb.Command) {
 	d.executor.finish[command.GetId()] = make(chan error, 1)
@@ -154,6 +157,7 @@ func TestDispatcher_Run_ReportsHowACommandGoes(t *testing.T) {
 		result := d.outbox.messages[0].GetCommandResult()
 		assert.Equal(t, agentpb.CommandResult_STATUS_SUCCEEDED, result.GetStatus())
 		assert.Equal(t, map[string]any{"id": "1"}, result.GetResult().AsMap())
+		assert.Equal(t, "sealed", string(result.GetSealed()))
 		assert.Equal(t, 3*time.Second, result.GetFinishedAt().AsTime().Sub(result.GetStartedAt().AsTime()))
 		assert.Equal(t, 1.0, testutil.ToFloat64(d.metrics.finished.WithLabelValues("restart", "succeeded")))
 	})
@@ -190,7 +194,7 @@ func TestDispatcher_Run_ExplainsFailures(t *testing.T) {
 
 // The Portal sends a command again if it is not sure that it has arrived.
 func TestNewResult_KeepsWhatIsTooLargeFromEndingTheConnection(t *testing.T) {
-	result := newResult(map[string]any{"name": strings.Repeat("x", maxResultBytes)}, nil, false)
+	result := newResult(output{content: map[string]any{"name": strings.Repeat("x", maxResultBytes)}}, nil, false)
 	assert.Equal(t, agentpb.CommandResult_STATUS_FAILED, result.GetStatus())
 	assert.Contains(t, result.GetErrorMessage(), "too large")
 	assert.Nil(t, result.GetResult())
@@ -231,6 +235,11 @@ func TestDispatcher_Handle_ChangesAnInstanceInOneWayAtATime(t *testing.T) {
 		d.finish("1", nil)
 		d.send(newCommand("4", "orders", isFlush))
 		assert.Equal(t, []string{"1", "3", "4"}, d.executor.started)
+		d.finish("4", nil)
+		d.send(newCommand("5", "orders", isRotate))
+		d.send(newCommand("6", "orders", isRestart))
+		d.send(newCommand("7", "orders", isReveal))
+		assert.Equal(t, []string{"1", "3", "4", "5", "7"}, d.executor.started, "to look at the password changes nothing")
 	})
 }
 
@@ -277,6 +286,9 @@ func TestDispatcher_Run_LetsCommandsWaitForAWorker(t *testing.T) {
 		d.send(newCommand("restart", "a", isRestart))
 		d.send(newCommand("1", "b", isFlush))
 		assert.Equal(t, []string{"restart", "1"}, d.executor.started, "a restart occupies no worker")
+		d.send(newCommand("rotate", "c", isRotate))
+		assert.Equal(t, []string{"restart", "1", "rotate"}, d.executor.started, "nor does a rotation")
+		d.finish("rotate", nil)
 		time.Sleep(time.Second)
 		d.send(newCommand("2", "c", isFlush))
 		d.send(newCommand("late", "d", func(c *agentpb.Command) { isFlush(c); c.Deadline = timestamppb.New(time.Now().Add(time.Second)) }))
@@ -285,7 +297,7 @@ func TestDispatcher_Run_LetsCommandsWaitForAWorker(t *testing.T) {
 		synctest.Wait()
 		assert.Equal(t, []string{"result late: STATUS_TIMED_OUT ERROR_CODE_UNSPECIFIED"}, d.outbox.take())
 		d.finish("1", nil)
-		assert.Equal(t, []string{"restart", "1", "2"}, d.executor.started)
+		assert.Equal(t, []string{"restart", "1", "rotate", "2"}, d.executor.started)
 	})
 }
 

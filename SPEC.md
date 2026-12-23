@@ -360,6 +360,7 @@ nanaki/
 │   │   ├── grpclog/                Bridge: grpc-go's logger into zap
 │   │   └── redislog/               Bridge: go-redis's logger into zap
 │   ├── secret/                     Value: a string that redacts itself when formatted or encoded (§4.2.7 rule 9)
+│   ├── sealing/                    Credentials in a box that only one Portal replica can open (D-27)
 │   ├── ops/                        Listener for health checks, metrics and the log level (Portal and Agent)
 │   ├── outbound/                   HTTP client for other systems: extra CAs, proxies, no redirects (§13.2)
 │   ├── naming/                     Instance name rules, derived resource names, label/annotation keys
@@ -409,7 +410,7 @@ nanaki/
 │   │   │   ├── bitbucketdc/        Bitbucket Data Center REST client + webhook decoding
 │   │   │   └── localprovider/      Development-only Git provider (§19.6)
 │   │   ├── hub/                    Agent hub: gRPC server, stream registry, snapshot ingest
-│   │   ├── operations/             Operation lifecycle, dispatch, result sealing
+│   │   ├── operations/             Operation lifecycle, dispatch, keeping sealed results for a moment
 │   │   ├── metrics/                Metric sample storage, partitions, query bucketing
 │   │   ├── events/                 Postgres LISTEN fan-out + SSE broker
 │   │   ├── audit/
@@ -1836,6 +1837,7 @@ type ValuesInput struct {
 | `haproxy.resources` | `spec.proxy.resources`, else config | |
 | `haproxy.hardAntiAffinity` | config | |
 | `haproxy.podDisruptionBudget` | `{maxUnavailable: 1}` | |
+| `haproxy.deploymentStrategy` | with `haproxy.hardAntiAffinity`: `{type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}` | The default of Kubernetes starts a fourth pod before it stops one of three. On a cluster with three nodes there is no room for it, and no update would ever finish (observed on kind): the instance would stay `Updating`, and its password could not be rotated again. |
 | `haproxy.lifecycle` | `{preStop: {sleep: {seconds: 5}}}` | HAProxy stops listening at once when it is told to stop, but the nodes keep sending it new connections for about a second. Without the pause, every renewal and password rotation makes some clients see `connection refused` (observed on kind). |
 | `haproxy.metrics.enabled` | config | |
 | `haproxy.metrics.serviceMonitor.enabled` | `ServiceMonitors` | |
@@ -2996,26 +2998,30 @@ A reply of `unknown command` or `unknown subcommand` (`redisconn.IsUnsupported`)
 
 #### 11.8.4 `reveal_credentials`
 
-1. Read the credential Secret named in the instance's `credentials` (§11.5). None: `FAILED / NO_CREDENTIALS`.
+1. Read the credential Secret named in the instance's `credentials` (§11.5). None: `FAILED / NO_CREDENTIALS`. `passwordVersion` comes from the Secret's annotation `password-version` and is 0 for a Secret that Nanaki does not manage.
 2. Build the plaintext JSON `{"username": "default", "password": "<value>", "passwordVersion": n}`.
 3. Seal it with `box.SealAnonymous` (`golang.org/x/crypto/nacl/box`) to `Command.reveal.recipient_public_key` (32 bytes, X25519).
 4. Return the ciphertext in `CommandResult.sealed`. `result` contains only `{"passwordVersion": n}`.
+
+Steps 2 and 3 are `internal/sealing`, which the Portal uses to open the box. A key of another size is `REJECTED / INVALID_ARGUMENT`.
 
 The Agent never logs the plaintext and zeroes the buffer after sealing.
 
 #### 11.8.5 `rotate_credentials`
 
-Managed instances only (an `InstanceCredential` named like the instance must exist; otherwise `REJECTED / UNSUPPORTED`).
+Managed instances only (an `InstanceCredential` named like the instance, for its engine, must exist; otherwise `REJECTED / UNSUPPORTED`).
 
-1. Record `status.passwordVersion` as `before`.
-2. Merge-patch `metadata.annotations["nanaki.jkratz55.github.io/rotate-requested-at"] = <now>`.
-3. Wait until `status.acceptedVersion > before`, and, if `spec.keyVault` is set, until `KeyVaultSynced=True` for that version. Progress messages relay `status.rotation.phase`, and the message of the `Applied` condition while the Controller is holding the request back (`WaitingForInstance`: the instance is paused or mid-rollout; `RotationAlreadyInProgress`: an earlier rotation has not finished, §8.9.2). A request that is still held back at the deadline ends `TIMED_OUT`; the annotation stays in place and the Controller performs the rotation when the instance becomes idle, which the result message states.
+1. Merge-patch `metadata.annotations["nanaki.jkratz55.github.io/rotate-requested-at"] = <now>`, with nanoseconds, so that two requests never look the same.
+2. Wait until `status.observedRotationRequest` has that value, `status.rotation.phase` is not `Applying`, and `status.acceptedVersion` has reached `status.passwordVersion`. It is not enough that `acceptedVersion` has increased: that could be the password of an earlier rotation that was still going on.
+3. If `spec.keyVault` is set, wait until `KeyVaultSynced=True`. If its reason is `Disabled`, nobody is going to publish the password, and the command succeeds with `keyVaultSynced: false`.
+
+If the annotation has another value before the Controller has seen this one, or the resource is gone, the command fails. Progress messages relay `status.rotation.phase`, and the message of the `Applied` condition while the Controller is holding the request back (`WaitingForInstance`: the instance is paused or mid-rollout; `RotationAlreadyInProgress`: an earlier rotation has not finished, §8.9.2). A request that is still held back at the deadline ends `TIMED_OUT`; the annotation stays in place and the Controller performs the rotation when the instance becomes idle, which the result message states.
 
 Result: `{"passwordVersion": n, "finalizeAfter": "<RFC 3339 or null>", "keyVaultSynced": bool}`. The command completes as soon as the new password is usable; it does not wait for the Redis grace period or the final rollout.
 
 ### 11.9 Dragonfly certificate reload
 
-Dragonfly does not pick up a renewed certificate by itself. For **managed** Dragonfly instances with `tlsSecretRef` set, the Agent reloads it. Package `internal/agent/inventory`, type `CertificateReloader`.
+Dragonfly does not pick up a renewed certificate by itself. For **managed** Dragonfly instances with `tlsSecretRef` set, the Agent reloads it. Package `internal/agent/inventory`, type `certificateReloader`. It runs in a goroutine of its own, so that pods that do not answer keep nobody else waiting. A managed instance is one with the label `nanaki.jkratz55.github.io/instance`.
 
 **What triggers a check.** The Agent does not watch Secrets (§11.10), so a renewal has to be noticed another way. There are two triggers, and either is sufficient:
 
@@ -3026,10 +3032,10 @@ Dragonfly does not pick up a renewed certificate by itself. For **managed** Drag
 
 1. Read `Secret/<tlsSecretRef.name>` with a single `get` and compute the SHA-256 of `tls.crt`. Also parse the leaf certificate's `NotAfter` for the instance's `certificate_not_after` when no `Certificate` provides it, and take `ca.crt` for `ca_pem` (§11.5.2).
 2. Compare with `metadata.annotations["nanaki.jkratz55.github.io/tls-reloaded-hash"]` on the `Dragonfly` resource. Equal: done.
-3. Annotation absent (a new instance whose pods started with this certificate): write the hash and stop. No reload is needed.
-4. Different: wait until 120 seconds have passed since the difference was first seen, because the kubelet needs time to project the new Secret into the running pods. The "first seen" time is held in memory; after an Agent restart the wait simply starts again.
+3. Annotation absent: treated like a different one. The pods of a new instance started with this certificate, but nobody can tell a new instance from one whose certificate was renewed while the Agent was away, and to reload the same certificate does no harm.
+4. Different: wait until 120 seconds have passed since the difference was first seen, because the kubelet needs time to project the new Secret into the running pods. The "first seen" time is held in memory, and starts again if the certificate changes once more; after an Agent restart the wait simply starts again.
 5. Run `CONFIG SET tls true` on **every** pod of the instance through the admin port.
-6. **Only if every pod succeeded**, merge-patch the annotation to the new hash. (A metadata-only annotation does not trigger an operator rollout.) If any pod failed, the annotation is left unchanged, a warning is logged with the failing pods, and the next trigger retries all pods; the command is idempotent.
+6. **Only if every pod succeeded**, merge-patch the annotation to the new hash. (A metadata-only annotation does not trigger an operator rollout.) If any pod failed, the annotation is left unchanged, a warning is logged with the failing pods, and the next trigger retries all pods; the command is idempotent. Pods without an address and pods that are being deleted are left out: they read the present files when they start, or never.
 
 After a successful reload the Agent rebuilds the instance message, so `certificate_not_after` in the Portal reflects the renewed certificate.
 
@@ -4059,7 +4065,7 @@ Migration `0002_seed_config_keys.sql` inserts the seed rows of §6.8.
 
 Migration `0003_seed_versions.sql` inserts the initial version catalog. Redis is seeded with 8.x only (§22.1 item 3); admins can add, deprecate or disable versions afterwards.
 
-Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, and `0005_change_request_conflicts.sql` adds `change_requests.conflicts`.
+Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, `0005_change_request_conflicts.sql` adds `change_requests.conflicts`, `0006_fleet_head.sql` adds `git_state.head`, and `0007_sealed_results.sql` adds the partial index `operations_sealed_idx`.
 
 | Engine | Version | Image | Default | Counts toward vCPU limit |
 |---|---|---|---|---|
@@ -4402,7 +4408,7 @@ Package `internal/portal/operations`.
 4. Insert the row with `status = queued` and `deadline = now() + default` (§6.11). A unique-index violation on `operations_one_mutating_per_instance` → `409 operation_in_progress`.
 5. Write the audit row. `NOTIFY nanaki_ops` with the cluster ID.
 
-**Kinds that do not exist yet** (rotation until WP-52) are refused with `422` on the field `kind`. A parameter that does not belong to the kind of operation or diagnostic is refused too, rather than ignored. The rules for the parameters of diagnostics are in `internal/engine/diagnostic_params.go`, which the Portal and the Agent share.
+A parameter that does not belong to the kind of operation or diagnostic is refused too, rather than ignored. The rules for the parameters of diagnostics are in `internal/engine/diagnostic_params.go`, which the Portal and the Agent share.
 
 **Dispatch.** Each session of the hub hands out the operations of its own cluster, in the goroutine that also handles the Agent's messages. It looks for them when it begins, when `NOTIFY nanaki_ops` names its cluster (or none, after the listener was away), and every 2 seconds. In one statement (`ClaimOperations`) it locks the `clusters` row `FOR SHARE`, checks that its `connection_id` is still the present one, takes the 10 oldest `queued` operations before their deadline with `FOR UPDATE SKIP LOCKED`, and sets `status = 'dispatched'`, `dispatched_by`, `agent_session_id` and `dispatched_at`. If it finds 10 it looks again at once.
 
@@ -4431,7 +4437,7 @@ A result that the database does not work for ends the session, so that the Agent
 2. Generate an X25519 key pair (`box.GenerateKey`). Create a `reveal_credentials` operation with `params.recipientPublicKey` = base64 of the public key and a 15-second deadline.
 3. Wait for the operation to finish (subscribed to `operation.updated` through the event broker; no polling). Timeout → `504 operation_timed_out`.
 4. If the operation failed, map the Agent's error code to a response (table below) and stop.
-5. Atomically read and clear `sealed_result`. Open it with `box.OpenAnonymous`. Discard the private key.
+5. Atomically read and clear `sealed_result` (`TakeSealedResult`; it is stored for this kind of operation only, and only if it succeeded). Open it with `box.OpenAnonymous`. Discard the private key.
 6. Respond `200` with `{"username", "password", "passwordVersion"}` and headers `Cache-Control: no-store`, `Pragma: no-cache`.
 
 | Situation | Response |
@@ -4443,6 +4449,8 @@ A result that the database does not work for ends the session, so that the Agent
 | No result within the deadline | `504 operation_timed_out` |
 
 The audit row written in step 1 is on the pool, not in a transaction, and is updated with the outcome afterwards, so that a failed or abandoned attempt is still on record (§13.14).
+
+A reveal leaves three audit rows: `credentials.reveal` with the user and the outcome, `operation.reveal_credentials` for the request to the Agent, and the end of that operation. What shows people the activity of an instance (WP-53) shows the first only. `POST /instances/{id}/operations` does not accept this kind.
 
 The plaintext exists only in the Agent's memory, in the handling replica's memory, and in the TLS-protected HTTP response. It is never logged, never audited, never stored.
 
@@ -5631,7 +5639,8 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `portal/instances` | `DeriveStatus` rows of §6.9; spec building from create and update bodies; diff computation |
 | `portal/gitops` | Worker handlers per status with fake `Repo` and `PullRequests`: happy paths for both policies, external merge, external decline, conflict retry, veto, transient error backoff, idempotent re-push; indexer rules of §10.6 |
 | `portal/gitops/bitbucketdc` | Request and response shapes against an `httptest` server using fixture JSON; mergeability fallback when `canMerge` is absent; a stale version is retried on decline but not on merge; 429 backoff; webhook signature verification (valid, invalid, missing) |
-| `portal/operations` | Reveal seal/open round trip; `sealed_result` cleared after read; dispatch claim semantics |
+| `sealing` | Round trip; wrong key; changed box; nothing readable in errors |
+| `portal/operations` | `sealed_result` cleared after read and after 60 seconds; dispatch claim semantics |
 | `portal/catalog`, `portal/teams` | Every rule of §14.8 and §14.9.1; one default version per engine and one remaining owner under concurrent requests; a change that changes nothing writes no audit row; no token in the audit log |
 | `portal/catalogfile` | Export → import → export is identical, also over differing defaults; importing twice changes nothing; every problem of a file is reported and nothing is applied |
 | `portal/auth` | `returnTo` validation; session expiry rules; CSRF enforcement; user resolution steps |

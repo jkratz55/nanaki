@@ -21,6 +21,8 @@ type Params struct {
 	DB         *int              `json:"db,omitempty"`
 	Diagnostic engine.Diagnostic `json:"diagnostic,omitempty"`
 	engine.DiagnosticParams
+	// RecipientPublicKey is what the Agent seals credentials with. The Portal sets it.
+	RecipientPublicKey []byte `json:"recipientPublicKey,omitempty"`
 }
 
 // encode returns the parameters as JSON, if they are possible for the kind of operation.
@@ -35,8 +37,7 @@ func (p Params) encode(kind engine.Operation) ([]byte, error) {
 	}
 	var wrong []instancespec.FieldError
 	for _, name := range slices.Sorted(maps.Keys(given)) {
-		isOfFlush := name == "db"
-		if isOfFlush && kind != engine.OperationFlush || !isOfFlush && kind != engine.OperationDiagnostic {
+		if kind != kindOf(name) {
 			wrong = append(wrong, instancespec.FieldError{
 				Field: "params." + name, Code: problem.FieldInvalid, Message: "does not apply to this kind of operation",
 			})
@@ -54,6 +55,18 @@ func (p Params) encode(kind engine.Operation) ([]byte, error) {
 	return document, nil
 }
 
+// kindOf returns the kind of operation that a parameter is for.
+func kindOf(param string) engine.Operation {
+	switch param {
+	case "db":
+		return engine.OperationFlush
+	case "recipientPublicKey":
+		return engine.OperationRevealCredentials
+	default:
+		return engine.OperationDiagnostic
+	}
+}
+
 func (p Params) checkDiagnostic() []instancespec.FieldError {
 	if p.Diagnostic == "" {
 		return []instancespec.FieldError{{Field: "params.diagnostic", Code: problem.FieldRequired, Message: "is required"}}
@@ -69,12 +82,8 @@ func (p Params) checkDiagnostic() []instancespec.FieldError {
 	return wrong
 }
 
-// newDiagnosticCommand returns the command for the encoded parameters of a diagnostic.
-func newDiagnosticCommand(encoded []byte) (*agentpb.DiagnosticCommand, error) {
-	var p Params
-	if err := json.Unmarshal(encoded, &p); err != nil {
-		return nil, err
-	}
+// newDiagnosticCommand returns the command for the parameters of a diagnostic.
+func newDiagnosticCommand(p Params) (*agentpb.DiagnosticCommand, error) {
 	others := p.DiagnosticParams
 	others.Pod = "" // It has a field of its own.
 	document, err := json.Marshal(others)

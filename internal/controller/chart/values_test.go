@@ -51,8 +51,10 @@ func assertKnown(t *testing.T, path string, built, defaults map[string]any) {
 		}
 		child, isMap := value.(map[string]any)
 		standardChild, standardIsMap := standard.(map[string]any)
-		// Empty defaults are free-form, as are the settings of redis.conf.
-		if isMap && standardIsMap && len(standardChild) > 0 && here != ".redis.config" {
+		// Empty defaults are free-form, as are the settings of redis.conf and what the chart
+		// copies into the Deployment.
+		isFreeForm := len(standardChild) == 0 || here == ".redis.config" || here == ".haproxy.deploymentStrategy"
+		if isMap && standardIsMap && !isFreeForm {
 			assertKnown(t, here, child, standardChild)
 		}
 	}
@@ -91,6 +93,20 @@ func TestBuildValues_LeavesOutWhatIsNotSet(t *testing.T) {
 	assert.NotContains(t, built["haproxy"], "tls")
 	assert.Equal(t, int64(3), built["haproxy"].(values)["replicas"])
 	assert.Equal(t, values{naming.AnnotationCredentialsVersion: "3"}, built["redis"].(values)["podAnnotations"])
+}
+
+// With one pod per node, a pod too many may never find a node.
+func TestBuildValues_ReplacesProxiesInPlaceIfEachNeedsANode(t *testing.T) {
+	in := everything()
+	in.Config.Proxy.HardAntiAffinity = true
+	built, err := BuildValues(in)
+	require.NoError(t, err)
+	assert.Equal(t, values{"type": "RollingUpdate", "rollingUpdate": values{"maxSurge": int64(0), "maxUnavailable": int64(1)}},
+		built["haproxy"].(values)["deploymentStrategy"])
+	in.Config.Proxy.HardAntiAffinity = false
+	built, err = BuildValues(in)
+	require.NoError(t, err)
+	assert.NotContains(t, built["haproxy"], "deploymentStrategy")
 }
 
 // maxmemory 0 would mean no limit at all.

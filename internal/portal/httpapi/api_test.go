@@ -12,6 +12,7 @@ import (
 	"github.com/jkratz55/nanaki/api/openapi"
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
+	"github.com/jkratz55/nanaki/internal/sealing"
 )
 
 // operationIDs returns the IDs of all operations of the contract for which there are
@@ -76,6 +77,15 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	}
 	ok(http.MethodPut, instance+"/assignment", object{"teamId": team, "costCenterId": nil}, http.StatusOK)
 	r.execute(t, `UPDATE clusters SET connected = true`)
+	startAgent(t, r, cluster).answer = func(command *agentpb.Command) *agentpb.CommandResult {
+		if command.GetReveal() == nil {
+			return nil
+		}
+		sealed, err := sealing.Credentials{Username: "default"}.Seal(command.GetReveal().GetRecipientPublicKey())
+		assert.NoError(t, err)
+		return &agentpb.CommandResult{Status: agentpb.CommandResult_STATUS_SUCCEEDED, Sealed: sealed}
+	}
+	ok(http.MethodPost, instance+"/credentials/reveal", nil, http.StatusOK)
 	var operation apigen.Operation
 	require.Equal(t, http.StatusAccepted, r.call(t, administrator, http.MethodPost, instance+"/operations", object{"kind": "restart", "confirmName": "cache"}, &operation).status)
 	ok(http.MethodGet, instance+"/operations", nil, http.StatusOK)

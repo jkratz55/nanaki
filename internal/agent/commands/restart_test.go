@@ -45,9 +45,11 @@ func (r *restartTest) begin(t *testing.T, kind agentpb.ResourceKind, name string
 	go func() {
 		restarter := &restarter{kubernetes: r.Client, interval: 20 * time.Millisecond}
 		var err error
-		r.result, err = restarter.execute(t.Context(), work{
+		var output output
+		output, err = restarter.execute(t.Context(), work{
 			command: &agentpb.Command{Target: r.ref}, logger: zap.NewNop(), report: func(progress string) { r.progress <- progress },
 		})
+		r.result = output.content
 		r.done <- err
 	}()
 }

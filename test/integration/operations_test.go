@@ -24,6 +24,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
 	"github.com/jkratz55/nanaki/internal/portal/operations"
+	"github.com/jkratz55/nanaki/internal/sealing"
 	"github.com/jkratz55/nanaki/internal/testutil/enginetest"
 	"github.com/jkratz55/nanaki/internal/testutil/kubetest"
 )
@@ -141,6 +142,46 @@ func TestOperations_Diagnostic(t *testing.T) {
 		Diagnostic: engine.DiagnosticConfig, DiagnosticParams: engine.DiagnosticParams{Pod: "somebody-elses-server-0"},
 	}})
 	assert.Equal(t, "invalid_argument", *o.await(t, id, operations.StatusFailed).ErrorCode)
+}
+
+// The password gets from the Secret to whoever has asked for it, and nowhere else.
+func TestOperations_Reveal(t *testing.T) {
+	o := newOperationsTest(t)
+	startInventory(t, o.cluster, o.address, o.tokenFile, "", false)
+	keys, err := sealing.NewKeyPair()
+	require.NoError(t, err)
+	id := o.create(t, operations.Request{Kind: engine.OperationRevealCredentials, Params: operations.Params{RecipientPublicKey: keys.PublicKey()}})
+	operation := o.await(t, id, operations.StatusSucceeded)
+	assert.NotContains(t, fmt.Sprintf("%s %s", operation.Result, operation.SealedResult), password)
+	sealed, err := o.store.TakeSealedResult(t.Context(), id)
+	require.NoError(t, err)
+	revealed, err := keys.Open(sealed)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"default", password}, []string{revealed.Username, revealed.Password.Reveal()})
+}
+
+func TestOperations_Rotate(t *testing.T) {
+	o := newOperationsTest(t)
+	credential := &v1alpha1.InstanceCredential{
+		ObjectMeta: metav1.ObjectMeta{Namespace: o.instance.Namespace, Name: o.instance.Name},
+		Spec:       v1alpha1.InstanceCredentialSpec{Engine: "redis", InstanceName: o.instance.Name},
+	}
+	require.NoError(t, o.kube.Create(t.Context(), credential))
+	startInventory(t, o.cluster, o.address, o.tokenFile, "", false)
+	o.create(t, operations.Request{Kind: engine.OperationDiagnostic, Params: operations.Params{Diagnostic: engine.DiagnosticEvents}})
+	dbtest.Execute(t, o.store, `UPDATE instances SET managed = true`) // as if the Portal had created it
+	id := o.create(t, operations.Request{Kind: engine.OperationRotateCredentials})
+	// The test plays the part of the Controller.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		require.NoError(c, o.kube.Get(t.Context(), client.ObjectKeyFromObject(credential), credential))
+		require.NotEmpty(c, credential.Annotations[naming.AnnotationRotateRequestedAt])
+	}, patience, 25*time.Millisecond)
+	o.await(t, id, operations.StatusRunning)
+	credential.Status = v1alpha1.InstanceCredentialStatus{
+		PasswordVersion: 2, AcceptedVersion: 2, ObservedRotationRequest: credential.Annotations[naming.AnnotationRotateRequestedAt],
+	}
+	require.NoError(t, o.kube.Status().Update(t.Context(), credential))
+	assert.JSONEq(t, `{"passwordVersion": 2, "finalizeAfter": null, "keyVaultSynced": false}`, string(o.await(t, id, operations.StatusSucceeded).Result))
 }
 
 // The Agent finishes a command while it is connected to another replica than the one that

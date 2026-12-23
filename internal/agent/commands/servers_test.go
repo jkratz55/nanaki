@@ -19,12 +19,18 @@ import (
 const testMaster = "orders-server-1"
 
 type fakeResolver struct {
-	access access.Access
-	err    error
+	access   access.Access
+	password secret.Value
+	version  int64
+	err      error
 }
 
 func (r *fakeResolver) Resolve(context.Context, *agentpb.Instance) (access.Access, error) {
 	return r.access, r.err
+}
+
+func (r *fakeResolver) Password(context.Context, *agentpb.Instance) (secret.Value, int64, error) {
+	return r.password, r.version, r.err
 }
 
 // newTestServers returns the servers of an instance whose master has the address.
