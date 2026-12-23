@@ -130,7 +130,7 @@ func (i *ingester) withCluster(ctx context.Context, change func(ctx context.Cont
 	return i.store.WithTx(ctx, func(tx *db.Tx) error {
 		_, err := tx.LockConnection(ctx, dbgen.LockConnectionParams{ID: i.agent.clusterID, ConnectionID: i.connectionID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return endSuperseded
+			return i.agent.whyReplaced(ctx, tx)
 		}
 		if err != nil {
 			return err

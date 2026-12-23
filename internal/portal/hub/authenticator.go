@@ -13,6 +13,7 @@ import (
 
 	"github.com/jkratz55/nanaki/internal/portal/catalog"
 	"github.com/jkratz55/nanaki/internal/portal/db"
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/secret"
 )
 
@@ -28,6 +29,19 @@ type agent struct {
 	clusterID   string
 	clusterName string
 	tokenID     string
+}
+
+// whyReplaced returns why a connection of the agent is no longer the cluster's current one.
+// Usually there is a newer one, but the cluster may also have been deleted a moment ago.
+func (a agent) whyReplaced(ctx context.Context, tx *db.Tx) error {
+	_, err := tx.IsClusterConnected(ctx, dbgen.IsClusterConnectedParams{ID: a.clusterID, TokenID: a.tokenID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return endRevoked
+	}
+	if err != nil {
+		return err
+	}
+	return endSuperseded
 }
 
 // authenticator finds out which cluster a token belongs to (SPEC §13.7.1).

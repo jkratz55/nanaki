@@ -206,6 +206,42 @@ func TestSession_EndsWhenItsClusterIsDeleted(t *testing.T) {
 	a.requireEnd(t, codes.Unauthenticated, agentpb.Goodbye_REASON_TOKEN_REVOKED)
 }
 
+func TestSession_EndsWhenItsClusterIsDeletedWhileItIsChecked(t *testing.T) {
+	store := dbtest.NewStore(t)
+	cluster := newCluster(t, store, "prod-east")
+	a := cluster.connect(t, startReplica(t, store, replicaOptions{deaf: true}))
+	require.NoError(t, store.WithTx(t.Context(), func(tx *db.Tx) error {
+		if err := catalog.DeleteCluster(t.Context(), tx, audit.Source{}, cluster.id); err != nil {
+			return err
+		}
+		// The check still sees the cluster, and then waits for this transaction.
+		a.beat(t)
+		require.Eventually(t, func() bool {
+			connection, err := store.Connect(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = connection.Close(t.Context()) }()
+			var isWaiting bool
+			require.NoError(t, connection.QueryRow(t.Context(),
+				`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&isWaiting))
+			return isWaiting
+		}, 10*time.Second, 10*time.Millisecond)
+		return nil
+	}))
+	require.NotNil(t, a.receive(t).GetHeartbeatAck()) // It is sent before the check.
+	a.requireEnd(t, codes.Unauthenticated, agentpb.Goodbye_REASON_TOKEN_REVOKED)
+}
+
+func TestSession_EndsWhenItReportsAboutADeletedCluster(t *testing.T) {
+	store := dbtest.NewStore(t)
+	cluster := newCluster(t, store, "prod-east")
+	a := cluster.connect(t, startReplica(t, store, replicaOptions{deaf: true}))
+	require.NoError(t, store.WithTx(t.Context(), func(tx *db.Tx) error {
+		return catalog.DeleteCluster(t.Context(), tx, audit.Source{}, cluster.id)
+	}))
+	a.send(t, newUpdate("orders", ""))
+	a.requireEnd(t, codes.Unauthenticated, agentpb.Goodbye_REASON_TOKEN_REVOKED)
+}
+
 func TestSession_SurvivesWithoutTheDatabase(t *testing.T) {
 	url := dbtest.NewDatabase(t)
 	store := dbtest.OpenStore(t, url)

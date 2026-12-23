@@ -352,7 +352,7 @@ func (s *session) check(ctx context.Context) error {
 			return err
 		}
 		if recorded == 0 {
-			return endSuperseded
+			return s.agent.whyReplaced(ctx, tx)
 		}
 		if err := tx.TouchClusterToken(ctx, s.agent.tokenID); err != nil {
 			return err
