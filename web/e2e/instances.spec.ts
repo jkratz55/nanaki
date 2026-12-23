@@ -48,6 +48,60 @@ test('a developer provisions Redis and watches it become ready', async () => {
   await expect(developer.getByRole('region', { name: 'Provisioning' })).toBeHidden();
 });
 
+test('a developer reveals the password', async () => {
+  const credentials = developer.getByRole('region', { name: 'Credentials' });
+  await credentials.getByRole('button', { name: 'Show password' }).click();
+  await expect(credentials.getByRole('textbox', { name: 'Password' })).toHaveValue(/^\w{20,}$/);
+  await credentials.getByRole('button', { name: 'Hide password' }).click();
+  await expect(credentials.getByRole('textbox', { name: 'Password' })).toHaveValue(/^•+$/);
+});
+
+test('a developer looks into the instance', async () => {
+  await developer.getByRole('tab', { name: 'Diagnostics' }).click();
+  await developer.getByRole('button', { name: 'Ping' }).click();
+  await developer.getByRole('button', { name: 'Run' }).click();
+  const result = developer.getByRole('region', { name: 'Result' });
+  await expect(result.getByRole('row', { name: /master Answers/ })).toHaveCount(1);
+  await expect(result.getByRole('row', { name: /replica Answers/ })).toHaveCount(2);
+});
+
+test('a developer sees how the instance has been doing', async () => {
+  await developer.getByRole('tab', { name: 'Metrics' }).click();
+  const memory = developer.getByRole('figure', { name: 'Memory' });
+  // The Agent measures every 30 seconds, and the page asks as often.
+  await expect(memory).toBeVisible({ timeout: 2 * minute });
+  await expect(memory.getByText('Limit for data')).toBeVisible();
+});
+
+test('a developer empties the instance', async () => {
+  await developer.getByRole('button', { name: 'Flush' }).click();
+  const dialog = developer.getByRole('dialog', { name: `Flush ${name}?` });
+  await dialog.getByRole('textbox', { name: `Type ${name} to confirm` }).fill(name);
+  await dialog.getByRole('button', { name: 'Flush all databases' }).click();
+  const progress = developer.getByRole('dialog', { name: `Flush of ${name}` });
+  await expect(progress.getByText(/^All databases are empty\./)).toBeVisible();
+  await progress.getByRole('button', { name: 'Close' }).click();
+});
+
+test('a restart goes on without its window, and everybody can see it', async () => {
+  await developer.getByRole('button', { name: 'Restart' }).click();
+  const dialog = developer.getByRole('dialog', { name: `Restart ${name}?` });
+  await dialog.getByRole('button', { name: 'Restart' }).click();
+  const progress = developer.getByRole('dialog', { name: `Restart of ${name}` });
+  await expect(progress.getByText('Running')).toBeVisible();
+  await progress.getByRole('button', { name: 'Close' }).click();
+  await expect(progress).toBeHidden();
+  await expect(developer.getByRole('button', { name: 'Flush' })).toBeDisabled();
+
+  await administrator.goto(developer.url());
+  await administrator.getByRole('button', { name: 'Restart in progress' }).click();
+  const watched = administrator.getByRole('dialog', { name: `Restart of ${name}` });
+  await expect(watched.getByText(/^3 pods replaced in/)).toBeVisible({ timeout: 8 * minute });
+  await watched.getByRole('button', { name: 'Close' }).click();
+  await expect(developer.getByRole('button', { name: 'Restart', exact: true })).toBeEnabled();
+  await expect(status(developer)).toHaveText('Ready', { timeout: minute });
+});
+
 test('a change waits for the approval of an administrator and is then applied', async () => {
   await setMergePolicy(administrator, 'approval');
   await developer.reload();

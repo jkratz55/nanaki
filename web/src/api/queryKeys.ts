@@ -1,4 +1,9 @@
-import type { ListChangeRequestsData, ListInstancesData } from './generated';
+import type {
+  GetInstanceMetricsData,
+  ListChangeRequestsData,
+  ListInstanceOperationsData,
+  ListInstancesData,
+} from './generated';
 
 /**
  * The keys of everything in the query cache. What belongs together has the same beginning, so
@@ -6,6 +11,7 @@ import type { ListChangeRequestsData, ListInstancesData } from './generated';
  */
 export const queryKeys = {
   session: ['session'],
+  capabilities: ['capabilities'],
   instances: {
     all: ['instances'],
     lists: ['instances', 'list'],
@@ -16,6 +22,12 @@ export const queryKeys = {
     activities: ['instances', 'activity'],
     activity: (id: string, page: number) => ['instances', 'activity', id, page],
   },
+  /** Not below `instances`: no event tells about new measurements. */
+  metrics: (instanceId: string, query: GetInstanceMetricsData['query']) => [
+    'metrics',
+    instanceId,
+    query,
+  ],
   /** What the Portal would say to a request. The key is the request itself. */
   validations: (request: unknown) => ['validations', request],
   catalog: {
@@ -36,6 +48,12 @@ export const queryKeys = {
   operations: {
     all: ['operations'],
     lists: ['operations', 'list'],
+    list: (instanceId: string, query: ListInstanceOperationsData['query']) => [
+      'operations',
+      'list',
+      instanceId,
+      query,
+    ],
     detail: (id: string) => ['operations', 'detail', id],
   },
   clusters: {

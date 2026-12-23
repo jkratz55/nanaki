@@ -5049,8 +5049,10 @@ web/src/
 │   ├── client.ts                Fetch configuration: credentials, CSRF header, error mapping
 │   ├── ApiError.ts              Every request that fails throws one
 │   ├── queryKeys.ts             Central query-key factory
+│   ├── eventStream.ts           Whether the Portal reports changes at the moment
 │   ├── catalogQueries.ts        What can be chosen from, for useQuery and useQueries
-│   └── hooks/                   useEnvironments.ts, useTeams.ts: queries that several features need
+│   └── hooks/                   useEnvironments.ts, useTeams.ts, useCapabilities.ts: queries that several
+│                                features need
 ├── features/
 │   ├── instances/
 │   │   ├── list/                InstancesPage.tsx, InstancesTable.tsx, InstanceFilters.tsx, NoInstances.tsx,
@@ -5065,12 +5067,16 @@ web/src/
 │   │   │                        Configuration,Activity}Tab.tsx, InstanceBanners.tsx, StatusCard.tsx,
 │   │   │                        ProvisioningCard.tsx, ConnectionCard.tsx, CredentialsCard.tsx,
 │   │   │                        ResourcesCard.tsx, TopologyCard.tsx, InstanceMenu.tsx,
-│   │   │                        DeleteInstanceDialog.tsx
+│   │   │                        DeleteInstanceDialog.tsx, metrics/ (charts.ts, ranges.ts, MetricCard.tsx)
 │   │   ├── edit/                EditButton.tsx, EditInstanceDialog.tsx, EditInstanceForm.tsx, Consequences.tsx
 │   │   └── hooks/               useInstance.ts, useInstances.ts, useCreation.ts, useInstanceMetrics.ts, ...
-│   ├── operations/              RestartDialog.tsx, FlushDialog.tsx, RotateDialog.tsx, OperationProgress.tsx,
-│   │                            diagnostics/{InfoView,SlowlogView,LatencyView,MemoryView,ClientsView,
-│   │                            ConfigView,SentinelView,PingView,EventsView,LogsView}.tsx
+│   ├── operations/              OperationActions.tsx (Restart and Flush), RestartDialog.tsx, FlushDialog.tsx,
+│   │   │                        RotateDialog.tsx, StartOperationDialog.tsx (what the three share),
+│   │   │                        ActiveOperationButton.tsx, OperationDialog.tsx, OperationProgress.tsx,
+│   │   │                        hooks/{useStartOperation,useOperation,useDiagnosticHistory}.ts
+│   │   └── diagnostics/         Diagnostics.tsx, DiagnosticList.tsx, DiagnosticForm.tsx, diagnosticParams.ts,
+│   │                            DiagnosticOutcome.tsx, HistoryDrawer.tsx, {Info,Slowlog,Latency,Memory,
+│   │                            Clients,Config,Sentinel,Ping,Events,Logs}View.tsx
 │   ├── changes/                 ChangeRequestsPage.tsx, ChangeRequestPage.tsx, SpecDiff.tsx, ApprovalActions.tsx,
 │   │                            changesView.ts (what the address says about the list), changeSteps.ts,
 │   │                            ChangeDecision.tsx (approve or reject, for the instance's page)
@@ -5122,8 +5128,10 @@ export const theme = createTheme({
 | `text.primary` | `#14171F` | `#ECEEF2` |
 | `text.secondary` | `#565D6B` | `#A4ABB8` |
 | `divider` | `rgba(15,17,21,0.10)` | `rgba(255,255,255,0.10)` |
+| `chart.first` | `#3D5AFE` | `#6E84F5` |
+| `chart.second` | `#00897B` | `#26A69A` |
 
-MUI's own status colours are too light to read as text on white. `theme.test.ts` checks that every colour that is used for text has a contrast of at least 4.5 on both backgrounds. `contrastThreshold` is 4.5 as well, so MUI chooses readable text for filled buttons and alerts.
+MUI's own status colours are too light to read as text on white. `theme.test.ts` checks that every colour that is used for text has a contrast of at least 4.5 on both backgrounds. `contrastThreshold` is 4.5 as well, so MUI chooses readable text for filled buttons and alerts. The two chart colours can be told apart with any kind of colour vision; next to every line there is its name, and a limit is a dashed grey line.
 
 - Fonts: `@fontsource-variable/inter` for UI text, `@fontsource-variable/jetbrains-mono` for hosts, ports, commands and code (self-hosted; the CSP forbids external fonts).
 - Type scale: page title `h5` 600; card title `subtitle1` 600; body `body2`; table cells `body2`; captions `caption` with `text.secondary`.
@@ -5182,7 +5190,7 @@ Navigation drawer (permanent ≥ `lg`, temporary below): **Instances**, **Change
 | `SecretField` | Masked value with reveal, copy and auto-hide after 30 seconds |
 | `CopyButton` | Copies a text, for `CopyField`, `SecretField` and `CodeBlock` |
 | `ConfirmDialog` | Simple confirmation. It cannot be closed or confirmed twice while the action is running |
-| `TypedConfirmDialog` | Destructive confirmation: the action button is enabled only when the user types the instance name |
+| `TypedConfirmDialog` | Confirmation of something serious: the action button is enabled only when the user types the instance name |
 | `DetailCard` | A titled part of a detail page |
 | `KeyValueGrid` | Definition-list layout for detail cards |
 | `EnvironmentChip` | The environment's display name; production is filled and says "PROD" |
@@ -5193,9 +5201,9 @@ Navigation drawer (permanent ≥ `lg`, temporary below): **Instances**, **Change
 | `ErrorState` | What went wrong and a "Try again" button. For a 5xx it includes the request ID |
 | `QueryBoundary` | Renders loading skeleton, error state with retry, or children for a query. If a refresh fails, it keeps showing what was loaded before, unless the answer is 403 or 404 |
 | `LoadingPage` | Fills the window until the session is known |
-| `CodeBlock` | Monospace block with copy, optional wrapping |
+| `CodeBlock` | Monospace block with copy, optional wrapping. Prose, such as what the doctors of Redis write, is wrapped from the start |
 | `DataTable` | Thin wrapper over the community `DataGrid` configured for server-side pagination and sorting. The grid must get the same `sortModel` object until the order changes: it goes to the first page for every new one, which would happen at every live update |
-| `TimeSeriesChart` | Wrapper over MUI X `LineChart` with shared axis formatting, null gaps and a common tooltip |
+| `TimeSeriesChart` | Wrapper over MUI X `LineChart` with shared axis formatting, null gaps and a common tooltip. An axis for bytes has its lines at powers of two, one for a number of things at whole numbers. A measurement without neighbours is a dot, because a line needs two points. Times are in UTC, like everywhere in the UI, and a range longer than a day has one label per day |
 | `useNotify` + `Notifier` | Snackbar queue for success and error toasts |
 
 ### 15.6 Data-grid constraints
@@ -5243,6 +5251,8 @@ A field shows its error once the user has left it or has submitted the form, not
 
 **Header**: engine icon, name, `StatusChip`, `StaleBadge`, environment chip, team, `ManagedBadge`. Actions on the right, each shown only when `permissions` allows: **Restart**, **Flush**, **Edit** (managed), overflow menu ("More actions") with **Rotate password** (managed), **Open in Grafana** (when linked), **Delete** (managed). Edit and Delete are disabled, and say why, while another change is not merged: until then the server refuses a second one (§14.4).
 
+While a restart, flush or rotation is in progress, the other two are disabled as well: the Portal would refuse them (§6.11).
+
 **Banners** (below the header, most important first, at most two shown):
 
 - Open change request: its type and status, a link to it, the PR link, and for admins the Approve/Reject buttons.
@@ -5262,9 +5272,9 @@ A field shows its error once the user has left it or has submitted the form, not
 - **Resources card**: version, memory per pod, replicas, storage, shards, snapshot schedule and tiering (Dragonfly), and where the instance belongs: cluster, namespace, cost center. `maxmemory` is not shown: it depends on the environment's settings, which the API does not return with an instance.
 
 *Metrics*
-- Range toggle (1h, 6h, 24h, 7d; in the URL). Auto-refresh every 30 seconds for 1h, every 5 minutes otherwise.
+- Range toggle (1h, 6h, 24h, 7d; `range` in the URL). Auto-refresh every 30 seconds for 1h, every 5 minutes otherwise.
 - A responsive grid of `TimeSeriesChart`s: Memory (used, RSS, limit line), Operations per second, Connected clients, Hit rate (%), Keys, Evictions and expirations per second, Network in/out, CPU cores used, Replication lag (bytes), Rejected connections per second. Gaps are shown as gaps. Unreachability is shown by a dedicated **Availability** chart at the top of the grid: a step line of the `reachable` series (0 to 100 %) on the same time axis. The community `LineChart` has no built-in shaded reference area, and a separate chart conveys the same information without custom SVG overlays.
-- "Open in Grafana" when linked. Empty state for instances with no samples yet.
+- "Open in Grafana" when linked. Empty state for instances with no samples yet. Only complete steps are shown (§13.9), so for a long range it says how long a new instance is missing.
 
 *Diagnostics*
 - A vertical list of diagnostic kinds supported for this instance (from `/capabilities`); unsupported ones are hidden, except Latency on Dragonfly, which is shown disabled with the explanation from §6.11.
@@ -5279,7 +5289,8 @@ A field shows its error once the user has left it or has submitted the form, not
   - *Ping*: per-pod reachability and latency.
   - *Events*: table with type, reason, object, message, count, last seen; warnings highlighted.
   - *Logs*: monospace viewer with wrap toggle, copy, download; a note when truncated.
-- Results are kept for the session in the query cache keyed by operation ID; a "History" drawer lists recent diagnostic operations for the instance.
+- What an instance, a memory report or a configuration says is sorted by name: the Portal's database (`jsonb`) does not keep the order of the server.
+- The URL names the diagnostic and the operation whose result is shown (`diagnostic`, `operation`), so a result survives a reload and can be sent to a colleague. Results are kept for the session in the query cache keyed by operation ID; a "History" drawer lists the latest 50 diagnostics of the instance, no matter who has run them.
 
 *Configuration* (managed only; for unmanaged instances the tab explains that the instance is read-only here and where its definition lives if known)
 - Read-only rendering of the desired spec, grouped as in the provision form, with an **Edit** button opening `EditInstanceDialog`.
@@ -5293,7 +5304,7 @@ A field shows its error once the user has left it or has submitted the form, not
 
 | Dialog | Content | Confirmation |
 |---|---|---|
-| Restart | What will happen for this engine and replica count (rolling, one failover; or downtime when Dragonfly has one replica) | Simple confirm; typed name in production |
+| Restart | What will happen for this engine and replica count (rolling, one failover; downtime with one replica; and a warning that all data will be lost if that is a Dragonfly instance without a snapshot volume) | Simple confirm; typed name in production |
 | Flush | Scope: all databases, or a database index. Warning that data is permanently removed. | Typed name, always |
 | Rotate password | Engine-specific explanation (§8.9). Redis: both passwords work for the grace period, then pods are replaced and the old one stops working; the grace period is best-effort if a pod restarts during it. Dragonfly: immediate cut-over for new connections. Key Vault note. If the instance is mid-rollout, the dialog says the rotation will start when the rollout finishes. | Typed name |
 | Delete | Data and volumes are destroyed; the name becomes available again; in approval environments the delete needs approval. | Typed name |
@@ -5327,7 +5338,8 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 - **Query keys** come only from `api/queryKeys.ts` (`queryKeys.instances.list(filters)`, `queryKeys.instances.detail(id)`, `queryKeys.changes.detail(id)`, ...).
 - **Defaults**: `staleTime` 30 s, `gcTime` 5 min, `retry` once if there was no answer or a 5xx (anything else would only fail again), `refetchOnWindowFocus` true. Catalog queries use `staleTime` 5 min.
 - **Live updates**: `EventStreamProvider` opens one `EventSource('/api/v1/events')` for the app. On `instance.updated` it invalidates that instance's detail query and all instance list queries; likewise for `change_request.updated`, `operation.updated`, `cluster.updated`. Because instances show their open change and timelines the latest state of changes and operations, `change_request.updated` also invalidates the instance lists, instance details and timelines, and `operation.updated` the instance details and timelines (the events do not name the instance, but only what is on the screen is fetched). `cluster.updated` also invalidates the instance lists and details, which show whether the cluster is connected. On `resync` or on reconnect it invalidates everything. Events within 500 ms are handled together: one change often causes several, and each would cancel the requests of the one before. While the stream is disconnected, the provider invalidates everything that events keep up to date every 15 s, so that no page has to think of it. **A tab that nobody can see sends no requests:** what has changed is only marked as outdated and fetched when the tab becomes visible. Requests count as a use of the session (§13.13). An `EventSource` reconnects by itself when a stream ends, but gives up for good when the answer is an error (`readyState` is `CLOSED`), for example during an outage. The provider then opens a new one after 5 s, doubling up to 60 s. It cannot see the status, so it fetches `/me` at once: if the session has ended, for example because the user signed out in another tab, that answers `401`, which starts the login.
-- **Operations**: after creating one, the UI watches `queryKeys.operations.detail(id)`, refreshed by events, with `GET /operations/{id}?wait=20` as a fallback loop when the stream is down.
+- **Operations**: after creating one, the UI watches `queryKeys.operations.detail(id)`, refreshed by events, with `GET /operations/{id}?wait=20` as a fallback loop when the stream is down. The answer to the creation goes into the cache, but marked as outdated: a short operation may have ended, and its event may have arrived, before that answer.
+- **Metrics** have a key of their own outside `instances`: no event tells about new samples, so they are refreshed by time.
 - **Mutations** invalidate the affected keys on success and show a toast. There are no optimistic updates: state changes here are asynchronous and the server is the authority.
 - **API client** (`api/client.ts`): `credentials: 'same-origin'`; adds `X-CSRF-Token` from the session context on unsafe methods; turns non-2xx responses into `ApiError { status, code, message, fields, requestId }`, with the code `unreachable` if there was no answer and `unexpected` if it was not one of the Portal's, such as a gateway's error page; on `401` triggers the login redirect once.
 - **Secrets**: the reveal response is never placed in a cache. `SecretField` keeps it in its own state for 30 seconds. The mutation that fetches it returns nothing, because TanStack Query remembers the results of mutations too.
@@ -5345,7 +5357,7 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 ### 15.11 Frontend testing
 
 - **Unit and component** (Vitest + Testing Library + MSW): every form (validation, server-error mapping, submit payload), `StatusChip` mapping, `SpecDiff`, `TypedConfirmDialog`, `SecretField` auto-hide, each diagnostics view with fixture results, `EventStreamProvider` invalidation logic.
-- **End to end** (Playwright, run by `make test-ui-e2e` against the local dev stack of §19.6): sign in; provision Redis and reach ready; reveal credentials; run a diagnostic; edit memory and see the change request; approve as admin; restart; delete with typed confirmation. The suite switches the environment's `mergePolicy` as it needs it and restores it afterwards. Each run uses an instance name of its own. What belongs to pages of later work packages (credentials, diagnostics, restart) is added with them, at the latest in WP-72.
+- **End to end** (Playwright, run by `make test-ui-e2e` against the local dev stack of §19.6): sign in; provision Redis and reach ready; reveal credentials; run a diagnostic; edit memory and see the change request; approve as admin; restart; delete with typed confirmation. The suite switches the environment's `mergePolicy` as it needs it and restores it afterwards. Each run uses an instance name of its own. It also empties the instance, watches a restart from the window of a second user, and waits until the charts have something to show.
 - `npm run lint` (ESLint flat config with `typescript-eslint` strict type-checked rules, `react-hooks`, `react-refresh`) and `npm run typecheck` run in `make lint`.
 
 ---

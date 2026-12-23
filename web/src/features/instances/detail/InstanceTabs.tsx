@@ -6,6 +6,8 @@ import { useSearchParams } from 'react-router';
 import type { InstanceDetail } from '@/api/generated';
 import { ActivityTab } from './tabs/ActivityTab';
 import { ConfigurationTab } from './tabs/ConfigurationTab';
+import { DiagnosticsTab } from './tabs/DiagnosticsTab';
+import { MetricsTab } from './tabs/MetricsTab';
 import { OverviewTab } from './tabs/OverviewTab';
 
 interface InstanceTabsProps {
@@ -14,6 +16,8 @@ interface InstanceTabsProps {
 
 const tabs = [
   { value: 'overview', label: 'Overview', Content: OverviewTab },
+  { value: 'metrics', label: 'Metrics', Content: MetricsTab },
+  { value: 'diagnostics', label: 'Diagnostics', Content: DiagnosticsTab },
   { value: 'configuration', label: 'Configuration', Content: ConfigurationTab },
   { value: 'activity', label: 'Activity', Content: ActivityTab },
 ] as const;

@@ -362,7 +362,12 @@ describe('the Edit button', () => {
       http.get('/api/v1/instances/:id', () =>
         HttpResponse.json({
           ...redisInstance,
-          permissions: { ...redisInstance.permissions, update: false, delete: false },
+          permissions: {
+            ...redisInstance.permissions,
+            update: false,
+            delete: false,
+            rotateCredentials: false,
+          },
         }),
       ),
     );

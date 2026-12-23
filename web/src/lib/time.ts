@@ -24,6 +24,16 @@ export function formatRelative(at: string, now: number): string {
   return 'just now';
 }
 
+/** Says how long something took, such as "2 min 22 s". */
+export function formatDuration(milliseconds: number): string {
+  const seconds = Math.floor(Math.max(milliseconds, 0) / second);
+  const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60];
+  if (hours > 0) {
+    return `${hours} h ${minutes} min`;
+  }
+  return minutes > 0 ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
 /** Writes a time as "2026-07-30 14:05:09 UTC", which is the same for everybody. */
 export function formatDateTime(at: string): string {
   return `${new Date(at).toISOString().slice(0, 19).replace('T', ' ')} UTC`;

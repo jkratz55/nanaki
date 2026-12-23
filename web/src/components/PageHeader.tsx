@@ -45,7 +45,7 @@ export function PageHeader({ title, breadcrumbs = [], children, actions }: PageH
           {children}
         </Stack>
         {actions !== undefined && (
-          <Stack direction="row" sx={{ gap: 1 }}>
+          <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
             {actions}
           </Stack>
         )}

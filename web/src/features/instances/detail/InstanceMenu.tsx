@@ -1,33 +1,39 @@
 import { useId, useState } from 'react';
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
 import MoreVert from '@mui/icons-material/MoreVert';
+import KeyOutlined from '@mui/icons-material/KeyOutlined';
 import OpenInNew from '@mui/icons-material/OpenInNew';
 import IconButton from '@mui/material/IconButton';
 import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
-import type { InstanceDetail } from '@/api/generated';
+import type { InstanceDetail, Operation } from '@/api/generated';
+import { operationNames, RotateDialog } from '@/features/operations';
 import { DeleteInstanceDialog } from './DeleteInstanceDialog';
 import { isWaitingToMerge } from './isWaitingToMerge';
 
 interface InstanceMenuProps {
   instance: InstanceDetail;
+  onOperationStarted: (operation: Operation) => void;
 }
 
 /** What is done less often with an instance. */
-export function InstanceMenu({ instance }: InstanceMenuProps) {
+export function InstanceMenu({ instance, onOperationStarted }: InstanceMenuProps) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
-  const { permissions, links } = instance;
+  const [open, setOpen] = useState<'rotate' | 'delete' | null>(null);
+  const { permissions, links, activeOperation } = instance;
   const isWaiting = isWaitingToMerge(instance);
   const close = () => {
     setAnchor(null);
   };
+  const closeDialog = () => {
+    setOpen(null);
+  };
   return (
     <>
-      {(permissions.delete || links.grafana !== null) && (
+      {(permissions.delete || permissions.rotateCredentials || links.grafana !== null) && (
         <IconButton
           aria-label="More actions"
           aria-haspopup="menu"
@@ -40,6 +46,28 @@ export function InstanceMenu({ instance }: InstanceMenuProps) {
         </IconButton>
       )}
       <Menu id={id} anchorEl={anchor} open={anchor !== null} onClose={close}>
+        {permissions.rotateCredentials && (
+          <MenuItem
+            disabled={activeOperation !== null}
+            onClick={() => {
+              close();
+              setOpen('rotate');
+            }}
+          >
+            <ListItemIcon>
+              <KeyOutlined />
+            </ListItemIcon>
+            <ListItemText
+              secondary={
+                activeOperation === null
+                  ? ''
+                  : `${operationNames[activeOperation.kind]} in progress`
+              }
+            >
+              Rotate password
+            </ListItemText>
+          </MenuItem>
+        )}
         {links.grafana !== null && (
           <MenuItem
             component="a"
@@ -59,7 +87,7 @@ export function InstanceMenu({ instance }: InstanceMenuProps) {
             disabled={isWaiting}
             onClick={() => {
               close();
-              setIsDeleting(true);
+              setOpen('delete');
             }}
           >
             <ListItemIcon>
@@ -71,13 +99,13 @@ export function InstanceMenu({ instance }: InstanceMenuProps) {
           </MenuItem>
         )}
       </Menu>
-      <DeleteInstanceDialog
+      <RotateDialog
         instance={instance}
-        isOpen={isDeleting}
-        onClose={() => {
-          setIsDeleting(false);
-        }}
+        isOpen={open === 'rotate'}
+        onClose={closeDialog}
+        onStarted={onOperationStarted}
       />
+      <DeleteInstanceDialog instance={instance} isOpen={open === 'delete'} onClose={closeDialog} />
     </>
   );
 }

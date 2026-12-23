@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDateTime, formatRelative } from './time';
+import { formatDateTime, formatDuration, formatRelative } from './time';
 
 const now = Date.parse('2026-07-30T12:00:00Z');
 
@@ -24,5 +24,20 @@ describe('formatRelative', () => {
 describe('formatDateTime', () => {
   it('writes the time in UTC', () => {
     expect(formatDateTime('2026-07-30T14:05:09.123+04:00')).toBe('2026-07-30 10:05:09 UTC');
+  });
+});
+
+describe('formatDuration', () => {
+  it.each([
+    [-5_000, '0 s'], // The clocks are not exactly the same.
+    [999, '0 s'],
+    [59_999, '59 s'],
+    [60_000, '1 min 0 s'],
+    [142_000, '2 min 22 s'],
+    [3_599_000, '59 min 59 s'],
+    [3_600_000, '1 h 0 min'],
+    [90_061_000, '25 h 1 min'],
+  ])('writes %d ms as "%s"', (milliseconds, expected) => {
+    expect(formatDuration(milliseconds)).toBe(expected);
   });
 });

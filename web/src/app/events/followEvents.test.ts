@@ -1,5 +1,6 @@
 import { QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isEventStreamOpen } from '@/api/eventStream';
 import { queryKeys } from '@/api/queryKeys';
 import { FakeEventSource } from '@/test/FakeEventSource';
 import { followEvents } from './followEvents';
@@ -99,6 +100,17 @@ describe('followEvents', () => {
     expect(queryClient.getQueryState(shown.instanceB)?.isInvalidated).toBe(false);
     FakeEventSource.latest.interrupt();
     expect(await fetchedWithin(60_000)).toEqual([]);
+  });
+
+  it('tells others whether there is a stream', () => {
+    expect(isEventStreamOpen()).toBe(false);
+    FakeEventSource.latest.open();
+    expect(isEventStreamOpen()).toBe(true);
+    FakeEventSource.latest.interrupt();
+    expect(isEventStreamOpen()).toBe(false);
+    FakeEventSource.latest.open();
+    stop();
+    expect(isEventStreamOpen()).toBe(false);
   });
 
   it('does not fetch anything because the stream has begun', async () => {

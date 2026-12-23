@@ -9,11 +9,13 @@ interface CodeBlockProps {
   code: string;
   /** What it is, such as "command". */
   label: string;
+  /** Whether it is prose, of which no line should have to be scrolled. */
+  isProse?: boolean;
 }
 
 /** Commands, manifests or logs, with buttons to copy them and to wrap long lines. */
-export function CodeBlock({ code, label }: CodeBlockProps) {
-  const [isWrapped, setIsWrapped] = useState(false);
+export function CodeBlock({ code, label, isProse = false }: CodeBlockProps) {
+  const [isWrapped, setIsWrapped] = useState(isProse);
   return (
     <Box
       sx={{
@@ -34,6 +36,7 @@ export function CodeBlock({ code, label }: CodeBlockProps) {
         sx={{
           flexGrow: 1,
           minWidth: 0,
+          maxHeight: '60vh',
           m: 0,
           p: 1.5,
           overflow: 'auto',

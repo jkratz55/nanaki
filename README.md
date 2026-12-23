@@ -7,7 +7,7 @@ is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
 WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53 and WP-60 to
-WP-62 of SPEC §21 are done: the foundations, the API contracts, and a Controller
+WP-63 of SPEC §21 are done: the foundations, the API contracts, and a Controller
 that creates, upgrades, resizes, restarts, scales and deletes Redis instances,
 with TLS and network policies, and grows their volumes. It also rotates the
 passwords of Redis and Dragonfly instances and publishes them to Azure Key
@@ -33,7 +33,9 @@ what happened to it, and administrators can search the audit log and see how
 much of the Dragonfly licence is in use. The web UI lists the instances and
 shows how each of them is, how to connect to it and what happened to it.
 Instances can be created, changed and deleted there, and changes followed,
-approved and rejected. Everything else is so far only possible through the API,
+approved and rejected. The web UI also restarts and empties instances, replaces
+their passwords, draws charts of their metrics and shows what the diagnostics
+have found. Teams and administration are so far only possible through the API,
 and the CLI only answers `--version`.
 
 ## Layout

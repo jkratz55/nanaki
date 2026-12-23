@@ -1,5 +1,6 @@
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import type { StreamEvent } from '@/api/generated';
+import { setEventStreamOpen } from '@/api/eventStream';
 import { queryKeys } from '@/api/queryKeys';
 import { invalidate, keysOf, liveKeys, updateEvents } from './invalidation';
 
@@ -48,6 +49,7 @@ export function followEvents(queryClient: QueryClient): () => void {
   const connect = () => {
     source = new EventSource(eventsUrl);
     source.addEventListener('open', () => {
+      setEventStreamOpen(true);
       window.clearInterval(poll);
       poll = undefined;
       retryMs = firstRetryMs;
@@ -57,6 +59,7 @@ export function followEvents(queryClient: QueryClient): () => void {
       hasBeenOpen = true;
     });
     source.addEventListener('error', () => {
+      setEventStreamOpen(false);
       startPolling();
       if (source.readyState !== EventSource.CLOSED) {
         return; // The browser tries again by itself.
@@ -82,6 +85,7 @@ export function followEvents(queryClient: QueryClient): () => void {
   connect();
   return () => {
     source.close();
+    setEventStreamOpen(false);
     window.clearTimeout(retry);
     window.clearTimeout(flush);
     window.clearInterval(poll);

@@ -41,6 +41,13 @@ describe('theme', () => {
     }
   });
 
+  // Lines need less contrast than text (WCAG 2.1, 1.4.11).
+  it.each(schemes)('has visible lines in charts in the $name colour scheme', ({ palette }) => {
+    for (const colour of Object.values(palette.chart)) {
+      expect(contrast(colour, palette.background.paper)).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it('knows the contrast of black and white', () => {
     expect(contrast('#000000', '#FFFFFF')).toBeCloseTo(21);
   });
