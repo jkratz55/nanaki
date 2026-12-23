@@ -2,9 +2,14 @@
 
 # Image of nanaki-portal, which serves the web UI, the REST API and the agent hub.
 # Build it from the repository root with "make docker-portal".
-#
-# The web UI does not exist yet. The package that adds it (WP-60) also adds a
-# Node stage here and builds with "-tags embedweb" (SPEC §13.15).
+
+# Runs on the builder's own architecture, because the result is the same on all.
+FROM --platform=$BUILDPLATFORM node:26-slim AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-fund --no-audit
+COPY web .
+RUN npm run build
 
 FROM golang:1.27.5 AS build
 WORKDIR /src
@@ -14,11 +19,12 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
+COPY --from=web /src/web/dist web/dist
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath \
+    CGO_ENABLED=0 go build -trimpath -tags embedweb \
     -ldflags "-s -w \
       -X github.com/jkratz55/nanaki/internal/buildinfo.version=${VERSION} \
       -X github.com/jkratz55/nanaki/internal/buildinfo.commit=${COMMIT} \

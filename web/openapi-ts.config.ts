@@ -9,5 +9,10 @@ export default defineConfig({
     path: 'src/api/generated',
     header: ({ defaultValue }) => [...defaultValue, '// @ts-nocheck'],
   },
-  plugins: ['@hey-api/client-fetch', '@hey-api/typescript', '@hey-api/sdk'],
+  plugins: [
+    // Functions return what the Portal answered, or throw an ApiError (src/api/client.ts).
+    { name: '@hey-api/client-fetch', throwOnError: true },
+    '@hey-api/typescript',
+    { name: '@hey-api/sdk', responseStyle: 'data' },
+  ],
 });

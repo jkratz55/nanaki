@@ -598,7 +598,7 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 | `make generate` | `controller-gen` (deepcopy, and raw CRDs into `api/crds/`), then `tools/crdwrap` (wraps each CRD into `charts/nanaki-cluster/templates/crds/`, §19.3), `buf generate`, `sqlc generate`, oapi-codegen (server and CLI client), and `@hey-api/openapi-ts` for the web client. |
 | `make verify-generate` | Runs `generate` and fails if the working tree changed. Used in CI. |
 | `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
-| `make test` | `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
+| `make test` | Two independent stages, so `make -j2 test` is faster: `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
 | `make test-e2e` | kind-based end-to-end suite (§20.4). |
 | `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack. Requires `make dev-up`, with the Portal and `tools/devsync` running; the CI recipe starts them. |
 | `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`: `nanaki-portal`, `nanaki-controller`, `nanaki-agent` and `nanaki` (the CLI). The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
@@ -688,11 +688,12 @@ No third-party Bitbucket client library is used. The maintained options are eith
 | `react-router` | 8.5.5 | Data mode. `react-router-dom` no longer exists; import `RouterProvider` from `react-router/dom`. |
 | `react-hook-form` | 7.94.0 | With `@hookform/resolvers` 7.0.24. |
 | `zod` | 4.6.7 | |
-| `@hey-api/openapi-ts` | 0.99.0 | Generates the typed API client from `api/openapi/portal.yaml`. Chosen over `openapi-typescript` because it declares TypeScript 6 support. The HTTP runtime it generates does not compile under `exactOptionalPropertyTypes`, so generated files carry `// @ts-nocheck`; code that calls them is still fully checked. |
+| `@hey-api/openapi-ts` | 0.99.0 | Generates the typed API client from `api/openapi/portal.yaml`. Its functions return the content of the answer and throw on errors (`openapi-ts.config.ts`). Chosen over `openapi-typescript` because it declares TypeScript 6 support. The HTTP runtime it generates does not compile under `exactOptionalPropertyTypes`, so generated files carry `// @ts-nocheck`; code that calls them is still fully checked. |
 | `vitest` | 5.1.2 | |
 | `@testing-library/react` | 16.3.3 | With `@testing-library/user-event` 14.6.15 and `@testing-library/jest-dom` 8.0.0. |
-| `msw` | 3.0.13 | API mocking in component tests. |
+| `msw` | 3.0.13 | API mocking in component tests. Requests without a handler fail the test (`onUnhandledFrame: 'error'`; version 2 called it `onUnhandledRequest`). |
 | `@playwright/test` | 1.66.1 | Browser end-to-end tests. |
+| `jsdom` | 31.3.0 | The browser of component tests. It has no `EventSource`, no layout and no navigation; `src/test/` stands in for them. |
 | `eslint` | 10.17.0 | Flat config. With `typescript-eslint` 8.77.0, `eslint-plugin-react-hooks` 7.1.1, `eslint-plugin-react-refresh` 0.5.8. |
 | `prettier` | 3.10.3 | |
 
@@ -4544,7 +4545,7 @@ Event types: `instance.updated`, `change_request.updated`, `operation.updated`, 
 
 - Every 20 seconds the handler re-validates the credential (the session row still exists and has not expired, or the bearer token has not expired) and reloads the caller's `Identity`. If the credential is no longer valid, or the database cannot say, the stream is closed. If nothing has changed, it writes the comment `: keepalive`.
 - If the caller's teams, their roles in them or the admin flag have changed, the new ones are used for filtering from then on, and the client gets a `resync`: it was not told what happened in a team before the user joined it, and it still shows what belongs to a team that they have left. Both take effect within 20 seconds.
-- This check is `Authenticator.Recheck`, which does **not** refresh `last_seen_at`. If it did, a forgotten browser tab would keep its user signed in and `idleTtl` would mean nothing.
+- This check is `Authenticator.Recheck`, which does **not** refresh `last_seen_at`. If it did, a forgotten browser tab would keep its user signed in and `idleTtl` would mean nothing. For the same reason the web application sends no requests from a tab that nobody can see (§15.8). A tab that stays visible, on a second screen for example, does fetch what has changed, which counts as use; `absoluteTtl` ends such a session.
 - `POST /auth/logout` publishes `session.ended` with the key of the session, in the transaction that deletes it. The replica that holds the session's streams closes them at once, whichever replica the logout went to. Other sessions of the user go on. A notification can get lost, so the credential is also re-validated on every `resync`.
 - The handler subscribes first and authenticates once more afterwards, so that a logout in between is not missed.
 
@@ -5021,7 +5022,7 @@ data: {"id":"0195f2c4-79ff-7d21-8a44-51b7e0c3d210"}
 React 19 + TypeScript 6 + Vite 8 + MUI 9 (PROJECT.md style items 1 to 3), with the versions pinned in §5.3.
 
 - `web/` is a standalone npm project. `npm run dev` starts Vite on port 5173 with a proxy for `/api`, `/auth` and `/webhooks` to `http://localhost:8080`, so cookies are same-origin in development.
-- `npm run build` runs `tsc --noEmit` then `vite build` into `web/dist`, which the Portal binary embeds (§13.15).
+- `npm run build` runs `tsc --noEmit` then `vite build` into `web/dist`, which the Portal binary embeds (§13.15). `assetsInlineLimit` is 0: Vite would otherwise put small fonts into `data:` URLs, which the Content-Security-Policy forbids.
 - `npm run generate` runs `@hey-api/openapi-ts` against `../api/openapi/portal.yaml` into `src/api/generated/`. Generated code is committed and checked by `make verify-generate`.
 - TypeScript: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`. Path alias `@/*` → `src/*` (`resolve.tsconfigPaths` in Vite).
 
@@ -5029,18 +5030,24 @@ React 19 + TypeScript 6 + Vite 8 + MUI 9 (PROJECT.md style items 1 to 3), with t
 
 ```
 web/src/
-├── main.tsx                     Providers: QueryClient, Theme, Session, EventStream, Router
+├── main.tsx                     Fonts, API client, App and Router
 ├── app/
-│   ├── router.tsx               Route table (createBrowserRouter), lazy route modules
-│   ├── AppShell.tsx             Top bar, navigation drawer, <Outlet/>
+│   ├── App.tsx                  Providers that every page needs: Theme, ErrorBoundary, QueryClient, Notifier
+│   ├── SignedInApp.tsx          Session, EventStream and AppShell: around every page but /signed-out
+│   ├── router.tsx               Route table, lazy route modules
+│   ├── AppShell.tsx             Top bar, navigation drawer, <Outlet/>; with Navigation.tsx, UserMenu.tsx, ...
+│   ├── ComingSoonPage.tsx       Stands in for pages that WP-61 to WP-64 add; goes away with the last of them
 │   ├── queryClient.ts           TanStack Query defaults
-│   ├── theme/                   theme.ts, ColorModeToggle.tsx
-│   ├── session/                 SessionProvider.tsx, useSession.ts, RequireAdmin.tsx
-│   ├── events/                  EventStreamProvider.tsx (SSE → query invalidation)
-│   └── errors/                  ErrorBoundary.tsx, RouteErrorPage.tsx, apiError.ts
+│   ├── theme/                   theme.ts, palettes.ts, ColorModeToggle.tsx
+│   ├── session/                 SessionProvider.tsx, useSession.ts, RequireAdmin.tsx, login.ts, logout.ts,
+│   │                            leavePage.ts, SignedOutPage.tsx
+│   ├── events/                  EventStreamProvider.tsx, followEvents.ts (the stream), invalidation.ts
+│   │                            (which event makes which queries outdated)
+│   └── errors/                  ErrorBoundary.tsx, RouteErrorPage.tsx, NotFoundPage.tsx
 ├── api/
 │   ├── generated/               @hey-api/openapi-ts output (never edited by hand)
 │   ├── client.ts                Fetch configuration: credentials, CSRF header, error mapping
+│   ├── ApiError.ts              Every request that fails throws one
 │   └── queryKeys.ts             Central query-key factory
 ├── features/
 │   ├── instances/
@@ -5060,14 +5067,15 @@ web/src/
 │   └── admin/                   clusters/, environments/, versions/, costCenters/, configKeys/, users/,
 │                                audit/, fleetRepo/, license/
 ├── components/                  Shared presentational components (15.5)
-├── lib/                         format.ts, cron.ts, time.ts
-└── test/                        setup.ts, server.ts (MSW), handlers/, renderWithProviders.tsx, fixtures/
+├── lib/                         format.ts, cron.ts, time.ts, errorMessage.ts
+└── test/                        setup.ts, server.ts (MSW), handlers/, renderWithProviders.tsx, FakeEventSource.ts,
+                                 fixtures/
 ```
 
 Conventions:
 
 1. One React component per file; the file is named after the component (`InstancesTable.tsx`). A component with logic has a colocated `InstancesTable.test.tsx`. Hooks are `useThing.ts` with `useThing.test.ts`.
-2. Named exports only. Route modules are the exception: they default-export for `lazy`.
+2. Named exports only. Route modules (`*Page.tsx`) are the exception: they default-export for `lazy`. ESLint enforces it.
 3. Feature folders do not import from each other except through a feature's `index.ts`. `components/` and `lib/` import from no feature.
 4. Components are function components with explicit prop types. No `any`; `unknown` plus narrowing at boundaries.
 5. Server state lives only in TanStack Query. There is no global client-state library; UI state is local, URL state lives in the URL (filters, tabs, ranges).
@@ -5094,7 +5102,15 @@ export const theme = createTheme({
 | `secondary.main` | `#00897B` | `#4DB6AC` |
 | `background.default` | `#F6F7F9` | `#0F1115` |
 | `background.paper` | `#FFFFFF` | `#171A21` |
+| `success.main` | `#256B2A` | `#81C784` |
+| `info.main` | `#01579B` | `#64B5F6` |
+| `warning.main` | `#8F4700` | `#FFB74D` |
+| `error.main` | `#B71C1C` | `#EF9A9A` |
+| `text.primary` | `#14171F` | `#ECEEF2` |
+| `text.secondary` | `#565D6B` | `#A4ABB8` |
 | `divider` | `rgba(15,17,21,0.10)` | `rgba(255,255,255,0.10)` |
+
+MUI's own status colours are too light to read as text on white. `theme.test.ts` checks that every colour that is used for text has a contrast of at least 4.5 on both backgrounds. `contrastThreshold` is 4.5 as well, so MUI chooses readable text for filled buttons and alerts.
 
 - Fonts: `@fontsource-variable/inter` for UI text, `@fontsource-variable/jetbrains-mono` for hosts, ports, commands and code (self-hosted; the CSP forbids external fonts).
 - Type scale: page title `h5` 600; card title `subtitle1` 600; body `body2`; table cells `body2`; captions `caption` with `text.secondary`.
@@ -5102,7 +5118,7 @@ export const theme = createTheme({
 - Component defaults: `Card` `variant="outlined"`; `Button` `disableElevation`, `textTransform: 'none'`; `TextField` `size="small"`, `variant="outlined"`; `Chip` `size="small"`; `Tooltip` `arrow`; `Dialog` `fullWidth`, `maxWidth="sm"`.
 - Colour mode: a toggle in the top bar using `useColorScheme()`, default `system`. To avoid a flash of the wrong scheme, the scheme class must be on `<html>` before React renders. MUI's `InitColorSchemeScript` does this with an **inline** script, which the Portal's Content-Security-Policy forbids (§13.15). Nanaki instead ships `web/public/init-color-scheme.js`, loaded synchronously from `<head>` with `<script src="/init-color-scheme.js"></script>`. It reads the mode MUI stores in `localStorage` (key `mui-mode`), falls back to `prefers-color-scheme`, and sets the `light` or `dark` class on `document.documentElement`, matching `colorSchemeSelector: 'class'`. A component test asserts that `index.html` contains no inline `<script>` and no inline event handler.
 
-**Status colours** (one mapping in `components/StatusChip.tsx`, used everywhere):
+**Status colours** (one mapping in `components/statuses.ts`, which `StatusChip` uses everywhere):
 
 | Instance status | Colour | Icon |
 |---|---|---|
@@ -5112,11 +5128,13 @@ export const theme = createTheme({
 | `failed`, `rejected` | error | error |
 | `deleted` | default | block |
 
+Change requests: `pending`, `pr_open`, `merged` ("Being applied") info; `awaiting_approval` warning; `applied` success; `declined`, `failed` error; `cancelled`, `superseded` default. Operations: `queued`, `dispatched`, `running` info; `succeeded` success; `failed`, `timed_out` error.
+
 Status is never conveyed by colour alone: every chip has an icon and a text label.
 
 ### 15.4 Routes
 
-Every route except `/signed-out` requires a session. `SessionProvider` wraps those routes and calls `GET /api/v1/me`; on `401` it redirects the browser to `/auth/login?returnTo=<current path>`. `/signed-out` sits outside the provider so that arriving there after logout does not immediately start a new login.
+Every route except `/signed-out` requires a session. `SessionProvider` wraps those routes and calls `GET /api/v1/me`; on `401` it redirects the browser to `/auth/login?returnTo=<current path and query>`. It fetches the session again whenever the user returns to the tab: after a login in another tab, this one needs the new CSRF token, and if somebody else has signed in there, the page reloads. Whoever returns to the application with the browser's back button after a login or logout gets a fresh page, not the one the browser remembers (`leavePage.ts`). `/signed-out` sits outside the provider so that arriving there after logout does not immediately start a new login.
 
 | Path | Page | Access |
 |---|---|---|
@@ -5149,12 +5167,15 @@ Navigation drawer (permanent ≥ `lg`, temporary below): **Instances**, **Change
 | `StaleBadge` | Shown when `stale` is true, which means the instance's cluster is not connected: "Cluster disconnected since <cluster.disconnectedAt>; showing last known state". It is never derived from `observedAt`, which legitimately grows old on a healthy, unchanging instance (§6.9) |
 | `CopyField` | Read-only monospace value with a copy button and "Copied" feedback |
 | `SecretField` | Masked value with reveal, copy and auto-hide after 30 seconds |
-| `ConfirmDialog` | Simple confirmation |
+| `CopyButton` | Copies a text, for `CopyField`, `SecretField` and `CodeBlock` |
+| `ConfirmDialog` | Simple confirmation. It cannot be closed or confirmed twice while the action is running |
 | `TypedConfirmDialog` | Destructive confirmation: the action button is enabled only when the user types the instance name |
 | `KeyValueGrid` | Definition-list layout for detail cards |
 | `RelativeTime` | "3 minutes ago" with the absolute UTC time in a tooltip |
 | `EmptyState` | Icon, message and optional call to action |
-| `QueryBoundary` | Renders loading skeleton, error state with retry, or children for a query |
+| `ErrorState` | What went wrong and a "Try again" button. For a 5xx it includes the request ID |
+| `QueryBoundary` | Renders loading skeleton, error state with retry, or children for a query. If a refresh fails, it keeps showing what was loaded before, unless the answer is 403 or 404 |
+| `LoadingPage` | Fills the window until the session is known |
 | `CodeBlock` | Monospace block with copy, optional wrapping |
 | `DataTable` | Thin wrapper over the community `DataGrid` configured for server-side pagination and sorting |
 | `TimeSeriesChart` | Wrapper over MUI X `LineChart` with shared axis formatting, null gaps and a common tooltip |
@@ -5281,12 +5302,12 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 ### 15.8 Data fetching
 
 - **Query keys** come only from `api/queryKeys.ts` (`queryKeys.instances.list(filters)`, `queryKeys.instances.detail(id)`, `queryKeys.changes.detail(id)`, ...).
-- **Defaults**: `staleTime` 30 s, `gcTime` 5 min, `retry` once for idempotent reads, `refetchOnWindowFocus` true. Catalog queries use `staleTime` 5 min.
-- **Live updates**: `EventStreamProvider` opens one `EventSource('/api/v1/events')` for the app. On `instance.updated` it invalidates that instance's detail query and all instance list queries; likewise for `change_request.updated`, `operation.updated`, `cluster.updated`. On `resync` or on reconnect it invalidates everything. While the stream is disconnected, list and detail queries fall back to `refetchInterval` 15 s. An `EventSource` reconnects by itself when a stream ends, but gives up for good when the answer is an error (`readyState` is `CLOSED`), for example during an outage. The provider then opens a new one after 5 s, doubling up to 60 s. It cannot see the status; if the session has ended, the refetch on reconnect answers `401`, which starts the login.
+- **Defaults**: `staleTime` 30 s, `gcTime` 5 min, `retry` once if there was no answer or a 5xx (anything else would only fail again), `refetchOnWindowFocus` true. Catalog queries use `staleTime` 5 min.
+- **Live updates**: `EventStreamProvider` opens one `EventSource('/api/v1/events')` for the app. On `instance.updated` it invalidates that instance's detail query and all instance list queries; likewise for `change_request.updated`, `operation.updated`, `cluster.updated`. Because instances show their open change and timelines the latest state of changes and operations, `change_request.updated` also invalidates the instance lists and all timelines, and `operation.updated` all timelines. On `resync` or on reconnect it invalidates everything. Events within 500 ms are handled together: one change often causes several, and each would cancel the requests of the one before. While the stream is disconnected, the provider invalidates everything that events keep up to date every 15 s, so that no page has to think of it. **A tab that nobody can see sends no requests:** what has changed is only marked as outdated and fetched when the tab becomes visible. Requests count as a use of the session (§13.13). An `EventSource` reconnects by itself when a stream ends, but gives up for good when the answer is an error (`readyState` is `CLOSED`), for example during an outage. The provider then opens a new one after 5 s, doubling up to 60 s. It cannot see the status, so it fetches `/me` at once: if the session has ended, for example because the user signed out in another tab, that answers `401`, which starts the login.
 - **Operations**: after creating one, the UI watches `queryKeys.operations.detail(id)`, refreshed by events, with `GET /operations/{id}?wait=20` as a fallback loop when the stream is down.
 - **Mutations** invalidate the affected keys on success and show a toast. There are no optimistic updates: state changes here are asynchronous and the server is the authority.
-- **API client** (`api/client.ts`): `credentials: 'same-origin'`; adds `X-CSRF-Token` from the session context on unsafe methods; turns non-2xx responses into `ApiError { status, code, message, fields, requestId }`; on `401` triggers the login redirect once.
-- **Secrets**: the reveal response is never placed in the query cache (`useMutation`, result kept in local state).
+- **API client** (`api/client.ts`): `credentials: 'same-origin'`; adds `X-CSRF-Token` from the session context on unsafe methods; turns non-2xx responses into `ApiError { status, code, message, fields, requestId }`, with the code `unreachable` if there was no answer and `unexpected` if it was not one of the Portal's, such as a gateway's error page; on `401` triggers the login redirect once.
+- **Secrets**: the reveal response is never placed in a cache. `SecretField` keeps it in its own state for 30 seconds. The mutation that fetches it returns nothing, because TanStack Query remembers the results of mutations too.
 
 ### 15.9 Forms and validation
 

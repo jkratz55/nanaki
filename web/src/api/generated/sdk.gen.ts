@@ -22,12 +22,17 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 /**
  * What a client needs to sign in. The only unauthenticated route.
  */
-export const getAuthConfig = <ThrowOnError extends boolean = false>(options?: Options<GetAuthConfigData, ThrowOnError>): RequestResult<GetAuthConfigResponses, GetAuthConfigErrors, ThrowOnError> => (options?.client ?? client).get<GetAuthConfigResponses, GetAuthConfigErrors, ThrowOnError>({ url: '/auth/config', ...options });
+export const getAuthConfig = <ThrowOnError extends boolean = true>(options?: Options<GetAuthConfigData, ThrowOnError>): RequestResult<GetAuthConfigResponses, GetAuthConfigErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<GetAuthConfigResponses, GetAuthConfigErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/auth/config',
+    ...options
+});
 
 /**
  * The calling user, their teams and the CSRF token
  */
-export const getMe = <ThrowOnError extends boolean = false>(options?: Options<GetMeData, ThrowOnError>): RequestResult<GetMeResponses, GetMeErrors, ThrowOnError> => (options?.client ?? client).get<GetMeResponses, GetMeErrors, ThrowOnError>({
+export const getMe = <ThrowOnError extends boolean = true>(options?: Options<GetMeData, ThrowOnError>): RequestResult<GetMeResponses, GetMeErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<GetMeResponses, GetMeErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -40,7 +45,8 @@ export const getMe = <ThrowOnError extends boolean = false>(options?: Options<Ge
 /**
  * Which diagnostics and operations are supported where
  */
-export const getCapabilities = <ThrowOnError extends boolean = false>(options?: Options<GetCapabilitiesData, ThrowOnError>): RequestResult<GetCapabilitiesResponses, GetCapabilitiesErrors, ThrowOnError> => (options?.client ?? client).get<GetCapabilitiesResponses, GetCapabilitiesErrors, ThrowOnError>({
+export const getCapabilities = <ThrowOnError extends boolean = true>(options?: Options<GetCapabilitiesData, ThrowOnError>): RequestResult<GetCapabilitiesResponses, GetCapabilitiesErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<GetCapabilitiesResponses, GetCapabilitiesErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -58,7 +64,8 @@ export const getCapabilities = <ThrowOnError extends boolean = false>(options?: 
  * and everything should be re-read.
  *
  */
-export const streamEvents = <ThrowOnError extends boolean = false>(options?: Options<StreamEventsData, ThrowOnError, StreamEventsResponse>): Promise<ServerSentEventsResult<StreamEventsResponses>> => (options?.client ?? client).sse.get<StreamEventsResponses, StreamEventsErrors, ThrowOnError>({
+export const streamEvents = <ThrowOnError extends boolean = true>(options?: Options<StreamEventsData, ThrowOnError, StreamEventsResponse>): Promise<ServerSentEventsResult<StreamEventsResponses>> => (options?.client ?? client).sse.get<StreamEventsResponses, StreamEventsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -71,7 +78,8 @@ export const streamEvents = <ThrowOnError extends boolean = false>(options?: Opt
 /**
  * Active environments and their limits
  */
-export const listCatalogEnvironments = <ThrowOnError extends boolean = false>(options?: Options<ListCatalogEnvironmentsData, ThrowOnError>): RequestResult<ListCatalogEnvironmentsResponses, ListCatalogEnvironmentsErrors, ThrowOnError> => (options?.client ?? client).get<ListCatalogEnvironmentsResponses, ListCatalogEnvironmentsErrors, ThrowOnError>({
+export const listCatalogEnvironments = <ThrowOnError extends boolean = true>(options?: Options<ListCatalogEnvironmentsData, ThrowOnError>): RequestResult<ListCatalogEnvironmentsResponses, ListCatalogEnvironmentsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListCatalogEnvironmentsResponses, ListCatalogEnvironmentsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -84,7 +92,8 @@ export const listCatalogEnvironments = <ThrowOnError extends boolean = false>(op
 /**
  * Versions that are active or deprecated
  */
-export const listCatalogVersions = <ThrowOnError extends boolean = false>(options?: Options<ListCatalogVersionsData, ThrowOnError>): RequestResult<ListCatalogVersionsResponses, ListCatalogVersionsErrors, ThrowOnError> => (options?.client ?? client).get<ListCatalogVersionsResponses, ListCatalogVersionsErrors, ThrowOnError>({
+export const listCatalogVersions = <ThrowOnError extends boolean = true>(options?: Options<ListCatalogVersionsData, ThrowOnError>): RequestResult<ListCatalogVersionsResponses, ListCatalogVersionsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListCatalogVersionsResponses, ListCatalogVersionsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -97,7 +106,8 @@ export const listCatalogVersions = <ThrowOnError extends boolean = false>(option
 /**
  * Active cost centers
  */
-export const listCatalogCostCenters = <ThrowOnError extends boolean = false>(options?: Options<ListCatalogCostCentersData, ThrowOnError>): RequestResult<ListCatalogCostCentersResponses, ListCatalogCostCentersErrors, ThrowOnError> => (options?.client ?? client).get<ListCatalogCostCentersResponses, ListCatalogCostCentersErrors, ThrowOnError>({
+export const listCatalogCostCenters = <ThrowOnError extends boolean = true>(options?: Options<ListCatalogCostCentersData, ThrowOnError>): RequestResult<ListCatalogCostCentersResponses, ListCatalogCostCentersErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListCatalogCostCentersResponses, ListCatalogCostCentersErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -110,7 +120,8 @@ export const listCatalogCostCenters = <ThrowOnError extends boolean = false>(opt
 /**
  * Settings users may change
  */
-export const listCatalogConfigKeys = <ThrowOnError extends boolean = false>(options?: Options<ListCatalogConfigKeysData, ThrowOnError>): RequestResult<ListCatalogConfigKeysResponses, ListCatalogConfigKeysErrors, ThrowOnError> => (options?.client ?? client).get<ListCatalogConfigKeysResponses, ListCatalogConfigKeysErrors, ThrowOnError>({
+export const listCatalogConfigKeys = <ThrowOnError extends boolean = true>(options?: Options<ListCatalogConfigKeysData, ThrowOnError>): RequestResult<ListCatalogConfigKeysResponses, ListCatalogConfigKeysErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListCatalogConfigKeysResponses, ListCatalogConfigKeysErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -123,7 +134,8 @@ export const listCatalogConfigKeys = <ThrowOnError extends boolean = false>(opti
 /**
  * Instances the caller may see
  */
-export const listInstances = <ThrowOnError extends boolean = false>(options?: Options<ListInstancesData, ThrowOnError>): RequestResult<ListInstancesResponses, ListInstancesErrors, ThrowOnError> => (options?.client ?? client).get<ListInstancesResponses, ListInstancesErrors, ThrowOnError>({
+export const listInstances = <ThrowOnError extends boolean = true>(options?: Options<ListInstancesData, ThrowOnError>): RequestResult<ListInstancesResponses, ListInstancesErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListInstancesResponses, ListInstancesErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -136,7 +148,8 @@ export const listInstances = <ThrowOnError extends boolean = false>(options?: Op
 /**
  * Provision an instance
  */
-export const createInstance = <ThrowOnError extends boolean = false>(options: Options<CreateInstanceData, ThrowOnError>): RequestResult<CreateInstanceResponses, CreateInstanceErrors, ThrowOnError> => (options.client ?? client).post<CreateInstanceResponses, CreateInstanceErrors, ThrowOnError>({
+export const createInstance = <ThrowOnError extends boolean = true>(options: Options<CreateInstanceData, ThrowOnError>): RequestResult<CreateInstanceResponses, CreateInstanceErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateInstanceResponses, CreateInstanceErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -153,7 +166,8 @@ export const createInstance = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Check a provisioning request without submitting it
  */
-export const validateNewInstance = <ThrowOnError extends boolean = false>(options: Options<ValidateNewInstanceData, ThrowOnError>): RequestResult<ValidateNewInstanceResponses, ValidateNewInstanceErrors, ThrowOnError> => (options.client ?? client).post<ValidateNewInstanceResponses, ValidateNewInstanceErrors, ThrowOnError>({
+export const validateNewInstance = <ThrowOnError extends boolean = true>(options: Options<ValidateNewInstanceData, ThrowOnError>): RequestResult<ValidateNewInstanceResponses, ValidateNewInstanceErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ValidateNewInstanceResponses, ValidateNewInstanceErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -170,7 +184,8 @@ export const validateNewInstance = <ThrowOnError extends boolean = false>(option
 /**
  * One instance in full
  */
-export const getInstance = <ThrowOnError extends boolean = false>(options: Options<GetInstanceData, ThrowOnError>): RequestResult<GetInstanceResponses, GetInstanceErrors, ThrowOnError> => (options.client ?? client).get<GetInstanceResponses, GetInstanceErrors, ThrowOnError>({
+export const getInstance = <ThrowOnError extends boolean = true>(options: Options<GetInstanceData, ThrowOnError>): RequestResult<GetInstanceResponses, GetInstanceErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetInstanceResponses, GetInstanceErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -183,7 +198,8 @@ export const getInstance = <ThrowOnError extends boolean = false>(options: Optio
 /**
  * Change a managed instance
  */
-export const updateInstance = <ThrowOnError extends boolean = false>(options: Options<UpdateInstanceData, ThrowOnError>): RequestResult<UpdateInstanceResponses, UpdateInstanceErrors, ThrowOnError> => (options.client ?? client).put<UpdateInstanceResponses, UpdateInstanceErrors, ThrowOnError>({
+export const updateInstance = <ThrowOnError extends boolean = true>(options: Options<UpdateInstanceData, ThrowOnError>): RequestResult<UpdateInstanceResponses, UpdateInstanceErrors, ThrowOnError, 'data'> => (options.client ?? client).put<UpdateInstanceResponses, UpdateInstanceErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -200,7 +216,8 @@ export const updateInstance = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Check a change without submitting it
  */
-export const validateInstanceUpdate = <ThrowOnError extends boolean = false>(options: Options<ValidateInstanceUpdateData, ThrowOnError>): RequestResult<ValidateInstanceUpdateResponses, ValidateInstanceUpdateErrors, ThrowOnError> => (options.client ?? client).post<ValidateInstanceUpdateResponses, ValidateInstanceUpdateErrors, ThrowOnError>({
+export const validateInstanceUpdate = <ThrowOnError extends boolean = true>(options: Options<ValidateInstanceUpdateData, ThrowOnError>): RequestResult<ValidateInstanceUpdateResponses, ValidateInstanceUpdateErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ValidateInstanceUpdateResponses, ValidateInstanceUpdateErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -217,7 +234,8 @@ export const validateInstanceUpdate = <ThrowOnError extends boolean = false>(opt
 /**
  * Delete a managed instance and its data
  */
-export const deleteInstance = <ThrowOnError extends boolean = false>(options: Options<DeleteInstanceData, ThrowOnError>): RequestResult<DeleteInstanceResponses, DeleteInstanceErrors, ThrowOnError> => (options.client ?? client).post<DeleteInstanceResponses, DeleteInstanceErrors, ThrowOnError>({
+export const deleteInstance = <ThrowOnError extends boolean = true>(options: Options<DeleteInstanceData, ThrowOnError>): RequestResult<DeleteInstanceResponses, DeleteInstanceErrors, ThrowOnError, 'data'> => (options.client ?? client).post<DeleteInstanceResponses, DeleteInstanceErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -234,7 +252,8 @@ export const deleteInstance = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Set the owner of an unmanaged instance (platform admins)
  */
-export const assignInstance = <ThrowOnError extends boolean = false>(options: Options<AssignInstanceData, ThrowOnError>): RequestResult<AssignInstanceResponses, AssignInstanceErrors, ThrowOnError> => (options.client ?? client).put<AssignInstanceResponses, AssignInstanceErrors, ThrowOnError>({
+export const assignInstance = <ThrowOnError extends boolean = true>(options: Options<AssignInstanceData, ThrowOnError>): RequestResult<AssignInstanceResponses, AssignInstanceErrors, ThrowOnError, 'data'> => (options.client ?? client).put<AssignInstanceResponses, AssignInstanceErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -251,7 +270,8 @@ export const assignInstance = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Fetch the password from the cluster. Every call is audited.
  */
-export const revealInstanceCredentials = <ThrowOnError extends boolean = false>(options: Options<RevealInstanceCredentialsData, ThrowOnError>): RequestResult<RevealInstanceCredentialsResponses, RevealInstanceCredentialsErrors, ThrowOnError> => (options.client ?? client).post<RevealInstanceCredentialsResponses, RevealInstanceCredentialsErrors, ThrowOnError>({
+export const revealInstanceCredentials = <ThrowOnError extends boolean = true>(options: Options<RevealInstanceCredentialsData, ThrowOnError>): RequestResult<RevealInstanceCredentialsResponses, RevealInstanceCredentialsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RevealInstanceCredentialsResponses, RevealInstanceCredentialsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -264,7 +284,8 @@ export const revealInstanceCredentials = <ThrowOnError extends boolean = false>(
 /**
  * Metric history
  */
-export const getInstanceMetrics = <ThrowOnError extends boolean = false>(options: Options<GetInstanceMetricsData, ThrowOnError>): RequestResult<GetInstanceMetricsResponses, GetInstanceMetricsErrors, ThrowOnError> => (options.client ?? client).get<GetInstanceMetricsResponses, GetInstanceMetricsErrors, ThrowOnError>({
+export const getInstanceMetrics = <ThrowOnError extends boolean = true>(options: Options<GetInstanceMetricsData, ThrowOnError>): RequestResult<GetInstanceMetricsResponses, GetInstanceMetricsErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetInstanceMetricsResponses, GetInstanceMetricsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -277,7 +298,8 @@ export const getInstanceMetrics = <ThrowOnError extends boolean = false>(options
 /**
  * What happened to the instance, newest first
  */
-export const listInstanceActivity = <ThrowOnError extends boolean = false>(options: Options<ListInstanceActivityData, ThrowOnError>): RequestResult<ListInstanceActivityResponses, ListInstanceActivityErrors, ThrowOnError> => (options.client ?? client).get<ListInstanceActivityResponses, ListInstanceActivityErrors, ThrowOnError>({
+export const listInstanceActivity = <ThrowOnError extends boolean = true>(options: Options<ListInstanceActivityData, ThrowOnError>): RequestResult<ListInstanceActivityResponses, ListInstanceActivityErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListInstanceActivityResponses, ListInstanceActivityErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -290,7 +312,8 @@ export const listInstanceActivity = <ThrowOnError extends boolean = false>(optio
 /**
  * Operation history, newest first
  */
-export const listInstanceOperations = <ThrowOnError extends boolean = false>(options: Options<ListInstanceOperationsData, ThrowOnError>): RequestResult<ListInstanceOperationsResponses, ListInstanceOperationsErrors, ThrowOnError> => (options.client ?? client).get<ListInstanceOperationsResponses, ListInstanceOperationsErrors, ThrowOnError>({
+export const listInstanceOperations = <ThrowOnError extends boolean = true>(options: Options<ListInstanceOperationsData, ThrowOnError>): RequestResult<ListInstanceOperationsResponses, ListInstanceOperationsErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListInstanceOperationsResponses, ListInstanceOperationsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -303,7 +326,8 @@ export const listInstanceOperations = <ThrowOnError extends boolean = false>(opt
 /**
  * Restart, flush, diagnose or rotate the password
  */
-export const createOperation = <ThrowOnError extends boolean = false>(options: Options<CreateOperationData, ThrowOnError>): RequestResult<CreateOperationResponses, CreateOperationErrors, ThrowOnError> => (options.client ?? client).post<CreateOperationResponses, CreateOperationErrors, ThrowOnError>({
+export const createOperation = <ThrowOnError extends boolean = true>(options: Options<CreateOperationData, ThrowOnError>): RequestResult<CreateOperationResponses, CreateOperationErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateOperationResponses, CreateOperationErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -320,7 +344,8 @@ export const createOperation = <ThrowOnError extends boolean = false>(options: O
 /**
  * One operation, optionally waiting for it to finish
  */
-export const getOperation = <ThrowOnError extends boolean = false>(options: Options<GetOperationData, ThrowOnError>): RequestResult<GetOperationResponses, GetOperationErrors, ThrowOnError> => (options.client ?? client).get<GetOperationResponses, GetOperationErrors, ThrowOnError>({
+export const getOperation = <ThrowOnError extends boolean = true>(options: Options<GetOperationData, ThrowOnError>): RequestResult<GetOperationResponses, GetOperationErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetOperationResponses, GetOperationErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -333,7 +358,8 @@ export const getOperation = <ThrowOnError extends boolean = false>(options: Opti
 /**
  * Change requests the caller may see
  */
-export const listChangeRequests = <ThrowOnError extends boolean = false>(options?: Options<ListChangeRequestsData, ThrowOnError>): RequestResult<ListChangeRequestsResponses, ListChangeRequestsErrors, ThrowOnError> => (options?.client ?? client).get<ListChangeRequestsResponses, ListChangeRequestsErrors, ThrowOnError>({
+export const listChangeRequests = <ThrowOnError extends boolean = true>(options?: Options<ListChangeRequestsData, ThrowOnError>): RequestResult<ListChangeRequestsResponses, ListChangeRequestsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListChangeRequestsResponses, ListChangeRequestsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -346,7 +372,8 @@ export const listChangeRequests = <ThrowOnError extends boolean = false>(options
 /**
  * One change request
  */
-export const getChangeRequest = <ThrowOnError extends boolean = false>(options: Options<GetChangeRequestData, ThrowOnError>): RequestResult<GetChangeRequestResponses, GetChangeRequestErrors, ThrowOnError> => (options.client ?? client).get<GetChangeRequestResponses, GetChangeRequestErrors, ThrowOnError>({
+export const getChangeRequest = <ThrowOnError extends boolean = true>(options: Options<GetChangeRequestData, ThrowOnError>): RequestResult<GetChangeRequestResponses, GetChangeRequestErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetChangeRequestResponses, GetChangeRequestErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -359,7 +386,8 @@ export const getChangeRequest = <ThrowOnError extends boolean = false>(options: 
 /**
  * Approve a change request (platform admins)
  */
-export const approveChangeRequest = <ThrowOnError extends boolean = false>(options: Options<ApproveChangeRequestData, ThrowOnError>): RequestResult<ApproveChangeRequestResponses, ApproveChangeRequestErrors, ThrowOnError> => (options.client ?? client).post<ApproveChangeRequestResponses, ApproveChangeRequestErrors, ThrowOnError>({
+export const approveChangeRequest = <ThrowOnError extends boolean = true>(options: Options<ApproveChangeRequestData, ThrowOnError>): RequestResult<ApproveChangeRequestResponses, ApproveChangeRequestErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ApproveChangeRequestResponses, ApproveChangeRequestErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -376,7 +404,8 @@ export const approveChangeRequest = <ThrowOnError extends boolean = false>(optio
 /**
  * Reject a change request (platform admins)
  */
-export const rejectChangeRequest = <ThrowOnError extends boolean = false>(options: Options<RejectChangeRequestData, ThrowOnError>): RequestResult<RejectChangeRequestResponses, RejectChangeRequestErrors, ThrowOnError> => (options.client ?? client).post<RejectChangeRequestResponses, RejectChangeRequestErrors, ThrowOnError>({
+export const rejectChangeRequest = <ThrowOnError extends boolean = true>(options: Options<RejectChangeRequestData, ThrowOnError>): RequestResult<RejectChangeRequestResponses, RejectChangeRequestErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RejectChangeRequestResponses, RejectChangeRequestErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -393,7 +422,8 @@ export const rejectChangeRequest = <ThrowOnError extends boolean = false>(option
 /**
  * Withdraw a change request before it is merged
  */
-export const cancelChangeRequest = <ThrowOnError extends boolean = false>(options: Options<CancelChangeRequestData, ThrowOnError>): RequestResult<CancelChangeRequestResponses, CancelChangeRequestErrors, ThrowOnError> => (options.client ?? client).post<CancelChangeRequestResponses, CancelChangeRequestErrors, ThrowOnError>({
+export const cancelChangeRequest = <ThrowOnError extends boolean = true>(options: Options<CancelChangeRequestData, ThrowOnError>): RequestResult<CancelChangeRequestResponses, CancelChangeRequestErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CancelChangeRequestResponses, CancelChangeRequestErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -406,7 +436,8 @@ export const cancelChangeRequest = <ThrowOnError extends boolean = false>(option
 /**
  * Submit a failed change again, as a new change request
  */
-export const retryChangeRequest = <ThrowOnError extends boolean = false>(options: Options<RetryChangeRequestData, ThrowOnError>): RequestResult<RetryChangeRequestResponses, RetryChangeRequestErrors, ThrowOnError> => (options.client ?? client).post<RetryChangeRequestResponses, RetryChangeRequestErrors, ThrowOnError>({
+export const retryChangeRequest = <ThrowOnError extends boolean = true>(options: Options<RetryChangeRequestData, ThrowOnError>): RequestResult<RetryChangeRequestResponses, RetryChangeRequestErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RetryChangeRequestResponses, RetryChangeRequestErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -419,7 +450,8 @@ export const retryChangeRequest = <ThrowOnError extends boolean = false>(options
 /**
  * The caller's teams, or all teams for platform admins
  */
-export const listTeams = <ThrowOnError extends boolean = false>(options?: Options<ListTeamsData, ThrowOnError>): RequestResult<ListTeamsResponses, ListTeamsErrors, ThrowOnError> => (options?.client ?? client).get<ListTeamsResponses, ListTeamsErrors, ThrowOnError>({
+export const listTeams = <ThrowOnError extends boolean = true>(options?: Options<ListTeamsData, ThrowOnError>): RequestResult<ListTeamsResponses, ListTeamsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListTeamsResponses, ListTeamsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -432,7 +464,8 @@ export const listTeams = <ThrowOnError extends boolean = false>(options?: Option
 /**
  * Create a team (platform admins)
  */
-export const createTeam = <ThrowOnError extends boolean = false>(options: Options<CreateTeamData, ThrowOnError>): RequestResult<CreateTeamResponses, CreateTeamErrors, ThrowOnError> => (options.client ?? client).post<CreateTeamResponses, CreateTeamErrors, ThrowOnError>({
+export const createTeam = <ThrowOnError extends boolean = true>(options: Options<CreateTeamData, ThrowOnError>): RequestResult<CreateTeamResponses, CreateTeamErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateTeamResponses, CreateTeamErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -449,7 +482,8 @@ export const createTeam = <ThrowOnError extends boolean = false>(options: Option
 /**
  * A team and its members
  */
-export const getTeam = <ThrowOnError extends boolean = false>(options: Options<GetTeamData, ThrowOnError>): RequestResult<GetTeamResponses, GetTeamErrors, ThrowOnError> => (options.client ?? client).get<GetTeamResponses, GetTeamErrors, ThrowOnError>({
+export const getTeam = <ThrowOnError extends boolean = true>(options: Options<GetTeamData, ThrowOnError>): RequestResult<GetTeamResponses, GetTeamErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetTeamResponses, GetTeamErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -462,7 +496,8 @@ export const getTeam = <ThrowOnError extends boolean = false>(options: Options<G
 /**
  * Change a team (platform admins)
  */
-export const updateTeam = <ThrowOnError extends boolean = false>(options: Options<UpdateTeamData, ThrowOnError>): RequestResult<UpdateTeamResponses, UpdateTeamErrors, ThrowOnError> => (options.client ?? client).patch<UpdateTeamResponses, UpdateTeamErrors, ThrowOnError>({
+export const updateTeam = <ThrowOnError extends boolean = true>(options: Options<UpdateTeamData, ThrowOnError>): RequestResult<UpdateTeamResponses, UpdateTeamErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateTeamResponses, UpdateTeamErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -479,7 +514,8 @@ export const updateTeam = <ThrowOnError extends boolean = false>(options: Option
 /**
  * Add a member by e-mail. Adding someone twice is not an error.
  */
-export const addTeamMember = <ThrowOnError extends boolean = false>(options: Options<AddTeamMemberData, ThrowOnError>): RequestResult<AddTeamMemberResponses, AddTeamMemberErrors, ThrowOnError> => (options.client ?? client).post<AddTeamMemberResponses, AddTeamMemberErrors, ThrowOnError>({
+export const addTeamMember = <ThrowOnError extends boolean = true>(options: Options<AddTeamMemberData, ThrowOnError>): RequestResult<AddTeamMemberResponses, AddTeamMemberErrors, ThrowOnError, 'data'> => (options.client ?? client).post<AddTeamMemberResponses, AddTeamMemberErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -496,7 +532,8 @@ export const addTeamMember = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * Remove a member
  */
-export const removeTeamMember = <ThrowOnError extends boolean = false>(options: Options<RemoveTeamMemberData, ThrowOnError>): RequestResult<RemoveTeamMemberResponses, RemoveTeamMemberErrors, ThrowOnError> => (options.client ?? client).delete<RemoveTeamMemberResponses, RemoveTeamMemberErrors, ThrowOnError>({
+export const removeTeamMember = <ThrowOnError extends boolean = true>(options: Options<RemoveTeamMemberData, ThrowOnError>): RequestResult<RemoveTeamMemberResponses, RemoveTeamMemberErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<RemoveTeamMemberResponses, RemoveTeamMemberErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -509,7 +546,8 @@ export const removeTeamMember = <ThrowOnError extends boolean = false>(options: 
 /**
  * Change a member's role
  */
-export const updateTeamMember = <ThrowOnError extends boolean = false>(options: Options<UpdateTeamMemberData, ThrowOnError>): RequestResult<UpdateTeamMemberResponses, UpdateTeamMemberErrors, ThrowOnError> => (options.client ?? client).patch<UpdateTeamMemberResponses, UpdateTeamMemberErrors, ThrowOnError>({
+export const updateTeamMember = <ThrowOnError extends boolean = true>(options: Options<UpdateTeamMemberData, ThrowOnError>): RequestResult<UpdateTeamMemberResponses, UpdateTeamMemberErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateTeamMemberResponses, UpdateTeamMemberErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -526,7 +564,8 @@ export const updateTeamMember = <ThrowOnError extends boolean = false>(options: 
 /**
  * Registered clusters
  */
-export const listClusters = <ThrowOnError extends boolean = false>(options?: Options<ListClustersData, ThrowOnError>): RequestResult<ListClustersResponses, ListClustersErrors, ThrowOnError> => (options?.client ?? client).get<ListClustersResponses, ListClustersErrors, ThrowOnError>({
+export const listClusters = <ThrowOnError extends boolean = true>(options?: Options<ListClustersData, ThrowOnError>): RequestResult<ListClustersResponses, ListClustersErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListClustersResponses, ListClustersErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -539,7 +578,8 @@ export const listClusters = <ThrowOnError extends boolean = false>(options?: Opt
 /**
  * Register a cluster
  */
-export const createCluster = <ThrowOnError extends boolean = false>(options: Options<CreateClusterData, ThrowOnError>): RequestResult<CreateClusterResponses, CreateClusterErrors, ThrowOnError> => (options.client ?? client).post<CreateClusterResponses, CreateClusterErrors, ThrowOnError>({
+export const createCluster = <ThrowOnError extends boolean = true>(options: Options<CreateClusterData, ThrowOnError>): RequestResult<CreateClusterResponses, CreateClusterErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateClusterResponses, CreateClusterErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -556,7 +596,8 @@ export const createCluster = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * Forget a cluster without environment or managed instances
  */
-export const deleteCluster = <ThrowOnError extends boolean = false>(options: Options<DeleteClusterData, ThrowOnError>): RequestResult<DeleteClusterResponses, DeleteClusterErrors, ThrowOnError> => (options.client ?? client).delete<DeleteClusterResponses, DeleteClusterErrors, ThrowOnError>({
+export const deleteCluster = <ThrowOnError extends boolean = true>(options: Options<DeleteClusterData, ThrowOnError>): RequestResult<DeleteClusterResponses, DeleteClusterErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<DeleteClusterResponses, DeleteClusterErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -569,7 +610,8 @@ export const deleteCluster = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * One cluster
  */
-export const getCluster = <ThrowOnError extends boolean = false>(options: Options<GetClusterData, ThrowOnError>): RequestResult<GetClusterResponses, GetClusterErrors, ThrowOnError> => (options.client ?? client).get<GetClusterResponses, GetClusterErrors, ThrowOnError>({
+export const getCluster = <ThrowOnError extends boolean = true>(options: Options<GetClusterData, ThrowOnError>): RequestResult<GetClusterResponses, GetClusterErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetClusterResponses, GetClusterErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -582,7 +624,8 @@ export const getCluster = <ThrowOnError extends boolean = false>(options: Option
 /**
  * Change how a cluster is described
  */
-export const updateCluster = <ThrowOnError extends boolean = false>(options: Options<UpdateClusterData, ThrowOnError>): RequestResult<UpdateClusterResponses, UpdateClusterErrors, ThrowOnError> => (options.client ?? client).patch<UpdateClusterResponses, UpdateClusterErrors, ThrowOnError>({
+export const updateCluster = <ThrowOnError extends boolean = true>(options: Options<UpdateClusterData, ThrowOnError>): RequestResult<UpdateClusterResponses, UpdateClusterErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateClusterResponses, UpdateClusterErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -599,7 +642,8 @@ export const updateCluster = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * The cluster's Agent tokens, without their values
  */
-export const listClusterTokens = <ThrowOnError extends boolean = false>(options: Options<ListClusterTokensData, ThrowOnError>): RequestResult<ListClusterTokensResponses, ListClusterTokensErrors, ThrowOnError> => (options.client ?? client).get<ListClusterTokensResponses, ListClusterTokensErrors, ThrowOnError>({
+export const listClusterTokens = <ThrowOnError extends boolean = true>(options: Options<ListClusterTokensData, ThrowOnError>): RequestResult<ListClusterTokensResponses, ListClusterTokensErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListClusterTokensResponses, ListClusterTokensErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -612,7 +656,8 @@ export const listClusterTokens = <ThrowOnError extends boolean = false>(options:
 /**
  * Create an Agent token. Its value is returned only here.
  */
-export const createClusterToken = <ThrowOnError extends boolean = false>(options: Options<CreateClusterTokenData, ThrowOnError>): RequestResult<CreateClusterTokenResponses, CreateClusterTokenErrors, ThrowOnError> => (options.client ?? client).post<CreateClusterTokenResponses, CreateClusterTokenErrors, ThrowOnError>({
+export const createClusterToken = <ThrowOnError extends boolean = true>(options: Options<CreateClusterTokenData, ThrowOnError>): RequestResult<CreateClusterTokenResponses, CreateClusterTokenErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateClusterTokenResponses, CreateClusterTokenErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -629,7 +674,8 @@ export const createClusterToken = <ThrowOnError extends boolean = false>(options
 /**
  * Revoke a token and disconnect the Agent using it
  */
-export const revokeClusterToken = <ThrowOnError extends boolean = false>(options: Options<RevokeClusterTokenData, ThrowOnError>): RequestResult<RevokeClusterTokenResponses, RevokeClusterTokenErrors, ThrowOnError> => (options.client ?? client).delete<RevokeClusterTokenResponses, RevokeClusterTokenErrors, ThrowOnError>({
+export const revokeClusterToken = <ThrowOnError extends boolean = true>(options: Options<RevokeClusterTokenData, ThrowOnError>): RequestResult<RevokeClusterTokenResponses, RevokeClusterTokenErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<RevokeClusterTokenResponses, RevokeClusterTokenErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -642,7 +688,8 @@ export const revokeClusterToken = <ThrowOnError extends boolean = false>(options
 /**
  * Environments with their full settings
  */
-export const listEnvironments = <ThrowOnError extends boolean = false>(options?: Options<ListEnvironmentsData, ThrowOnError>): RequestResult<ListEnvironmentsResponses, ListEnvironmentsErrors, ThrowOnError> => (options?.client ?? client).get<ListEnvironmentsResponses, ListEnvironmentsErrors, ThrowOnError>({
+export const listEnvironments = <ThrowOnError extends boolean = true>(options?: Options<ListEnvironmentsData, ThrowOnError>): RequestResult<ListEnvironmentsResponses, ListEnvironmentsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListEnvironmentsResponses, ListEnvironmentsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -655,7 +702,8 @@ export const listEnvironments = <ThrowOnError extends boolean = false>(options?:
 /**
  * Create an environment on a cluster that has none
  */
-export const createEnvironment = <ThrowOnError extends boolean = false>(options: Options<CreateEnvironmentData, ThrowOnError>): RequestResult<CreateEnvironmentResponses, CreateEnvironmentErrors, ThrowOnError> => (options.client ?? client).post<CreateEnvironmentResponses, CreateEnvironmentErrors, ThrowOnError>({
+export const createEnvironment = <ThrowOnError extends boolean = true>(options: Options<CreateEnvironmentData, ThrowOnError>): RequestResult<CreateEnvironmentResponses, CreateEnvironmentErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateEnvironmentResponses, CreateEnvironmentErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -672,7 +720,8 @@ export const createEnvironment = <ThrowOnError extends boolean = false>(options:
 /**
  * One environment
  */
-export const getEnvironment = <ThrowOnError extends boolean = false>(options: Options<GetEnvironmentData, ThrowOnError>): RequestResult<GetEnvironmentResponses, GetEnvironmentErrors, ThrowOnError> => (options.client ?? client).get<GetEnvironmentResponses, GetEnvironmentErrors, ThrowOnError>({
+export const getEnvironment = <ThrowOnError extends boolean = true>(options: Options<GetEnvironmentData, ThrowOnError>): RequestResult<GetEnvironmentResponses, GetEnvironmentErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetEnvironmentResponses, GetEnvironmentErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -685,7 +734,8 @@ export const getEnvironment = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Replace an environment's settings
  */
-export const updateEnvironment = <ThrowOnError extends boolean = false>(options: Options<UpdateEnvironmentData, ThrowOnError>): RequestResult<UpdateEnvironmentResponses, UpdateEnvironmentErrors, ThrowOnError> => (options.client ?? client).put<UpdateEnvironmentResponses, UpdateEnvironmentErrors, ThrowOnError>({
+export const updateEnvironment = <ThrowOnError extends boolean = true>(options: Options<UpdateEnvironmentData, ThrowOnError>): RequestResult<UpdateEnvironmentResponses, UpdateEnvironmentErrors, ThrowOnError, 'data'> => (options.client ?? client).put<UpdateEnvironmentResponses, UpdateEnvironmentErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -702,7 +752,8 @@ export const updateEnvironment = <ThrowOnError extends boolean = false>(options:
 /**
  * All versions, by engine and then newest first
  */
-export const listVersions = <ThrowOnError extends boolean = false>(options?: Options<ListVersionsData, ThrowOnError>): RequestResult<ListVersionsResponses, ListVersionsErrors, ThrowOnError> => (options?.client ?? client).get<ListVersionsResponses, ListVersionsErrors, ThrowOnError>({
+export const listVersions = <ThrowOnError extends boolean = true>(options?: Options<ListVersionsData, ThrowOnError>): RequestResult<ListVersionsResponses, ListVersionsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListVersionsResponses, ListVersionsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -715,7 +766,8 @@ export const listVersions = <ThrowOnError extends boolean = false>(options?: Opt
 /**
  * Offer a version
  */
-export const createVersion = <ThrowOnError extends boolean = false>(options: Options<CreateVersionData, ThrowOnError>): RequestResult<CreateVersionResponses, CreateVersionErrors, ThrowOnError> => (options.client ?? client).post<CreateVersionResponses, CreateVersionErrors, ThrowOnError>({
+export const createVersion = <ThrowOnError extends boolean = true>(options: Options<CreateVersionData, ThrowOnError>): RequestResult<CreateVersionResponses, CreateVersionErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateVersionResponses, CreateVersionErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -732,7 +784,8 @@ export const createVersion = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * Change a version. Its image only while nothing uses it.
  */
-export const updateVersion = <ThrowOnError extends boolean = false>(options: Options<UpdateVersionData, ThrowOnError>): RequestResult<UpdateVersionResponses, UpdateVersionErrors, ThrowOnError> => (options.client ?? client).patch<UpdateVersionResponses, UpdateVersionErrors, ThrowOnError>({
+export const updateVersion = <ThrowOnError extends boolean = true>(options: Options<UpdateVersionData, ThrowOnError>): RequestResult<UpdateVersionResponses, UpdateVersionErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateVersionResponses, UpdateVersionErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -749,7 +802,8 @@ export const updateVersion = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * All cost centers
  */
-export const listCostCenters = <ThrowOnError extends boolean = false>(options?: Options<ListCostCentersData, ThrowOnError>): RequestResult<ListCostCentersResponses, ListCostCentersErrors, ThrowOnError> => (options?.client ?? client).get<ListCostCentersResponses, ListCostCentersErrors, ThrowOnError>({
+export const listCostCenters = <ThrowOnError extends boolean = true>(options?: Options<ListCostCentersData, ThrowOnError>): RequestResult<ListCostCentersResponses, ListCostCentersErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListCostCentersResponses, ListCostCentersErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -762,7 +816,8 @@ export const listCostCenters = <ThrowOnError extends boolean = false>(options?: 
 /**
  * Create a cost center
  */
-export const createCostCenter = <ThrowOnError extends boolean = false>(options: Options<CreateCostCenterData, ThrowOnError>): RequestResult<CreateCostCenterResponses, CreateCostCenterErrors, ThrowOnError> => (options.client ?? client).post<CreateCostCenterResponses, CreateCostCenterErrors, ThrowOnError>({
+export const createCostCenter = <ThrowOnError extends boolean = true>(options: Options<CreateCostCenterData, ThrowOnError>): RequestResult<CreateCostCenterResponses, CreateCostCenterErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateCostCenterResponses, CreateCostCenterErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -779,7 +834,8 @@ export const createCostCenter = <ThrowOnError extends boolean = false>(options: 
 /**
  * Rename, deactivate or reactivate a cost center
  */
-export const updateCostCenter = <ThrowOnError extends boolean = false>(options: Options<UpdateCostCenterData, ThrowOnError>): RequestResult<UpdateCostCenterResponses, UpdateCostCenterErrors, ThrowOnError> => (options.client ?? client).patch<UpdateCostCenterResponses, UpdateCostCenterErrors, ThrowOnError>({
+export const updateCostCenter = <ThrowOnError extends boolean = true>(options: Options<UpdateCostCenterData, ThrowOnError>): RequestResult<UpdateCostCenterResponses, UpdateCostCenterErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateCostCenterResponses, UpdateCostCenterErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -796,7 +852,8 @@ export const updateCostCenter = <ThrowOnError extends boolean = false>(options: 
 /**
  * The whole configuration allow-list
  */
-export const listConfigKeys = <ThrowOnError extends boolean = false>(options?: Options<ListConfigKeysData, ThrowOnError>): RequestResult<ListConfigKeysResponses, ListConfigKeysErrors, ThrowOnError> => (options?.client ?? client).get<ListConfigKeysResponses, ListConfigKeysErrors, ThrowOnError>({
+export const listConfigKeys = <ThrowOnError extends boolean = true>(options?: Options<ListConfigKeysData, ThrowOnError>): RequestResult<ListConfigKeysResponses, ListConfigKeysErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListConfigKeysResponses, ListConfigKeysErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -809,7 +866,8 @@ export const listConfigKeys = <ThrowOnError extends boolean = false>(options?: O
 /**
  * Allow a setting
  */
-export const createConfigKey = <ThrowOnError extends boolean = false>(options: Options<CreateConfigKeyData, ThrowOnError>): RequestResult<CreateConfigKeyResponses, CreateConfigKeyErrors, ThrowOnError> => (options.client ?? client).post<CreateConfigKeyResponses, CreateConfigKeyErrors, ThrowOnError>({
+export const createConfigKey = <ThrowOnError extends boolean = true>(options: Options<CreateConfigKeyData, ThrowOnError>): RequestResult<CreateConfigKeyResponses, CreateConfigKeyErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateConfigKeyResponses, CreateConfigKeyErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -826,7 +884,8 @@ export const createConfigKey = <ThrowOnError extends boolean = false>(options: O
 /**
  * Change a setting's constraints or disable it
  */
-export const updateConfigKey = <ThrowOnError extends boolean = false>(options: Options<UpdateConfigKeyData, ThrowOnError>): RequestResult<UpdateConfigKeyResponses, UpdateConfigKeyErrors, ThrowOnError> => (options.client ?? client).patch<UpdateConfigKeyResponses, UpdateConfigKeyErrors, ThrowOnError>({
+export const updateConfigKey = <ThrowOnError extends boolean = true>(options: Options<UpdateConfigKeyData, ThrowOnError>): RequestResult<UpdateConfigKeyResponses, UpdateConfigKeyErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateConfigKeyResponses, UpdateConfigKeyErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -843,7 +902,8 @@ export const updateConfigKey = <ThrowOnError extends boolean = false>(options: O
 /**
  * Everyone who has signed in or been added to a team
  */
-export const listUsers = <ThrowOnError extends boolean = false>(options?: Options<ListUsersData, ThrowOnError>): RequestResult<ListUsersResponses, ListUsersErrors, ThrowOnError> => (options?.client ?? client).get<ListUsersResponses, ListUsersErrors, ThrowOnError>({
+export const listUsers = <ThrowOnError extends boolean = true>(options?: Options<ListUsersData, ThrowOnError>): RequestResult<ListUsersResponses, ListUsersErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListUsersResponses, ListUsersErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -856,7 +916,8 @@ export const listUsers = <ThrowOnError extends boolean = false>(options?: Option
 /**
  * Grant or withdraw platform administration
  */
-export const updateUser = <ThrowOnError extends boolean = false>(options: Options<UpdateUserData, ThrowOnError>): RequestResult<UpdateUserResponses, UpdateUserErrors, ThrowOnError> => (options.client ?? client).patch<UpdateUserResponses, UpdateUserErrors, ThrowOnError>({
+export const updateUser = <ThrowOnError extends boolean = true>(options: Options<UpdateUserData, ThrowOnError>): RequestResult<UpdateUserResponses, UpdateUserErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateUserResponses, UpdateUserErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -873,7 +934,8 @@ export const updateUser = <ThrowOnError extends boolean = false>(options: Option
 /**
  * The audit log, newest first
  */
-export const listAuditEntries = <ThrowOnError extends boolean = false>(options?: Options<ListAuditEntriesData, ThrowOnError>): RequestResult<ListAuditEntriesResponses, ListAuditEntriesErrors, ThrowOnError> => (options?.client ?? client).get<ListAuditEntriesResponses, ListAuditEntriesErrors, ThrowOnError>({
+export const listAuditEntries = <ThrowOnError extends boolean = true>(options?: Options<ListAuditEntriesData, ThrowOnError>): RequestResult<ListAuditEntriesResponses, ListAuditEntriesErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListAuditEntriesResponses, ListAuditEntriesErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -886,7 +948,8 @@ export const listAuditEntries = <ThrowOnError extends boolean = false>(options?:
 /**
  * The state of the fleet repository
  */
-export const getGitOpsStatus = <ThrowOnError extends boolean = false>(options?: Options<GetGitOpsStatusData, ThrowOnError>): RequestResult<GetGitOpsStatusResponses, GetGitOpsStatusErrors, ThrowOnError> => (options?.client ?? client).get<GetGitOpsStatusResponses, GetGitOpsStatusErrors, ThrowOnError>({
+export const getGitOpsStatus = <ThrowOnError extends boolean = true>(options?: Options<GetGitOpsStatusData, ThrowOnError>): RequestResult<GetGitOpsStatusResponses, GetGitOpsStatusErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<GetGitOpsStatusResponses, GetGitOpsStatusErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -899,7 +962,8 @@ export const getGitOpsStatus = <ThrowOnError extends boolean = false>(options?: 
 /**
  * Read the whole fleet repository again
  */
-export const reindexFleetRepository = <ThrowOnError extends boolean = false>(options?: Options<ReindexFleetRepositoryData, ThrowOnError>): RequestResult<ReindexFleetRepositoryResponses, ReindexFleetRepositoryErrors, ThrowOnError> => (options?.client ?? client).post<ReindexFleetRepositoryResponses, ReindexFleetRepositoryErrors, ThrowOnError>({
+export const reindexFleetRepository = <ThrowOnError extends boolean = true>(options?: Options<ReindexFleetRepositoryData, ThrowOnError>): RequestResult<ReindexFleetRepositoryResponses, ReindexFleetRepositoryErrors, ThrowOnError, 'data'> => (options?.client ?? client).post<ReindexFleetRepositoryResponses, ReindexFleetRepositoryErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -912,7 +976,8 @@ export const reindexFleetRepository = <ThrowOnError extends boolean = false>(opt
 /**
  * Dismiss an indexer warning
  */
-export const resolveIndexerWarning = <ThrowOnError extends boolean = false>(options: Options<ResolveIndexerWarningData, ThrowOnError>): RequestResult<ResolveIndexerWarningResponses, ResolveIndexerWarningErrors, ThrowOnError> => (options.client ?? client).post<ResolveIndexerWarningResponses, ResolveIndexerWarningErrors, ThrowOnError>({
+export const resolveIndexerWarning = <ThrowOnError extends boolean = true>(options: Options<ResolveIndexerWarningData, ThrowOnError>): RequestResult<ResolveIndexerWarningResponses, ResolveIndexerWarningErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ResolveIndexerWarningResponses, ResolveIndexerWarningErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',
@@ -925,7 +990,8 @@ export const resolveIndexerWarning = <ThrowOnError extends boolean = false>(opti
 /**
  * Dragonfly vCPUs in use against the licence limit
  */
-export const getDragonflyLicense = <ThrowOnError extends boolean = false>(options?: Options<GetDragonflyLicenseData, ThrowOnError>): RequestResult<GetDragonflyLicenseResponses, GetDragonflyLicenseErrors, ThrowOnError> => (options?.client ?? client).get<GetDragonflyLicenseResponses, GetDragonflyLicenseErrors, ThrowOnError>({
+export const getDragonflyLicense = <ThrowOnError extends boolean = true>(options?: Options<GetDragonflyLicenseData, ThrowOnError>): RequestResult<GetDragonflyLicenseResponses, GetDragonflyLicenseErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<GetDragonflyLicenseResponses, GetDragonflyLicenseErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     security: [{
             in: 'cookie',
             name: 'nanaki_session',

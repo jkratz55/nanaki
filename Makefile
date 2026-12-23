@@ -94,19 +94,26 @@ lint-proto: $(BUF)
 	fi
 lint-web: $(WEB_MODULES)
 	npm --prefix web run typecheck
+	npm --prefix web run lint
 
 .PHONY: fmt
 fmt: $(GOLANGCI_LINT) ## Format the code
 	$(GOLANGCI_LINT) fmt ./...
 
 .PHONY: test
-test: ## Run unit and integration tests
+test: test-go test-web ## Run unit and integration tests (faster with -j2)
+
+.PHONY: test-go test-web
+test-go:
 	go test -race ./...
+test-web: $(WEB_MODULES)
+	npm --prefix web test
 
 .PHONY: build
-build: ## Build all binaries into bin/
+build: $(WEB_MODULES) ## Build the web application and all binaries into bin/
 	@mkdir -p $(BIN)
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki-portal ./cmd/portal
+	npm --prefix web run build
+	CGO_ENABLED=0 go build -trimpath -tags embedweb -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki-portal ./cmd/portal
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki-controller ./cmd/controller
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki-agent ./cmd/agent
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/nanaki ./cmd/cli
@@ -136,7 +143,7 @@ dev-down: dev-services-down $(KIND) ## Delete the cluster, but keep the database
 
 .PHONY: clean
 clean: ## Remove build output
-	rm -rf $(BIN)
+	rm -rf $(BIN) web/dist
 
 $(GOLANGCI_LINT):
 	@mkdir -p $(TOOLS)

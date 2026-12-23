@@ -11,8 +11,14 @@ After either, run the Portal:
 go run ./cmd/portal serve --config deploy/dev/portal.yaml
 ```
 
-The configuration expects the web application's development server on port 5173. Without
-it, sign in through the Portal itself:
+and the web application's development server, which passes requests on to it (run
+`npm --prefix web ci` first, once):
+
+```bash
+npm --prefix web run dev
+```
+
+Then open <http://localhost:5173>. Without that server, sign in through the Portal itself:
 
 ```bash
 NANAKI_HTTP__PUBLICURL=http://localhost:8080 go run ./cmd/portal serve --config deploy/dev/portal.yaml

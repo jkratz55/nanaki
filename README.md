@@ -6,8 +6,8 @@ Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
-WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53 of SPEC §21 are
-done: the foundations, the API contracts, and a Controller that creates,
+WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53 and WP-60 of SPEC
+§21 are done: the foundations, the API contracts, and a Controller that creates,
 upgrades, resizes, restarts, scales and deletes Redis instances, with TLS and
 network policies, and grows their volumes. It also rotates the passwords of
 Redis and Dragonfly instances and publishes them to Azure Key Vault. The Portal
@@ -30,8 +30,9 @@ do so can look at the password of an instance, and replace it if Nanaki manages
 it. Dragonfly instances use a renewed certificate without a restart. An event
 stream tells clients at once what has changed, every instance has a timeline of
 what happened to it, and administrators can search the audit log and see how
-much of the Dragonfly licence is in use. There is no web UI yet, and the CLI
-only answers `--version`.
+much of the Dragonfly licence is in use. The web UI has sign-in, navigation,
+live updates and its shared components, but no pages yet, and the CLI only
+answers `--version`.
 
 ## Layout
 
@@ -41,7 +42,7 @@ only answers `--version`.
 | `api/` | Kubernetes API types and the CRDs generated from them; the REST API contract in `openapi/` |
 | `proto/` | The protocol between Agents and the Portal |
 | `internal/` | Libraries shared by the binaries, and each binary's private code |
-| `web/` | The Portal's web application (so far only the generated API client) |
+| `web/` | The Portal's web application (React, TypeScript, MUI) |
 | `charts/` | Helm charts (so far only the CRD templates) |
 | `tools/` | Developer tools: `filelint`, `lintcheck`, `crdwrap`, `vendor-chart` and `devsync` |
 | `build/` | Dockerfiles |

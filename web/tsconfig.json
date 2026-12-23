@@ -2,9 +2,10 @@
   "compilerOptions": {
     "target": "es2023",
     "lib": ["es2023", "dom", "dom.iterable"],
+    "jsx": "react-jsx",
     "module": "esnext",
     "moduleResolution": "bundler",
-    "types": [],
+    "types": ["vite/client"],
     "paths": { "@/*": ["./src/*"] },
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -13,5 +14,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "openapi-ts.config.ts"]
+  "include": ["src", "*.config.ts"]
 }
