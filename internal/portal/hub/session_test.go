@@ -227,8 +227,13 @@ func TestSession_EndsWhenItsClusterIsDeletedWhileItIsChecked(t *testing.T) {
 		}, 10*time.Second, 10*time.Millisecond)
 		return nil
 	}))
-	require.NotNil(t, a.receive(t).GetHeartbeatAck()) // It is sent before the check.
-	a.requireEnd(t, codes.Unauthenticated, agentpb.Goodbye_REASON_TOKEN_REVOKED)
+	next := a.receive(t)
+	if next.GetHeartbeatAck() != nil { // Not if the check that waited is the one every session begins with.
+		next = a.receive(t)
+	}
+	require.Equal(t, agentpb.Goodbye_REASON_TOKEN_REVOKED, next.GetGoodbye().GetReason())
+	_, err := a.stream.Recv()
+	require.Equal(t, codes.Unauthenticated, status.Code(err), err)
 }
 
 func TestSession_EndsWhenItReportsAboutADeletedCluster(t *testing.T) {
