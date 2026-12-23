@@ -1,0 +1,78 @@
+{{- /* What the Controller needs where the instances are (SPEC §8.15). */ -}}
+{{- define "nanaki-cluster.controllerRules" -}}
+- {apiGroups: [nanaki.jkratz55.github.io], resources: [redisinstances], verbs: [get, list, watch, update, patch]}
+- {apiGroups: [nanaki.jkratz55.github.io], resources: [instancecredentials], verbs: [get, list, watch, create, update, patch, delete]}
+- apiGroups: [nanaki.jkratz55.github.io]
+  resources: [redisinstances/status, instancecredentials/status, redisinstances/finalizers, instancecredentials/finalizers]
+  verbs: [get, update, patch]
+- {apiGroups: [""], resources: [services, configmaps, serviceaccounts, secrets], verbs: [get, list, watch, create, update, patch, delete]}
+- {apiGroups: [""], resources: [pods], verbs: [get, list, watch, delete]}
+- {apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, list, watch, update, patch, delete]}
+- {apiGroups: [events.k8s.io], resources: [events], verbs: [create, patch]}
+- {apiGroups: [apps], resources: [statefulsets, deployments], verbs: [get, list, watch, create, update, patch, delete]}
+- {apiGroups: [policy], resources: [poddisruptionbudgets], verbs: [get, list, watch, create, update, patch, delete]}
+- {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list, watch, create, update, patch, delete]}
+- {apiGroups: [cert-manager.io], resources: [certificates], verbs: [get, list, watch, create, update, patch, delete]}
+- {apiGroups: [monitoring.coreos.com], resources: [servicemonitors], verbs: [get, list, watch, create, update, patch, delete]}
+- {apiGroups: [dragonflydb.io], resources: [dragonflies], verbs: [get, list, watch]}
+{{- end }}
+{{- if .Values.controller.enabled }}
+{{- $labels := include "nanaki-cluster.labels" (dict "root" $ "component" "controller") }}
+{{- $account := .Values.controller.serviceAccount }}
+{{- $clientId := .Values.controller.azureWorkloadIdentity.clientId }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account.name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+  {{- if or $clientId $account.annotations }}
+  annotations:
+    {{- if $clientId }}
+    azure.workload.identity/client-id: {{ $clientId | quote }}
+    {{- end }}
+    {{- with $account.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+---
+# Leader election.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nanaki-controller-leader
+  namespace: {{ .Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+rules:
+  - {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, list, watch, create, update, patch]}
+  - {apiGroups: [events.k8s.io, ""], resources: [events], verbs: [create, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nanaki-controller-leader
+  namespace: {{ .Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: nanaki-controller-leader}
+subjects:
+  - {kind: ServiceAccount, name: {{ $account.name }}, namespace: {{ .Release.Namespace }}}
+---
+# Whether volumes can grow. Storage classes belong to no namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nanaki-controller-cluster
+  labels: {{ $labels | nindent 4 }}
+rules:
+  - {apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nanaki-controller-cluster
+  labels: {{ $labels | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: nanaki-controller-cluster}
+subjects:
+  - {kind: ServiceAccount, name: {{ $account.name }}, namespace: {{ .Release.Namespace }}}
+{{- include "nanaki-cluster.access" (dict "root" $ "component" "controller" "values" .Values.controller "rules" (include "nanaki-cluster.controllerRules" $)) }}
+{{- end }}

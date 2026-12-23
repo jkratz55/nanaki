@@ -1,0 +1,25 @@
+{{- /* What the Agent needs where the instances are (SPEC §11.10). It can only get Secrets of which
+it knows the name, and never lists them. */ -}}
+{{- define "nanaki-cluster.agentRules" -}}
+- {apiGroups: [nanaki.jkratz55.github.io], resources: [redisinstances, instancecredentials], verbs: [get, list, watch, patch]}
+- {apiGroups: [dragonflydb.io], resources: [dragonflies], verbs: [get, list, watch, patch]}
+- {apiGroups: [apps], resources: [statefulsets], verbs: [get, list, watch, patch]}
+- {apiGroups: [apps], resources: [deployments], verbs: [get]}
+- {apiGroups: [""], resources: [pods, services], verbs: [get, list, watch]}
+- {apiGroups: [""], resources: [configmaps, events], verbs: [get, list]}
+- {apiGroups: [""], resources: [pods/log, persistentvolumeclaims, secrets], verbs: [get]}
+- {apiGroups: [cert-manager.io], resources: [certificates], verbs: [get, list, watch]}
+{{- end }}
+{{- if .Values.agent.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.agent.serviceAccount.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $ "component" "agent") | nindent 4 }}
+  {{- with .Values.agent.serviceAccount.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+{{- include "nanaki-cluster.access" (dict "root" $ "component" "agent" "values" .Values.agent "rules" (include "nanaki-cluster.agentRules" $)) }}
+{{- end }}

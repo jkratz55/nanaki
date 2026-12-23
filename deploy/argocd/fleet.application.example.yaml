@@ -1,0 +1,47 @@
+# Deploys the instances of the cluster prod-eastus2 (SPEC §10.5). The path is
+# <gitops.basePath>/<identifier of the cluster in the Portal>.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nanaki-fleet-prod-eastus2
+  namespace: argocd
+spec:
+  project: nanaki-fleet
+  source:
+    repoURL: https://bitbucket.example.com/scm/ops/fleet.git
+    targetRevision: main
+    path: clusters/prod-eastus2
+    directory: {recurse: true}
+  destination:
+    name: prod-eastus2
+    namespace: redis # only a default: every manifest names its own namespace
+  syncPolicy:
+    automated:
+      prune: true # Nanaki deletes an instance by removing its file.
+      selfHeal: true
+    syncOptions:
+      # Argo CD then owns only the fields that are in Git, and leaves the requests of the Agent
+      # alone. Never use Replace=true: it would remove them, and restart instances.
+      - ServerSideApply=true
+      - PruneLast=true
+      - RespectIgnoreDifferences=true
+      - SkipDryRunOnMissingResource=true
+      - FailOnSharedResource=true
+    retry:
+      limit: 5
+      backoff: {duration: 5s, factor: 2, maxDuration: 3m}
+  # The same requests, for installations that apply in the old way.
+  ignoreDifferences:
+    - group: nanaki.jkratz55.github.io
+      kind: RedisInstance
+      jqPathExpressions:
+        - .metadata.annotations["nanaki.jkratz55.github.io/restart-requested-at"]
+    - group: nanaki.jkratz55.github.io
+      kind: InstanceCredential
+      jqPathExpressions:
+        - .metadata.annotations["nanaki.jkratz55.github.io/rotate-requested-at"]
+    - group: dragonflydb.io
+      kind: Dragonfly
+      jqPathExpressions:
+        - .spec.podMetadata.annotations["nanaki.jkratz55.github.io/restarted-at"]
+        - .metadata.annotations["nanaki.jkratz55.github.io/tls-reloaded-hash"]

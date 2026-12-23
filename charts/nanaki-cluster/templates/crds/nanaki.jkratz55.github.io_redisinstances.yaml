@@ -6,6 +6,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
     controller-gen.kubebuilder.io/version: v0.23.0
   name: redisinstances.nanaki.jkratz55.github.io
 spec:

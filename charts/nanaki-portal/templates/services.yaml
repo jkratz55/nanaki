@@ -1,0 +1,65 @@
+{{- $labels := include "nanaki-portal.labels" (dict "root" $ "component" "portal") }}
+{{- $selector := include "nanaki-portal.selector" (dict "root" $ "component" "portal") }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-http
+  namespace: {{ .Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+  {{- with .Values.service.http.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.http.type }}
+  selector: {{ $selector | nindent 4 }}
+  ports:
+    - {name: http, port: 80, targetPort: http, appProtocol: http}
+---
+# For Agents.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-grpc
+  namespace: {{ .Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+  {{- with .Values.service.grpc.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.grpc.type }}
+  selector: {{ $selector | nindent 4 }}
+  ports:
+    - {name: grpc, port: 9090, targetPort: grpc, appProtocol: {{ ternary "https" "kubernetes.io/h2c" (ne .Values.grpc.tls.secretName "") }}}
+{{- if .Values.serviceMonitor.enabled }}
+---
+# The metrics have a Service of their own, because their port must not be reachable from
+# outside: it can also change the log level.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nanaki-portal.labels" (dict "root" $ "component" "metrics") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector: {{ $selector | nindent 4 }}
+  ports:
+    - {name: metrics, port: 8081, targetPort: ops}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "nanaki-portal.selector" (dict "root" $ "component" "metrics") | nindent 6 }}
+  endpoints:
+    - {port: metrics, interval: {{ .Values.serviceMonitor.interval }}}
+{{- end }}

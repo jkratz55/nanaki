@@ -1,0 +1,82 @@
+{{- if .Values.controller.enabled }}
+{{- with .Values.controller }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nanaki-controller
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+spec:
+  replicas: {{ .replicas }}
+  selector:
+    matchLabels:
+      {{- include "nanaki-cluster.selector" (dict "root" $ "component" "controller") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nanaki-cluster.labels" (dict "root" $ "component" "controller") | nindent 8 }}
+        {{- if .azureWorkloadIdentity.clientId }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+        {{- with .podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/controller/config.yaml") $ | sha256sum }}
+        {{- with .podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "nanaki-cluster.pod" (dict "root" $ "values" .) | nindent 6 }}
+      {{- if .affinity }}
+      affinity: {{ toYaml .affinity | nindent 8 }}
+      {{- else }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "nanaki-cluster.selector" (dict "root" $ "component" "controller") | nindent 20 }}
+      {{- end }}
+      containers:
+        - name: controller
+          image: {{ include "nanaki-cluster.image" (dict "root" $ "image" .image) }}
+          imagePullPolicy: {{ .image.pullPolicy }}
+          args:
+            - --config=/etc/nanaki/config/config.yaml
+            - --log-level={{ .log.level }}
+            - --log-format={{ .log.format }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            {{- include "nanaki-cluster.proxy" (dict "root" $ "values" .) | nindent 12 }}
+          ports:
+            - {name: metrics, containerPort: 8080}
+            - {name: health, containerPort: 8081}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+          resources: {{ toYaml .resources | nindent 12 }}
+          securityContext: {{ include "nanaki-cluster.containerSecurityContext" $ | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nanaki/config, readOnly: true}
+            {{- if .extraCa.configMapName }}
+            - {name: ca, mountPath: /etc/nanaki/ca, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: nanaki-controller}
+        {{- if .extraCa.configMapName }}
+        - name: ca
+          configMap:
+            name: {{ .extraCa.configMapName }}
+            items: [{key: {{ .extraCa.key | quote }}, path: ca.crt}]
+        {{- end }}
+{{- end }}
+{{- end }}

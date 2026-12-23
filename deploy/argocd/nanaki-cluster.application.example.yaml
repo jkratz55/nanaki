@@ -1,0 +1,36 @@
+# Installs the Controller, the Agent and the CRDs in the cluster prod-eastus2. The project must
+# allow cluster-wide resources, unlike the one for the fleet repository.
+#
+# The Secret nanaki-agent-token has to be created by hand or by whatever manages your secrets:
+# the Portal shows the token only once.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nanaki-cluster-prod-eastus2
+  namespace: argocd
+spec:
+  project: platform
+  source:
+    repoURL: registry.example.com/charts # an OCI registry, without oci://
+    chart: nanaki-cluster
+    targetRevision: 1.0.0
+    helm:
+      releaseName: nanaki-cluster
+      valuesObject:
+        controller:
+          image: {repository: registry.example.com/nanaki-controller}
+          azureWorkloadIdentity: {clientId: 00000000-0000-0000-0000-000000000000}
+        agent:
+          image: {repository: registry.example.com/nanaki-agent}
+          clusterName: prod-eastus2
+          portal: {address: "nanaki-agents.example.com:443"}
+  destination:
+    name: prod-eastus2
+    namespace: nanaki-system
+  syncPolicy:
+    # Deleting this Application keeps the CRDs and the namespaces of the instances: the chart
+    # marks them. Pruning is safe for the same reason.
+    automated: {prune: true, selfHeal: true}
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

@@ -33,6 +33,10 @@ SQLC := $(TOOLS)/sqlc-$(SQLC_VERSION)
 KIND_VERSION := v0.33.0
 KIND := $(TOOLS)/kind-$(KIND_VERSION)
 
+# The same as the library that the Controller uses.
+HELM_VERSION := v4.3.3
+HELM := $(TOOLS)/helm-$(HELM_VERSION)
+
 # Everything "make generate" writes.
 CHART_CRDS := charts/nanaki-cluster/templates/crds
 GENERATED  := api/crds api/v1alpha1/zz_generated.deepcopy.go $(CHART_CRDS) internal/agentpb \
@@ -74,10 +78,10 @@ verify-generate: ## Fail if generated code is out of date
 	fi
 
 .PHONY: lint
-lint: lint-code lint-layout lint-rules lint-proto lint-web ## Check style and structure (faster with -j4)
+lint: lint-code lint-layout lint-rules lint-proto lint-charts lint-web ## Check style and structure (faster with -j4)
 
 # The stages are independent of each other.
-.PHONY: lint-code lint-layout lint-rules lint-proto lint-web
+.PHONY: lint-code lint-layout lint-rules lint-proto lint-charts lint-web
 lint-code: $(GOLANGCI_LINT)
 	$(GOLANGCI_LINT) run ./...
 lint-layout:
@@ -92,6 +96,11 @@ lint-proto: $(BUF)
 		echo "$(BUF) breaking --against .git#branch=main"; \
 		$(BUF) breaking --against '.git#branch=main'; \
 	fi
+# What the charts contain is checked by the tests in test/integration.
+lint-charts: $(HELM)
+	@for values in charts/*/ci/*.yaml; do \
+		$(HELM) lint "$${values%/ci/*}" --strict --quiet --values "$$values" || exit 1; \
+	done
 lint-web: $(WEB_MODULES)
 	npm --prefix web run typecheck
 	npm --prefix web run lint
@@ -130,6 +139,14 @@ docker-portal docker-controller docker-agent: docker-%:
 	docker build --file build/$*.Dockerfile --tag $(IMAGE_REPOSITORY)-$*:$(IMAGE_TAG) \
 		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) .
 
+# One version for the images and the charts (SPEC §19.7). Charts insist on a semantic one.
+CHARTS_OUT ?= $(BIN)/charts
+.PHONY: package-charts
+package-charts: $(HELM) ## Package the Helm charts for a release, with VERSION=1.2.3
+	@mkdir -p $(CHARTS_OUT)
+	$(HELM) package charts/nanaki-portal charts/nanaki-cluster --destination $(CHARTS_OUT) \
+		--version $(VERSION:v%=%) --app-version $(VERSION)
+
 # Returns when both services are ready. See deploy/dev/README.md.
 .PHONY: dev-services dev-services-down
 dev-services: ## Start PostgreSQL and Keycloak for development
@@ -140,8 +157,8 @@ dev-services-down: ## Stop them, but keep the database
 # Can be run again at any time, for example to deploy a changed Controller or Agent. See
 # deploy/dev/README.md.
 .PHONY: dev-up dev-down
-dev-up: dev-services $(KIND) ## Start everything for development, including a kind cluster
-	KIND=$(KIND) deploy/dev/cluster/up.sh
+dev-up: dev-services $(KIND) $(HELM) ## Start everything for development, including a kind cluster
+	KIND=$(KIND) HELM=$(HELM) deploy/dev/cluster/up.sh
 dev-down: dev-services-down $(KIND) ## Delete the cluster, but keep the database and the fleet repository
 	$(KIND) delete cluster --name nanaki-dev --kubeconfig .dev/kubeconfig
 
@@ -158,6 +175,11 @@ $(KIND):
 	@mkdir -p $(TOOLS)
 	GOBIN=$(abspath $(TOOLS)) go install sigs.k8s.io/kind@$(KIND_VERSION)
 	mv $(TOOLS)/kind $@
+
+$(HELM):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(abspath $(TOOLS)) go install helm.sh/helm/v4/cmd/helm@$(HELM_VERSION)
+	mv $(TOOLS)/helm $@
 
 $(CONTROLLER_GEN):
 	@mkdir -p $(TOOLS)

@@ -1,0 +1,94 @@
+{{- $workDir := dig "gitops" "workDir" "/var/lib/nanaki/git" .Values.config }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nanaki-portal.labels" (dict "root" $ "component" "portal") | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels:
+      {{- include "nanaki-portal.selector" (dict "root" $ "component" "portal") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nanaki-portal.labels" (dict "root" $ "component" "portal") | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "nanaki-portal.pod" . | nindent 6 }}
+      # 5 seconds before SIGTERM, and up to 30 for requests that are being answered.
+      terminationGracePeriodSeconds: 45
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              {{- include "nanaki-portal.selector" (dict "root" $ "component" "portal") | nindent 14 }}
+      {{- with .Values.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: portal
+          image: {{ include "nanaki-portal.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve, --config=/etc/nanaki/config/config.yaml]
+          {{- with .Values.proxy }}
+          {{- if or .httpsProxy .httpProxy }}
+          env:
+            - {name: HTTPS_PROXY, value: {{ .httpsProxy | quote }}}
+            - {name: HTTP_PROXY, value: {{ .httpProxy | quote }}}
+            - {name: NO_PROXY, value: {{ .noProxy | quote }}}
+          {{- end }}
+          {{- end }}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: grpc, containerPort: 9090}
+            - {name: ops, containerPort: 8081}
+          # It answers at once, also while a migration goes on.
+          livenessProbe:
+            httpGet: {path: /healthz, port: ops}
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: ops}
+            periodSeconds: 5
+          # Until everybody has noticed that the pod is going away, new requests still arrive.
+          lifecycle:
+            preStop: {sleep: {seconds: 5}}
+          resources: {{ toYaml .Values.resources | nindent 12 }}
+          securityContext: {{ include "nanaki-portal.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nanaki/config, readOnly: true}
+            - {name: secrets, mountPath: /etc/nanaki/secrets, readOnly: true}
+            - {name: work, mountPath: {{ $workDir | quote }}}
+            {{- if .Values.grpc.tls.secretName }}
+            - {name: grpc-tls, mountPath: /etc/nanaki/grpc-tls, readOnly: true}
+            {{- end }}
+            {{- include "nanaki-portal.caMount" . | nindent 12 }}
+      volumes:
+        - name: config
+          configMap: {name: {{ .Release.Name }}}
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources: {{ include "nanaki-portal.allSecrets" . | nindent 14 }}
+        - name: work
+          emptyDir: {sizeLimit: {{ .Values.workDir.sizeLimit }}}
+        {{- with .Values.grpc.tls.secretName }}
+        - name: grpc-tls
+          secret: {secretName: {{ . }}, defaultMode: 0440}
+        {{- end }}
+        {{- include "nanaki-portal.caVolume" . | nindent 8 }}

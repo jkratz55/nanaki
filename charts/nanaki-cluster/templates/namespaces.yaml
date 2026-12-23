@@ -1,0 +1,14 @@
+{{- range list .Values.namespaces.redis .Values.namespaces.dragonfly }}
+{{- if .create }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $) | nindent 4 }}
+    pod-security.kubernetes.io/enforce: baseline
+  annotations:
+    {{- include "nanaki-cluster.keep" $ | nindent 4 }}
+{{- end }}
+{{- end }}

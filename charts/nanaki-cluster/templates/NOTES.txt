@@ -1,0 +1,9 @@
+{{- if .Values.agent.enabled -}}
+The Agent reports to {{ .Values.agent.portal.address }} as "{{ .Values.agent.clusterName }}". It starts as soon as there is
+the Secret {{ .Values.agent.tokenSecretName }} with the token from the page of the cluster in the Portal:
+
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.agent.tokenSecretName }} --from-literal={{ .Values.agent.tokenSecretKey }}=<token>
+
+{{ end -}}
+Uninstalling this chart keeps the CRDs and the namespaces of the instances. Instances go on
+working without the Controller, but nobody changes or repairs them.

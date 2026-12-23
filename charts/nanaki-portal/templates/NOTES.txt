@@ -1,0 +1,10 @@
+The Portal is at {{ .Values.config.http.publicUrl }}. Sign in as one of config.auth.bootstrapAdmins first.
+{{- if .Values.gateway.enabled }}
+
+Agents connect to {{ .Values.gateway.grpc.hostname }}. The gateway must not end their streams after a fixed
+time: docs/install.md says what that takes with yours.
+{{- end }}
+{{- if not .Values.config.http.trustedProxyCidrs }}
+
+config.http.trustedProxyCidrs is empty, so all users share one rate limit for signing in.
+{{- end }}

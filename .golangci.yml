@@ -49,14 +49,14 @@ linters:
         # Each binary's internals are private to it (SPEC §4.1). Shared code
         # lives in the top-level internal packages. tools/ is exempt: devsync
         # reuses the Controller's apply package. So is test/integration, which
-        # runs the Portal and the Agent together.
+        # runs the Portal and the Agent together, and checks the charts of all.
         portal-internals:
           files: ["$all", "!**/internal/portal/**", "!**/cmd/portal/**", "!**/tools/**", "!**/test/integration/**"]
           deny:
             - pkg: github.com/jkratz55/nanaki/internal/portal
               desc: Portal internals are private to the Portal (SPEC §4.1)
         controller-internals:
-          files: ["$all", "!**/internal/controller/**", "!**/cmd/controller/**", "!**/tools/**"]
+          files: ["$all", "!**/internal/controller/**", "!**/cmd/controller/**", "!**/tools/**", "!**/test/integration/**"]
           deny:
             - pkg: github.com/jkratz55/nanaki/internal/controller
               desc: Controller internals are private to the Controller (SPEC §4.1)

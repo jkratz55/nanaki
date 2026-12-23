@@ -1,0 +1,72 @@
+{{- if .Values.agent.enabled }}
+{{- with .Values.agent }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nanaki-agent
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $ "component" "agent") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate} # Two Agents of one cluster would take turns in replacing each other.
+  selector:
+    matchLabels:
+      {{- include "nanaki-cluster.selector" (dict "root" $ "component" "agent") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nanaki-cluster.labels" (dict "root" $ "component" "agent") | nindent 8 }}
+        {{- with .podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/agent/config.yaml") $ | sha256sum }}
+        {{- with .podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "nanaki-cluster.pod" (dict "root" $ "values" .) | nindent 6 }}
+      {{- with .affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: agent
+          image: {{ include "nanaki-cluster.image" (dict "root" $ "image" .image) }}
+          imagePullPolicy: {{ .image.pullPolicy }}
+          args: [--config=/etc/nanaki/config/config.yaml]
+          {{- with include "nanaki-cluster.proxy" (dict "root" $ "values" .) }}
+          env: {{ . | nindent 12 }}
+          {{- end }}
+          ports:
+            - {name: metrics, containerPort: 8081} # also health
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            initialDelaySeconds: 10
+          # It says nothing about the Portal: an outage there must not restart Agents.
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+          resources: {{ toYaml .resources | nindent 12 }}
+          securityContext: {{ include "nanaki-cluster.containerSecurityContext" $ | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nanaki/config, readOnly: true}
+            - {name: token, mountPath: /etc/nanaki/token, readOnly: true}
+            {{- if .extraCa.configMapName }}
+            - {name: ca, mountPath: /etc/nanaki/ca, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: nanaki-agent}
+        - name: token
+          secret:
+            secretName: {{ .tokenSecretName }}
+            items: [{key: {{ .tokenSecretKey | quote }}, path: token}]
+            defaultMode: 0440
+        {{- if .extraCa.configMapName }}
+        - name: ca
+          configMap:
+            name: {{ .extraCa.configMapName }}
+            items: [{key: {{ .extraCa.key | quote }}, path: ca.crt}]
+        {{- end }}
+{{- end }}
+{{- end }}

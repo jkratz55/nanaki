@@ -1,0 +1,61 @@
+# PostgreSQL for the Portal with CloudNativePG 1.31 (SPEC §19.4): three instances, continuous
+# archiving and a backup every night in Azure Blob Storage. Archiving is done by the Barman Cloud
+# plugin, which has to be installed next to the operator and needs cert-manager.
+#
+# The operator creates the Secret nanaki-db-app. Its key "uri" is what the Portal needs:
+#   secrets: {database: {name: nanaki-db-app, key: uri}}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: nanaki-db
+  namespace: nanaki
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:18
+  # A failover then loses nothing that was committed, unless no standby was there anyway.
+  postgresql: {synchronous: {method: any, number: 1, dataDurability: preferred}}
+  bootstrap:
+    # The Portal creates its tables itself, and the extension citext, which the owner of a
+    # database may do.
+    initdb: {database: nanaki, owner: nanaki}
+  storage: {size: 20Gi} # About 1 GB for a week of metrics of 200 instances, and the audit log.
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {memory: 1Gi}
+  affinity: {topologyKey: topology.kubernetes.io/zone}
+  # The identity that may write to the storage account.
+  serviceAccountTemplate:
+    metadata:
+      annotations: {azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000}
+  inheritedMetadata:
+    labels: {azure.workload.identity/use: "true"}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters: {barmanObjectName: nanaki-db}
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: nanaki-db
+  namespace: nanaki
+spec:
+  retentionPolicy: 30d
+  configuration:
+    destinationPath: https://examplebackups.blob.core.windows.net/nanaki-db
+    azureCredentials: {useDefaultAzureCredentials: true}
+    wal: {compression: gzip}
+    data: {compression: gzip}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: nanaki-db
+  namespace: nanaki
+spec:
+  schedule: "0 0 1 * * *" # with seconds: every day at 01:00
+  immediate: true
+  backupOwnerReference: self
+  cluster: {name: nanaki-db}
+  method: plugin
+  pluginConfiguration: {name: barman-cloud.cloudnative-pg.io}

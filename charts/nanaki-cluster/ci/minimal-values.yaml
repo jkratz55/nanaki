@@ -1,0 +1,4 @@
+# The least that is required.
+agent:
+  clusterName: prod-eastus2
+  portal: {address: "nanaki-agents.example.com:443"}

@@ -26,7 +26,7 @@ func TestWrap_RendersTheCRDWithTheKeepAnnotation(t *testing.T) {
 	wrapped, err := wrap(crd)
 	require.NoError(t, err)
 
-	want := strings.Replace(crd, "  annotations:\n", "  annotations:\n    helm.sh/resource-policy: keep\n", 1)
+	want := strings.Replace(crd, "  annotations:\n", "  annotations:\n    helm.sh/resource-policy: keep\n    argocd.argoproj.io/sync-options: Prune=false,Delete=false\n", 1)
 	assert.Equal(t, want, strings.TrimPrefix(render(t, wrapped, true), "\n"))
 	assert.Empty(t, strings.TrimSpace(render(t, wrapped, false)), "crds.enabled=false renders nothing")
 }

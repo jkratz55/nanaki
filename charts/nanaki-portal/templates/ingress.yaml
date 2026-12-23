@@ -1,0 +1,34 @@
+{{- if .Values.ingress.enabled }}
+{{- $labels := include "nanaki-portal.labels" (dict "root" $ "component" "portal") }}
+{{- $backends := dict
+  "http" (dict "host" (.Values.ingress.http.hostname | default (include "nanaki-portal.publicHost" $)) "port" "http")
+  "grpc" (dict "host" (required "ingress.grpc.hostname is required: the host to which Agents connect" .Values.ingress.grpc.hostname) "port" "grpc") }}
+{{- range $name := list "http" "grpc" }}
+{{- $values := get $.Values.ingress $name }}
+{{- $backend := get $backends $name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+  {{- with $values.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $.Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $values.tlsSecretName }}
+  tls: [{hosts: [{{ $backend.host | quote }}], secretName: {{ . }}}]
+  {{- end }}
+  rules:
+    - host: {{ $backend.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ $.Release.Name }}-{{ $name }}, port: {name: {{ $backend.port }}}}}
+{{- end }}
+{{- end }}

@@ -429,7 +429,8 @@ nanaki/
 │       ├── gittest/                Makes Git repositories for tests with the program git
 │       ├── postgrestest/           Runs a real PostgreSQL server for tests (container)
 │       ├── enginetest/             Runs real Redis, Sentinel and Dragonfly servers for tests (containers)
-│       └── redistest/              RedisInstances for tests
+│       ├── redistest/              RedisInstances for tests
+│       └── charttest/              Renders the Helm charts for tests
 │
 ├── tools/
 │   ├── filelint/                   Analyzers enforcing §4.2.1 and §4.2.2
@@ -603,10 +604,11 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 |---|---|
 | `make generate` | `controller-gen` (deepcopy, and raw CRDs into `api/crds/`), then `tools/crdwrap` (wraps each CRD into `charts/nanaki-cluster/templates/crds/`, §19.3), `buf generate`, `sqlc generate`, oapi-codegen (server and CLI client), and `@hey-api/openapi-ts` for the web client. |
 | `make verify-generate` | Runs `generate` and fails if the working tree changed. Used in CI. |
-| `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
+| `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `helm lint --strict` of both charts with the values in their `ci/`, `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
 | `make test` | Two independent stages, so `make -j2 test` is faster: `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
 | `make test-e2e` | kind-based end-to-end suite (§20.4). |
 | `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack, in the installed Google Chrome. Requires `make dev-up`, with the Portal and `tools/devsync` running; the CI recipe starts them. It starts the web application's development server itself. `NANAKI_URL` names another address, such as that of a Portal with the web application built in. |
+| `make package-charts VERSION=v1.2.3` | Packages both Helm charts for a release into `bin/charts` |
 | `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`: `nanaki-portal`, `nanaki-controller`, `nanaki-agent` and `nanaki` (the CLI). The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
 | `make docker` | Builds images `nanaki-portal`, `nanaki-controller`, `nanaki-agent` (multi-stage, distroless, non-root). The Portal image embeds `web/dist`. |
 | `make vendor-chart` | Fetches and verifies the pinned redis-ha chart (§8.3). |
@@ -663,6 +665,7 @@ Versions were verified against upstream registries on 2026-12-21. Implementers *
 | Logging | `go.uber.org/zap/exp` | v0.3.0 | `zapslog`: routes Echo's `*slog.Logger` into zap. |
 | Logging | `github.com/go-logr/zapr` | v1.3.0 | Routes controller-runtime and client-go (`logr`, `klog`) into zap. |
 | Config | `github.com/knadh/koanf/v2` | v2.4.1 | YAML file + environment overrides, decoded with `github.com/go-viper/mapstructure/v2`. Used only by `internal/configload`. |
+| Lua, only in tests | `github.com/yuin/gopher-lua` | v1.1.2 | Runs the health checks for Argo CD, which uses it too |
 | CLI | `github.com/spf13/cobra` | v1.10.2 | With `golang.org/x/term` v0.49.0, which tells whether somebody is looking. |
 | Cron parsing | `github.com/robfig/cron/v3` | v3.0.1 | Validation of snapshot schedules only. |
 | Versions | `golang.org/x/mod` | latest | `semver`, for comparing engine versions (rule U2). |
@@ -2270,7 +2273,7 @@ In each watched namespace (Role when `watchNamespaces` is set, ClusterRole other
 | `monitoring.coreos.com` | `servicemonitors` | get, list, watch, create, update, patch, delete |
 | `dragonflydb.io` | `dragonflies` | get, list, watch (to find pods for §8.9.3) |
 
-Cluster-scoped: `storage.k8s.io/storageclasses` get; `apiextensions.k8s.io/customresourcedefinitions` get, list (capability discovery). In its own namespace: `coordination.k8s.io/leases` for leader election.
+Cluster-scoped: `storage.k8s.io/storageclasses` get. Which APIs are installed is found out through Kubernetes' discovery, for which everybody has permission. In its own namespace: `coordination.k8s.io/leases` for leader election.
 
 ### 8.16 Upgrading the embedded chart
 
@@ -2661,7 +2664,7 @@ Requirements and reasons:
 | **Never** `Replace=true` | It would overwrite the Agent's annotations and trigger a second rollout. |
 | Annotation-based resource tracking (Argo CD default) | With label tracking, do not let children inherit `app.kubernetes.io/instance`. Nanaki's Controller never copies it (§8.6 step 3). |
 
-**Health checks** for `argocd-cm` (keys `resource.customizations.health.nanaki.jkratz55.github.io_RedisInstance`, `...nanaki.jkratz55.github.io_InstanceCredential`, `...dragonflydb.io_Dragonfly`). For the two Nanaki kinds: `Progressing` while `status.observedGeneration != metadata.generation` or `Ready` is absent; `Healthy` when the `Ready` condition is `True`; `Degraded` when `status.phase == "Failed"` or `Ready` is `False` with `phase` in `Degraded`, `Failed`; otherwise `Progressing`. For `Dragonfly`: `Healthy` when `status.phase` is `Ready` or `ready`; `Degraded` when `NotReady`; otherwise `Progressing`. The Lua sources are provided in `deploy/argocd/health/` with a test harness note.
+**Health checks** for `argocd-cm` (keys `resource.customizations.health.nanaki.jkratz55.github.io_RedisInstance`, `...nanaki.jkratz55.github.io_InstanceCredential`, `...dragonflydb.io_Dragonfly`). For the two Nanaki kinds: `Progressing` while `status.observedGeneration != metadata.generation` or `Ready` is absent; `Healthy` when the `Ready` condition is `True`; `Degraded` when `status.phase == "Failed"` or `Ready` is `False` with `phase` in `Degraded`, `Failed`; otherwise `Progressing`. An invalid specification is never processed, so with `phase == "Failed"` an outdated `observedGeneration` is `Degraded` too. An `InstanceCredential` has no phase: `Ready=False` is `Degraded` for the reasons `Forbidden`, `AuthenticationFailed` and `RequestFailed`, and `Progressing` otherwise. For `Dragonfly`: `Healthy` when `status.phase` is `Ready` or `ready`; `Degraded` when `NotReady`; otherwise `Progressing`. The Lua sources are in `deploy/argocd/health/`; `test/integration/argocd_test.go` runs them with the interpreter that Argo CD uses.
 
 **Sync latency.** Argo CD polls Git every two to three minutes by default. To make Portal changes apply within seconds, configure a Bitbucket webhook for `repo:refs_changed` to Argo CD's `/api/webhook` endpoint with `webhook.bitbucketserver.secret` set. The Portal does not trigger Argo CD itself.
 
@@ -3068,7 +3071,6 @@ Cluster-wide when `watchNamespaces` is empty, otherwise a Role per namespace.
 | `""` | `pods/log` | get | `logs` diagnostic |
 | `""` | `secrets` | get | Access resolver, reveal. **No** list or watch. |
 | `cert-manager.io` | `certificates` | get, list, watch | Certificate expiry, and noticing renewals without watching Secrets (§11.9) |
-| `apiextensions.k8s.io` | `customresourcedefinitions` | get, list | CRD presence |
 
 `get` on Secrets across all watched namespaces is the most sensitive grant in the system. §17.4 discusses it and how `watchNamespaces` narrows it.
 
@@ -5488,7 +5490,7 @@ The Agent needs `get` on Secrets to authenticate to Redis and to serve reveal. M
 
 ### 17.6 Fleet repo and Argo CD
 
-The Bitbucket service user can merge to the fleet repo. To bound what that implies, the Argo CD `AppProject` used by the Nanaki applications **SHOULD** allow only: destination namespaces = the two engine namespaces; namespaced kinds `RedisInstance`, `InstanceCredential` (`nanaki.jkratz55.github.io`), `Dragonfly` (`dragonflydb.io`), `Certificate` (`cert-manager.io`), `NetworkPolicy` (`networking.k8s.io`), `ConfigMap` (core, for the marker); no cluster-scoped kinds; source repo = the fleet repo. An example is in `deploy/argocd/appproject.example.yaml`.
+The Bitbucket service user can merge to the fleet repo. To bound what that implies, the Argo CD `AppProject` used by the Nanaki applications **SHOULD** allow only: destination namespaces = the two engine namespaces; namespaced kinds `RedisInstance`, `InstanceCredential` (`nanaki.jkratz55.github.io`), `Dragonfly` (`dragonflydb.io`), `Certificate` (`cert-manager.io`), `NetworkPolicy` (`networking.k8s.io`), `ConfigMap` (core, for the marker); no cluster-scoped kinds; source repo = the fleet repo. An example is in `deploy/argocd/fleet.appproject.example.yaml`.
 
 **Who can change the fleet repo decides who can change production.** Two rules keep the Portal's approval model from being bypassed through Bitbucket:
 
@@ -5603,18 +5605,19 @@ Three images, built by multi-stage Dockerfiles under `build/` (`build/portal.Doc
 | `Deployment` | 2 replicas by default, rolling update `maxUnavailable: 0`, topology spread across nodes, `terminationGracePeriodSeconds: 45` |
 | `Service` `<release>-http` | Port 80 → 8080 |
 | `Service` `<release>-grpc` | Port 9090, `appProtocol: kubernetes.io/h2c` (or `https` when the Portal terminates TLS itself) |
-| `HTTPRoute` + `GRPCRoute` | The default (`gateway.enabled: true`): `parentRefs`, a hostname for the UI/API and a separate hostname for agents. `/api/v1/events` has a rule of its own with `timeouts.request: 0s`, because event streams stay open for hours and some gateways end requests after 15 seconds by default. The stream shows a sign of life every 20 seconds, which the idle timeout must exceed |
+| `HTTPRoute` + `GRPCRoute` | The default (`gateway.enabled: true`): `parentRefs`, a hostname for the UI/API (by default that of `publicUrl`) and a separate hostname for agents. `/api/v1/events` has a rule of its own with `timeouts.request: 0s`, because event streams stay open for hours and some gateways end requests after 15 seconds by default. The stream shows a sign of life every 20 seconds, which the idle timeout must exceed |
 | `Ingress` (two) | Alternative, off by default (`ingress.enabled`): one for HTTP, one for gRPC with controller-specific backend-protocol annotations supplied through values |
 | `ConfigMap` | The config file of §13.2, rendered from values |
 | `Secret` references | `existingSecret` names for the database URL, OIDC client secret, Bitbucket token, webhook secret; mounted as files |
 | `PodDisruptionBudget` | `minAvailable: 1` |
-| `ServiceMonitor` | Optional |
+| `ServiceMonitor` | Optional, with a Service of its own: the port also serves `/loglevel` and must not be reachable from outside |
 | `CronJob` `catalog-export` | Optional: runs `portal catalog export --file /export/catalog.yaml` nightly into a PVC (`catalogExport.persistence`). It writes to a volume only: the Portal has no Kubernetes client and mounts no ServiceAccount token (§4.1, §17.9), so it cannot write a ConfigMap. Include the PVC in the cluster's backups |
 | Extra CA bundle | `extraCa.configMapName` / `extraCa.key`: mounts a PEM bundle and sets `tls.extraCaFile` (§13.2). Needed when Keycloak or Bitbucket use an internal CA |
 | Proxy | `proxy.httpsProxy`, `proxy.httpProxy`, `proxy.noProxy` set the standard environment variables on the pod |
-| `Job` `migrate` | Optional pre-upgrade hook running `portal migrate` when `db.autoMigrate` is false |
+| `Job` `migrate` | Pre-install and pre-upgrade hook running `portal migrate`, when `config.db.autoMigrate` is false. It gets the database URL through the environment, because the ConfigMap does not exist yet when it runs |
+| `extraObjects` | Further manifests, in which templates work, for what only one gateway knows |
 
-Exposing the agent hub: the gateway terminates TLS and forwards HTTP/2 to the backend. Whatever gateway is used, its **stream idle timeout for the gRPC route must exceed the heartbeat interval** (15 s) with margin; the application heartbeat keeps the stream active. Where a gateway cannot carry long-lived streams, set `grpc.tls` and expose port 9090 through a TLS-passthrough route or a `LoadBalancer` Service.
+Exposing the agent hub: the gateway terminates TLS and forwards HTTP/2 to the backend. Whatever gateway is used, its **stream idle timeout for the gRPC route must exceed the heartbeat interval** (15 s) with margin; the application heartbeat keeps the stream active. It must not limit the duration of the whole request either, for which a `GRPCRoute` has no field. Checked with Envoy Gateway 1.10: its default limit of 15 seconds begins when the client has finished sending, which never happens on this stream, so nothing has to be set. Event streams are ordinary requests and do need the `0s` above. Where a gateway cannot carry long-lived streams, set `grpc.tls` and expose port 9090 through a TLS-passthrough route or a `LoadBalancer` Service.
 
 ### 19.3 Chart `nanaki-cluster`
 
@@ -5622,19 +5625,28 @@ Installed in every target cluster, normally through Argo CD.
 
 | Object | Notes |
 |---|---|
-| CRDs | `RedisInstance`, `InstanceCredential`, as Helm **templates** under `templates/crds/`, behind `crds.enabled`, each annotated `helm.sh/resource-policy: keep`, so that chart upgrades update them and uninstall does not delete instances. The chart has **no** top-level `crds/` directory: Helm installs files there once and never upgrades them, and having both would install each CRD twice. The templates are generated, not hand-written: `tools/crdwrap` (run by `make generate`) reads each file in `api/crds/`, wraps it in `{{- if .Values.crds.enabled }}` … `{{- end }}`, adds the keep annotation, and escapes any `{{` in descriptions |
+| CRDs | `RedisInstance`, `InstanceCredential`, as Helm **templates** under `templates/crds/`, behind `crds.enabled`, each annotated `helm.sh/resource-policy: keep` and, because Argo CD does not promise to honour that, `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, so that chart upgrades update them and uninstall does not delete instances. The chart has **no** top-level `crds/` directory: Helm installs files there once and never upgrades them, and having both would install each CRD twice. The templates are generated, not hand-written: `tools/crdwrap` (run by `make generate`) reads each file in `api/crds/`, wraps it in `{{- if .Values.crds.enabled }}` … `{{- end }}`, adds the two annotations, and escapes any `{{` in descriptions |
 | Controller `Deployment` | 2 replicas, leader election; ServiceAccount annotated for Azure Workload Identity (`azure.workload.identity/client-id` from values) and pods labelled `azure.workload.identity/use: "true"`. `POD_NAMESPACE` is set from the Downward API (§8.1). `extraCa.*` and `proxy.*` values as in the Portal chart, for clusters that reach Azure Key Vault through an inspecting proxy |
 | Controller `ConfigMap` | §8.2 from values |
 | Agent `Deployment` | 1 replica, `Recreate` |
 | Agent `ConfigMap` | §11.1 from values |
 | Agent token | `agent.tokenSecretName` (default `nanaki-agent-token`; an existing Secret with key `token`); never created from plain values. The Portal's "Create token" dialog prints the matching `kubectl` command (§15.7.6) |
 | Agent connectivity | `agent.extraCa.*` for a Portal gateway certificate from an internal CA (sets `portal.tls.caFile`), and `agent.proxy.*` |
-| RBAC | §8.15 and §11.10; ClusterRoles or per-namespace Roles depending on `watchNamespaces` |
-| Engine namespaces | `namespaces.redis` and `namespaces.dragonfly`, each with `name` (defaults `redis`, `dragonfly`) and `create` (default true). Created namespaces are labelled `pod-security.kubernetes.io/enforce: baseline`; the redis-ha and Dragonfly pods are expected to satisfy `baseline`. The names must match the environment's settings in the Portal (§6.12). |
-| `NetworkPolicy` for `nanaki-system` | Optional: allow egress to the API server, DNS, the Portal, Key Vault and the engine namespaces |
+| RBAC | §8.15 and §11.10; ClusterRoles or per-namespace Roles. Each of the two components has `watchAllNamespaces` and `extraNamespaces`, from which the chart makes `watchNamespaces`. By default the Controller has only the two engine namespaces, and the Agent all, because it discovers unmanaged instances |
+| Engine namespaces | `namespaces.redis` and `namespaces.dragonfly`, each with `name` (defaults `redis`, `dragonfly`) and `create` (default true). They carry the same two annotations as the CRDs: with the namespace, all instances in it would be deleted. Created namespaces are labelled `pod-security.kubernetes.io/enforce: baseline`; the redis-ha and Dragonfly pods are expected to satisfy `baseline`. The names must match the environment's settings in the Portal (§6.12). |
+| `NetworkPolicy` for `nanaki-system` | Optional: allow egress to the API server, DNS, the Portal, Key Vault and the namespaces with instances, and ingress to the metrics from `networkPolicy.monitoringNamespaces` (empty means nobody). A gateway in the same cluster needs a rule in `networkPolicy.extraEgress`, because a policy sees the port of its pods |
 | `ServiceMonitor`s | Optional |
 
-`controller.enabled` and `agent.enabled` allow installing either alone.
+`controller.enabled` and `agent.enabled` allow installing either alone. All objects have fixed names, because the chart exists once per cluster, and the federated credential in Azure names the ServiceAccount.
+
+**Common to both charts**
+
+- **Configuration files** are not modelled value by value. `config` (for the cluster chart `controller.config` and `agent.config`) is the file of §13.2, §8.2 or §11.1 itself, as far as it differs from the defaults, and the chart adds what it knows better, such as the paths of mounted Secrets. Setting such a key by hand, and any secret in `config`, fails the installation.
+- `values.schema.json` refuses values that the chart does not know, so that a typo is an error.
+- With a proxy, the API server and all names inside of the cluster are exceptions: the Kubernetes clients honour `HTTPS_PROXY` too.
+- Pods satisfy the Pod Security level `restricted`, and restart when their configuration file changes. The Portal waits 5 seconds before it stops, until the gateway knows.
+- `make dev-up` installs `nanaki-cluster`, so the development cluster always has the permissions of a real one.
+- Tests (`test/integration/charts_test.go`) render both charts with the files in `ci/`, let a real API server check every object and every pod, load the configuration files with the loaders of the three programs, and check that the Agent may only `get` Secrets.
 
 ### 19.4 PostgreSQL
 
@@ -5680,10 +5692,10 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 - **`make dev-services`**: starts only PostgreSQL and Keycloak in containers (`deploy/dev/compose.yaml`, on `127.0.0.1:15432` and `127.0.0.1:18080`) with the seeded realm described below, and returns when both are ready. It needs no Kubernetes cluster, so the Portal can be developed and its login tested from the first Portal work package (WP-20). `make dev-services-down` stops them and keeps the database. The Portal's configuration for these services is `deploy/dev/portal.yaml`; it is in the repository because nothing in it differs between machines.
 - **`make dev-up`**: runs `dev-services`, then `deploy/dev/cluster/up.sh`, which can be run again at any time and brings everything up to date. It
   1. creates the kind cluster `nanaki-dev` (three workers, so anti-affinity is satisfiable). kind's built-in `kindnet` enforces NetworkPolicy (checked with kind 0.33), so the policies of §8.11 and §9.4 are exercised without another CNI. The developer's own kubeconfig is neither read nor changed;
-  2. installs cert-manager with a self-signed CA `ClusterIssuer` `internal-ca`, the Dragonfly operator and the Nanaki CRDs (from `api/crds/`);
+  2. installs cert-manager with a self-signed CA `ClusterIssuer` `internal-ca`, and the Dragonfly operator;
   3. initialises the bare fleet repository `.dev/fleet.git`;
   4. migrates the Portal's database and imports `deploy/dev/cluster/catalog.yaml`: a cost center, a team, the cluster `dev` and its environment;
-  5. builds the images of the Controller and the Agent and runs both **in the cluster**. They have to talk to pods, and from a Mac the addresses of a kind cluster's pods cannot be reached. The Agent gets a token, whose hash the script writes to the Portal's database, and connects to the Portal on the developer's machine.
+  5. builds the images of the Controller and the Agent and installs both **in the cluster** with the chart `nanaki-cluster`. They have to talk to pods, and from a Mac the addresses of a kind cluster's pods cannot be reached. The Agent gets a token, whose hash the script writes to the Portal's database, and connects to the Portal on the developer's machine.
 
   `make dev-down` deletes the cluster and stops the services, but keeps the database and the fleet repository.
 - The seeded Keycloak realm has `admin@example.com` as bootstrap admin and `dev@example.com` as a regular user, both with verified e-mail addresses (a bootstrap admin needs `email_verified: true`, §13.3.3); passwords are in `deploy/dev/README.md`. Their user IDs are fixed in the realm file: Keycloak would otherwise invent new ones each time its container is created, and a returning user would no longer match the `users` row of the database, which is kept.
@@ -5691,7 +5703,7 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 
 ### 19.7 Versioning and upgrades
 
-- One product version (semantic versioning) for all binaries and both charts.
+- One product version (semantic versioning) for all binaries and both charts. `make docker package-charts VERSION=v1.2.3` builds a release: the charts then use the images with that tag.
 - **Upgrade order**: Portal first, then `nanaki-cluster` per environment. The Portal therefore must accept Agents of the previous minor version; the protocol rules in §12 guarantee that additions are compatible.
 - Database migrations are forward-only and must be compatible with the previous Portal version running concurrently during a rolling update (add columns as nullable or defaulted; drop in a later release).
 - CRD changes within `v1alpha1` are additive. A breaking change requires a new API version and a conversion plan.

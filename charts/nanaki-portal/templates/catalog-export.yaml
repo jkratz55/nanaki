@@ -1,0 +1,56 @@
+{{- if .Values.catalogExport.enabled }}
+{{- $labels := include "nanaki-portal.labels" (dict "root" $ "component" "catalog-export") }}
+{{- with .Values.catalogExport }}
+{{- if not .persistence.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $.Release.Name }}-catalog
+  namespace: {{ $.Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+  annotations:
+    # It is a backup, so it has to survive what it is a backup of.
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .persistence.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: {requests: {storage: {{ .persistence.size }}}}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $.Release.Name }}-catalog-export
+  namespace: {{ $.Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+spec:
+  schedule: {{ .schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      template:
+        metadata:
+          labels: {{ $labels | nindent 12 }}
+        spec:
+          {{- include "nanaki-portal.pod" $ | nindent 10 }}
+          restartPolicy: OnFailure
+          containers:
+            - {{- include "nanaki-portal.databaseContainer" (dict "root" $ "component" "catalog-export" "args" (list "catalog" "export" "--file" "/export/catalog.yaml") "resources" .resources) | nindent 14 }}
+              volumeMounts:
+                - {name: secrets, mountPath: /etc/nanaki/secrets, readOnly: true}
+                - {name: export, mountPath: /export}
+                {{- include "nanaki-portal.caMount" $ | nindent 16 }}
+          volumes:
+            - name: secrets
+              projected:
+                defaultMode: 0440
+                sources: {{ include "nanaki-portal.databaseSecret" $ | nindent 18 }}
+            - name: export
+              persistentVolumeClaim: {claimName: {{ .persistence.existingClaim | default (printf "%s-catalog" $.Release.Name) }}}
+            {{- include "nanaki-portal.caVolume" $ | nindent 12 }}
+{{- end }}
+{{- end }}

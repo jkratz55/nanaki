@@ -1,0 +1,161 @@
+# Values of the chart nanaki-portal. docs/install.md explains how to install it.
+#
+# These are required: config.http.publicUrl, config.auth.oidc.issuerUrl,
+# config.gitops.bitbucket.{baseUrl,projectKey,repositorySlug,username}, config.gitops.author.email,
+# secrets.*.name, and what belongs to the way in which the Portal is exposed.
+
+image:
+  repository: ghcr.io/jkratz55/nanaki-portal
+  tag: "" # empty: the version of the chart
+  digest: "" # such as sha256:..., which wins over the tag
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicas: 2
+
+# The configuration file (SPEC §13.2), as far as it differs from the defaults. It ends up in a
+# ConfigMap, so secrets are refused here: see below. The chart itself sets the paths of
+# mounted files and the ports.
+config:
+  http:
+    publicUrl: "" # such as https://nanaki.example.com
+    # The addresses of the gateway or ingress controller. Without them, all users share the
+    # rate limit for signing in, and the audit log shows the address of the gateway.
+    trustedProxyCidrs: []
+  auth:
+    oidc:
+      issuerUrl: "" # such as https://keycloak.example.com/realms/platform
+    bootstrapAdmins: [] # e-mail addresses of the first administrators
+  gitops:
+    bitbucket:
+      baseUrl: "" # such as https://bitbucket.example.com
+      projectKey: ""
+      repositorySlug: ""
+      username: "" # the slug of the service user
+    author:
+      email: "" # of the service user
+
+# Existing Secrets. The Portal reads them when it starts: restart it after a change.
+secrets:
+  # The address of PostgreSQL with user and password, such as
+  # postgres://nanaki:...@host:5432/nanaki?sslmode=verify-full&sslrootcert=/etc/nanaki/ca/ca.crt
+  database:
+    name: ""
+    key: url
+  oidcClientSecret:
+    name: ""
+    key: clientSecret
+  # The personal HTTP access token of the service user.
+  bitbucketToken:
+    name: ""
+    key: token
+  # Empty turns the webhook off. The Portal then asks Bitbucket every 30 seconds.
+  bitbucketWebhookSecret:
+    name: ""
+    key: secret
+
+# A ConfigMap with certificate authorities that are trusted in addition to the usual ones, for
+# Keycloak and Bitbucket. PostgreSQL can use the file too: /etc/nanaki/ca/ca.crt.
+extraCa:
+  configMapName: ""
+  key: ca.crt
+
+proxy:
+  httpsProxy: ""
+  httpProxy: ""
+  noProxy: ""
+
+# ---------------------------------------------------------------------------- Access
+# Agents keep one connection for days. Whatever is in front of the Portal must not end a gRPC
+# stream after a fixed time, nor one that has been silent for less than a minute.
+
+# With the Gateway API.
+gateway:
+  enabled: true
+  # Required. The Gateways, as in every route, such as [{name: public, namespace: gateways}].
+  parentRefs: []
+  http:
+    parentRefs: [] # instead of the ones above
+    hostname: "" # empty: the host of config.http.publicUrl
+    annotations: {}
+  # Required. Agents connect to a host of their own.
+  grpc:
+    parentRefs: []
+    hostname: "" # such as nanaki-agents.example.com
+    annotations: {}
+
+# With an ingress controller instead.
+ingress:
+  enabled: false
+  className: ""
+  http:
+    hostname: ""
+    annotations: {}
+    tlsSecretName: ""
+  grpc:
+    hostname: ""
+    # Usually one of them says that the backend speaks gRPC.
+    annotations: {}
+    tlsSecretName: ""
+
+service:
+  http:
+    type: ClusterIP
+    annotations: {}
+  grpc:
+    type: ClusterIP
+    annotations: {}
+
+# Lets the Portal itself encrypt the connections of Agents, for a gateway that passes TLS on or
+# a Service of type LoadBalancer.
+grpc:
+  tls:
+    secretName: "" # of type kubernetes.io/tls
+
+# ------------------------------------------------------------------------------- Jobs
+# Writes the catalog (teams, versions, environments and so on) to a volume every night. With
+# the fleet repository, it is what brings the Portal back after its database was lost. Include
+# the volume in the backups of the cluster.
+catalogExport:
+  enabled: false
+  schedule: "0 2 * * *"
+  persistence:
+    existingClaim: ""
+    size: 1Gi
+    storageClassName: "" # empty: the default of the cluster
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# If config.db.autoMigrate is false, a Job changes the database before each upgrade. Otherwise
+# the first new pod does it.
+migrate:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# ------------------------------------------------------------------------------- Pods
+podDisruptionBudget:
+  enabled: true # has no effect with only one replica
+  minAvailable: 1
+serviceMonitor:
+  enabled: false # needs the Prometheus Operator
+  interval: 30s
+  labels: {}
+
+# Each replica keeps a clone of the fleet repository.
+workDir:
+  sizeLimit: 1Gi
+
+resources:
+  requests: {cpu: 200m, memory: 256Mi}
+  limits: {memory: 1Gi}
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+
+# Further objects, in which templates work. For what only your gateway knows, such as a policy.
+extraObjects: []

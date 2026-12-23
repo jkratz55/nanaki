@@ -1,0 +1,150 @@
+# Values of the chart nanaki-cluster. Install it once in each cluster, in the namespace
+# nanaki-system. docs/install.md explains how.
+#
+# Two values are required for the Agent: agent.clusterName and agent.portal.address.
+
+crds:
+  # Uninstalling the chart keeps the CRDs, because every instance would be deleted with them.
+  enabled: true
+
+# Where the instances are. The names must be the same as in the settings of the environment
+# in the Portal. Uninstalling the chart keeps the namespaces and what is in them.
+namespaces:
+  redis:
+    name: redis
+    create: true
+  dragonfly:
+    name: dragonfly
+    create: true
+
+# The DNS domain of the cluster, which is part of the names of all Services.
+clusterDomain: cluster.local
+
+imagePullSecrets: []
+
+# ------------------------------------------------------------------------- Controller
+controller:
+  enabled: true
+  image:
+    repository: ghcr.io/jkratz55/nanaki-controller
+    tag: "" # empty: the version of the chart
+    digest: "" # such as sha256:..., which wins over the tag
+    pullPolicy: IfNotPresent
+  replicas: 2 # Only one works at a time. The other one takes over.
+  log:
+    level: info
+    format: json
+
+  # The Controller works in the namespaces above, and in these. With watchAllNamespaces it
+  # gets a ClusterRole that lets it change workloads and Secrets everywhere.
+  watchAllNamespaces: false
+  extraNamespaces: []
+
+  # The configuration file (SPEC §8.2), as far as it differs from the defaults. The chart
+  # itself sets watchNamespaces, clusterDomain and tls.extraCaFile.
+  config: {}
+
+  serviceAccount:
+    name: nanaki-controller # The federated credential in Azure names it.
+    annotations: {}
+  azureWorkloadIdentity:
+    # The client ID of the managed identity that may write to the Key Vault. Empty if no
+    # environment uses one.
+    clientId: ""
+
+  # A ConfigMap with certificate authorities that are trusted in addition to the usual ones,
+  # for clusters that reach Azure through an inspecting proxy.
+  extraCa:
+    configMapName: ""
+    key: ca.crt
+  # The API server and the names inside of the cluster never go through the proxy.
+  proxy:
+    httpsProxy: ""
+    httpProxy: ""
+    noProxy: ""
+
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+
+# ------------------------------------------------------------------------------ Agent
+agent:
+  enabled: true
+  image:
+    repository: ghcr.io/jkratz55/nanaki-agent
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  log:
+    level: info
+    format: json
+
+  # Required. The identifier of the cluster in the Portal.
+  clusterName: ""
+  portal:
+    # Required. Where the Portal expects Agents, such as nanaki-agents.example.com:443.
+    address: ""
+    tls:
+      enabled: true
+      serverName: "" # empty: the host of the address
+  # The Secret with the token that the Portal has shown when it was created. Make it with the
+  # command that the Portal shows next to it.
+  tokenSecretName: nanaki-agent-token
+  tokenSecretKey: token
+
+  # Whether to look for instances in all namespaces, also those that Nanaki does not manage.
+  # The Agent then may read every Secret of which it knows the name (SPEC §17.4). Otherwise
+  # it sees only the namespaces above and extraNamespaces.
+  watchAllNamespaces: true
+  extraNamespaces: []
+
+  # The configuration file (SPEC §11.1), as far as it differs from the defaults. The chart
+  # itself sets what has a value of its own here.
+  config: {}
+
+  serviceAccount:
+    name: nanaki-agent
+    annotations: {}
+
+  # A ConfigMap with the certificate authorities that are trusted for the Portal, instead of
+  # the usual ones.
+  extraCa:
+    configMapName: ""
+    key: ca.crt
+  proxy:
+    httpsProxy: ""
+    httpProxy: ""
+    noProxy: ""
+
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+
+# ------------------------------------------------------------------------- Monitoring
+serviceMonitor:
+  enabled: false # needs the Prometheus Operator
+  interval: 30s
+  labels: {} # Many installations of Prometheus only look at ServiceMonitors with a certain label.
+
+# -------------------------------------------------------------------- Network policies
+# For the namespace of this chart. Those for instances are part of the instances.
+networkPolicy:
+  enabled: false
+  monitoringNamespaces: [monitoring] # who may read the metrics of the Controller and the Agent
+  # The API server, DNS, HTTPS, the Portal and the pods of instances are always allowed. These
+  # are further egress rules, such as for a proxy. If the Portal's gateway runs in this very
+  # cluster, it needs one too, because the policy sees the port of its pods and not 443:
+  #   - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateways}}}]
+  extraEgress: []

@@ -1,0 +1,23 @@
+# What the fleet repository may deploy (SPEC §17.6). Whoever can merge there decides what runs in
+# the clusters, so the project allows only what Nanaki writes, and only where the instances are.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: nanaki-fleet
+  namespace: argocd
+spec:
+  description: Redis and Dragonfly instances, managed by Nanaki
+  sourceRepos:
+    - https://bitbucket.example.com/scm/ops/fleet.git
+  destinations:
+    # The namespaces of the environments in the Portal. One pair for each cluster.
+    - {name: prod-eastus2, namespace: redis}
+    - {name: prod-eastus2, namespace: dragonfly}
+  clusterResourceWhitelist: [] # nothing
+  namespaceResourceWhitelist:
+    - {group: nanaki.jkratz55.github.io, kind: RedisInstance}
+    - {group: nanaki.jkratz55.github.io, kind: InstanceCredential}
+    - {group: dragonflydb.io, kind: Dragonfly}
+    - {group: cert-manager.io, kind: Certificate}
+    - {group: networking.k8s.io, kind: NetworkPolicy}
+    - {group: "", kind: ConfigMap} # the marker that keeps an empty directory from being an error

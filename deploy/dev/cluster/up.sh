@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Creates the development cluster, or brings an existing one up to date (SPEC §19.6). Run
-# it with "make dev-up", which passes KIND and starts PostgreSQL first.
+# it with "make dev-up", which passes KIND and HELM and starts PostgreSQL first.
 #
 # The cluster's kubeconfig is .dev/kubeconfig. Your own is neither read nor changed.
 set -euo pipefail
@@ -23,11 +23,9 @@ else
 	"$KIND" create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --config "$here/kind.yaml" --wait 2m
 fi
 
-step "Installing cert-manager, the Dragonfly operator and Nanaki's CRDs"
+step "Installing cert-manager and the Dragonfly operator"
 apply "https://github.com/cert-manager/cert-manager/releases/download/$cert_manager/cert-manager.yaml"
 apply "https://raw.githubusercontent.com/dragonflydb/dragonfly-operator/$dragonfly_operator/manifests/dragonfly-operator.yaml"
-apply api/crds
-apply "$here/namespaces.yaml"
 kubectl wait --namespace cert-manager --for=condition=Available deployment --all --timeout=3m >/dev/null
 # The webhook answers a little later than its Deployment is available.
 for attempt in $(seq 30); do
@@ -54,10 +52,11 @@ make --no-print-directory -j2 docker-controller docker-agent IMAGE_REPOSITORY=na
 
 # The Portal only stores the hash of an Agent's token. If the database is new, it gets to
 # know the token that the cluster already has.
-token=$(kubectl get secret --namespace "$system" nanaki-agent --ignore-not-found --output 'jsonpath={.data.token}' | openssl base64 -d -A)
+token=$(kubectl get secret --namespace "$system" nanaki-agent-token --ignore-not-found --output 'jsonpath={.data.token}' | openssl base64 -d -A)
 if [ -z "$token" ]; then
 	token=nnk_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
-	kubectl create secret generic --namespace "$system" nanaki-agent --from-literal="token=$token" >/dev/null
+	kubectl create namespace "$system" --dry-run=client --output=yaml | apply -
+	kubectl create secret generic --namespace "$system" nanaki-agent-token --from-literal="token=$token" >/dev/null
 fi
 docker compose --file deploy/dev/compose.yaml exec --no-TTY postgres \
 	psql --username=nanaki --quiet --set=ON_ERROR_STOP=1 --command="
@@ -71,8 +70,8 @@ portal=host.docker.internal
 if ! docker exec "$cluster-control-plane" getent hosts "$portal" >/dev/null; then
 	portal=$(docker network inspect kind --format '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep --max-count=1 '\.')
 fi
-apply "$here/controller.yaml"
-sed "s/PORTAL_HOST/$portal/" "$here/agent.yaml" | apply -
+"$HELM" upgrade --install nanaki-cluster charts/nanaki-cluster --namespace "$system" \
+	--values "$here/nanaki-cluster.yaml" --set "agent.portal.address=$portal:9090" >/dev/null
 # The images have the same name as before, so Kubernetes does not see that they are new.
 kubectl rollout restart --namespace "$system" deployment nanaki-controller nanaki-agent >/dev/null
 kubectl rollout status --namespace "$system" deployment nanaki-controller --timeout=2m

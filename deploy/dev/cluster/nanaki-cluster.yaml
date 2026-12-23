@@ -1,0 +1,11 @@
+# Values of the chart nanaki-cluster for the development cluster. up.sh adds the address under
+# which containers reach the Portal on this machine, and creates the Secret with the token.
+controller:
+  image: {repository: nanaki-controller, tag: dev, pullPolicy: Never}
+  replicas: 1
+  log: {format: console}
+agent:
+  image: {repository: nanaki-agent, tag: dev, pullPolicy: Never}
+  log: {format: console}
+  clusterName: dev
+  portal: {tls: {enabled: false}}

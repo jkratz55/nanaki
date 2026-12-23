@@ -1,0 +1,55 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- range $component := list "controller" "agent" }}
+{{- $values := get $.Values $component }}
+{{- if $values.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nanaki-{{ $component }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $ "component" $component) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nanaki-cluster.selector" (dict "root" $ "component" $component) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- /* A rule without anybody in "from" would let everybody in. */}}
+  {{- with $.Values.networkPolicy.monitoringNamespaces }}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: {{ toJson . }}}
+      ports: [{port: metrics}]
+  {{- end }}
+  egress:
+    - ports: # DNS
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - ports: # the API server, which has different ports, Azure and the Portal
+        - {port: 443}
+        - {port: 6443}
+        {{- if eq $component "agent" }}
+        {{- $port := regexFind "[0-9]+$" $values.portal.address }}
+        {{- if and $port (not (has $port (list "443" "6443"))) }}
+        - {port: {{ $port }}}
+        {{- end }}
+        {{- end }}
+    - to: # the pods of instances
+        - namespaceSelector:
+            {{- if $values.watchAllNamespaces }}
+            {}
+            {{- else }}
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: {{ include "nanaki-cluster.namespaces" (dict "root" $ "values" $values) }}
+            {{- end }}
+    {{- with $.Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

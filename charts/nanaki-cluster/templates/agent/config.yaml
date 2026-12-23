@@ -1,0 +1,33 @@
+{{- if .Values.agent.enabled }}
+{{- with .Values.agent }}
+{{- $watched := list }}
+{{- if not .watchAllNamespaces }}
+{{- $watched = include "nanaki-cluster.namespaces" (dict "root" $ "values" .) | fromJsonArray }}
+{{- end }}
+{{- $tls := dict "enabled" .portal.tls.enabled "serverName" .portal.tls.serverName }}
+{{- if .extraCa.configMapName }}
+{{- $_ := set $tls "caFile" "/etc/nanaki/ca/ca.crt" }}
+{{- end }}
+{{- $portal := dict
+  "address" (required "agent.portal.address is required, such as nanaki-agents.example.com:443" .portal.address)
+  "tokenFile" "/etc/nanaki/token/token"
+  "tls" $tls }}
+{{- $owned := dict
+  "clusterName" (required "agent.clusterName is required: the identifier of the cluster in the Portal" .clusterName)
+  "portal" $portal
+  "watchNamespaces" $watched
+  "clusterDomain" $.Values.clusterDomain
+  "ops" (dict "address" ":8081")
+  "log" (dict "level" .log.level "format" .log.format) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nanaki-agent
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $ "component" "agent") | nindent 4 }}
+data:
+  config.yaml: |
+    {{- include "nanaki-cluster.config" (dict "name" "agent" "config" .config "owned" $owned) | nindent 4 }}
+{{- end }}
+{{- end }}

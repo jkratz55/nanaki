@@ -1,0 +1,39 @@
+# Everything switched on.
+namespaces:
+  redis: {name: caches}
+  dragonfly: {name: dragons, create: false}
+clusterDomain: k8s.example.com
+imagePullSecrets: [{name: registry}]
+controller:
+  image: {digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+  extraNamespaces: [more]
+  config:
+    redis: {exporter: {enabled: false}}
+    rollout: {podReadyTimeout: 20m}
+    keyVault: {requestTimeout: 30s}
+  serviceAccount: {annotations: {example.com/a: b}}
+  azureWorkloadIdentity: {clientId: 00000000-0000-0000-0000-000000000000}
+  extraCa: {configMapName: internal-ca}
+  proxy: {httpsProxy: "http://proxy.example.com:3128", noProxy: .example.com}
+  podAnnotations: {example.com/a: b}
+  podLabels: {example.com/c: d}
+  nodeSelector: {pool: system}
+  tolerations: [{key: system, operator: Exists}]
+  affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: a, operator: Exists}]}]}}}
+  priorityClassName: high
+agent:
+  image: {tag: 1.2.3}
+  clusterName: prod-eastus2
+  portal: {address: "nanaki-agents.example.com:8443", tls: {serverName: agents.example.com}}
+  tokenSecretName: my-token
+  tokenSecretKey: value
+  watchAllNamespaces: false
+  extraNamespaces: [legacy]
+  config:
+    discovery: {redisHA: {appLabelValues: [redis-ha, my-redis]}}
+    sampler: {concurrency: 4}
+  extraCa: {configMapName: internal-ca, key: bundle.pem}
+  proxy: {httpsProxy: "http://proxy.example.com:3128"}
+  priorityClassName: high
+serviceMonitor: {enabled: true, labels: {release: prometheus}}
+networkPolicy: {enabled: true, extraEgress: [{ports: [{port: 3128}]}]}

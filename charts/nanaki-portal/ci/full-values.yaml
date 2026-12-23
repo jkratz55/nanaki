@@ -1,0 +1,44 @@
+# Everything switched on, with an ingress controller.
+image: {digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+imagePullSecrets: [{name: registry}]
+replicas: 3
+config:
+  http: {publicUrl: https://nanaki.example.com, trustedProxyCidrs: [10.0.0.0/8]}
+  db: {autoMigrate: false, maxConns: 30}
+  auth:
+    oidc: {issuerUrl: https://keycloak.example.com/realms/platform}
+    bootstrapAdmins: [admin@example.com]
+  gitops:
+    bitbucket: {baseUrl: https://bitbucket.example.com, projectKey: OPS, repositorySlug: fleet, username: svc-nanaki}
+    author: {email: svc-nanaki@example.com}
+    workDir: /work
+  log: {level: debug}
+secrets:
+  database: {name: nanaki-db-app, key: uri}
+  oidcClientSecret: {name: nanaki}
+  bitbucketToken: {name: nanaki}
+  bitbucketWebhookSecret: {name: nanaki, key: webhook}
+extraCa: {configMapName: internal-ca, key: ca-bundle.crt}
+proxy: {httpsProxy: "http://proxy.example.com:3128", noProxy: .example.com}
+gateway: {enabled: false}
+ingress:
+  enabled: true
+  className: nginx
+  http: {tlsSecretName: nanaki-tls}
+  grpc:
+    hostname: nanaki-agents.example.com
+    annotations: {nginx.ingress.kubernetes.io/backend-protocol: GRPC}
+    tlsSecretName: nanaki-agents-tls
+grpc: {tls: {secretName: nanaki-grpc}}
+catalogExport: {enabled: true, persistence: {storageClassName: fast}}
+serviceMonitor: {enabled: true, labels: {release: prometheus}}
+podAnnotations: {example.com/a: b}
+podLabels: {example.com/c: d}
+nodeSelector: {pool: system}
+tolerations: [{key: system, operator: Exists}]
+affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: a, operator: Exists}]}]}}}
+priorityClassName: high
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata: {name: "{{ .Release.Name }}-extra"}

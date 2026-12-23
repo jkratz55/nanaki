@@ -1,0 +1,20 @@
+{{- if .Values.controller.enabled }}
+{{- $watched := list }}
+{{- if not .Values.controller.watchAllNamespaces }}
+{{- $watched = include "nanaki-cluster.namespaces" (dict "root" $ "values" .Values.controller) | fromJsonArray }}
+{{- end }}
+{{- $owned := dict "watchNamespaces" $watched "clusterDomain" .Values.clusterDomain }}
+{{- if .Values.controller.extraCa.configMapName }}
+{{- $_ := set $owned "tls" (dict "extraCaFile" "/etc/nanaki/ca/ca.crt") }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nanaki-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+data:
+  config.yaml: |
+    {{- include "nanaki-cluster.config" (dict "name" "controller" "config" .Values.controller.config "owned" $owned) | nindent 4 }}
+{{- end }}

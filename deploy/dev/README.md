@@ -53,7 +53,8 @@ These credentials are public. The services listen on `127.0.0.1` only; do not ex
 ## Cluster
 
 `make dev-up` creates the [kind](https://kind.sigs.k8s.io) cluster `nanaki-dev` with
-cert-manager, the Dragonfly operator, and Nanaki's Controller and Agent. The first time
+cert-manager, the Dragonfly operator, and the chart `nanaki-cluster` with Nanaki's Controller and
+Agent ([values](cluster/nanaki-cluster.yaml)). The first time
 takes a few minutes. Run it again to deploy a changed Controller or Agent, or after a
 change to the files in [cluster](cluster).
 

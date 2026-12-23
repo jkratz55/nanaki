@@ -1,0 +1,8 @@
+apiVersion: v2
+name: nanaki-portal
+description: The Nanaki Portal. Web application, REST API and the endpoint for the Agents of all clusters.
+type: application
+# The release build replaces both by the version of the product (SPEC §19.7).
+version: 0.1.0
+appVersion: 0.1.0
+kubeVersion: ">=1.30.0-0"

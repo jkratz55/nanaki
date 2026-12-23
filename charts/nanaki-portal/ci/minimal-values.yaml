@@ -1,0 +1,14 @@
+# The least that is required.
+config:
+  http: {publicUrl: https://nanaki.example.com}
+  auth: {oidc: {issuerUrl: https://keycloak.example.com/realms/platform}}
+  gitops:
+    bitbucket: {baseUrl: https://bitbucket.example.com, projectKey: OPS, repositorySlug: fleet, username: svc-nanaki}
+    author: {email: svc-nanaki@example.com}
+secrets:
+  database: {name: nanaki-db}
+  oidcClientSecret: {name: nanaki-oidc}
+  bitbucketToken: {name: nanaki-bitbucket}
+gateway:
+  parentRefs: [{name: public, namespace: gateways}]
+  grpc: {hostname: nanaki-agents.example.com}

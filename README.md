@@ -6,8 +6,8 @@ Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
-WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53, WP-60 to WP-64
-and WP-70 of SPEC §21 are done: the foundations, the API contracts, and a
+WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53, WP-60 to WP-64,
+WP-70 and WP-71 of SPEC §21 are done: the foundations, the API contracts, and a
 Controller that creates, upgrades, resizes, restarts, scales and deletes Redis
 instances, with TLS and network policies, and grows their volumes. It also
 rotates the passwords of Redis and Dragonfly instances and publishes them to
@@ -40,7 +40,9 @@ clusters, environments, catalog and users; they also see the audit log, the
 state of the fleet repository and the use of the Dragonfly licence. The command
 line client `nanaki` does what developers need for their instances: provision,
 change, operate and look into them, reveal their passwords, and wait for the
-result in scripts.
+result in scripts. Two Helm charts install all of it: see
+[docs/install.md](docs/install.md), and [docs/runbooks.md](docs/runbooks.md) for what
+can go wrong later.
 
 ## Layout
 

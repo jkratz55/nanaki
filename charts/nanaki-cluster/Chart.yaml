@@ -1,0 +1,8 @@
+apiVersion: v2
+name: nanaki-cluster
+description: What Nanaki needs in every cluster with Redis and Dragonfly instances. CRDs, Controller, Agent and their permissions.
+type: application
+# The release build replaces both by the version of the product (SPEC §19.7).
+version: 0.1.0
+appVersion: 0.1.0
+kubeVersion: ">=1.30.0-0"

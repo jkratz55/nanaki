@@ -12,7 +12,7 @@ const (
 	// annotationsLine opens the annotations of the CRD itself. The generator
 	// always writes some, and nothing else in the file is indented this way.
 	annotationsLine = "\n  annotations:\n"
-	keepAnnotation  = "    helm.sh/resource-policy: keep\n"
+	keepAnnotation  = "    helm.sh/resource-policy: keep\n    argocd.argoproj.io/sync-options: Prune=false,Delete=false\n"
 )
 
 // wrap returns the Helm template for one CRD.

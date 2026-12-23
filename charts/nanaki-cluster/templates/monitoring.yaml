@@ -1,0 +1,36 @@
+{{- if .Values.serviceMonitor.enabled }}
+{{- range $component := list "controller" "agent" }}
+{{- if (get $.Values $component).enabled }}
+{{- $labels := include "nanaki-cluster.labels" (dict "root" $ "component" $component) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nanaki-{{ $component }}-metrics
+  namespace: {{ $.Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "nanaki-cluster.selector" (dict "root" $ "component" $component) | nindent 4 }}
+  ports:
+    - {name: metrics, port: 80, targetPort: metrics}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nanaki-{{ $component }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {{ $labels | nindent 4 }}
+    {{- with $.Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "nanaki-cluster.selector" (dict "root" $ "component" $component) | nindent 6 }}
+  endpoints:
+    - {port: metrics, interval: {{ $.Values.serviceMonitor.interval }}}
+{{- end }}
+{{- end }}
+{{- end }}

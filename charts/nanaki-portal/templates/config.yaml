@@ -1,0 +1,48 @@
+{{- define "nanaki-portal.refuse" -}}
+{{- /* Follows a path such as "db.url" into the configuration, and fails if it leads somewhere. */ -}}
+{{- $found := .config -}}
+{{- range splitList "." .path -}}
+{{- $found = ternary (get ($found | default dict) .) "" (and (kindIs "map" $found) (hasKey ($found | default dict) .)) -}}
+{{- end -}}
+{{- if $found -}}
+{{- fail (printf "config.%s: %s" .path .reason) -}}
+{{- end -}}
+{{- end }}
+{{- $config := deepCopy .Values.config }}
+{{- range list "db.url" "auth.oidc.clientSecret" "gitops.bitbucket.token" "gitops.bitbucket.webhookSecret" }}
+{{- include "nanaki-portal.refuse" (dict "config" $config "path" . "reason" "a ConfigMap is no place for secrets; name a Secret under \"secrets\" instead") }}
+{{- end }}
+{{- range list "db.urlFile" "auth.oidc.clientSecretFile" "gitops.bitbucket.tokenFile" "gitops.bitbucket.webhookSecretFile" "http.address" "grpc" "ops" "tls" }}
+{{- include "nanaki-portal.refuse" (dict "config" $config "path" . "reason" "the chart sets this itself") }}
+{{- end }}
+{{- $_ := include "nanaki-portal.publicHost" . }}
+{{- $files := "/etc/nanaki/secrets" }}
+{{- $owned := dict
+  "http" (dict "address" ":8080")
+  "grpc" (dict "address" ":9090")
+  "ops" (dict "address" ":8081")
+  "db" (dict "urlFile" (printf "%s/database-url" $files))
+  "auth" (dict "oidc" (dict "clientSecretFile" (printf "%s/oidc-client-secret" $files))) }}
+{{- if include "nanaki-portal.hasBitbucket" . }}
+{{- $bitbucket := dict "tokenFile" (printf "%s/bitbucket-token" $files) }}
+{{- if .Values.secrets.bitbucketWebhookSecret.name }}
+{{- $_ := set $bitbucket "webhookSecretFile" (printf "%s/bitbucket-webhook-secret" $files) }}
+{{- end }}
+{{- $_ := set $owned "gitops" (dict "bitbucket" $bitbucket) }}
+{{- end }}
+{{- if .Values.grpc.tls.secretName }}
+{{- $_ := set $owned.grpc "tls" (dict "certFile" "/etc/nanaki/grpc-tls/tls.crt" "keyFile" "/etc/nanaki/grpc-tls/tls.key") }}
+{{- end }}
+{{- if .Values.extraCa.configMapName }}
+{{- $_ := set $owned "tls" (dict "extraCaFile" "/etc/nanaki/ca/ca.crt") }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nanaki-portal.labels" (dict "root" $ "component" "portal") | nindent 4 }}
+data:
+  config.yaml: |
+    {{- mergeOverwrite $config $owned | toYaml | nindent 4 }}
