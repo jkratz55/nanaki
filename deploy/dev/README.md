@@ -97,6 +97,16 @@ KUBECONFIG=.dev/kubeconfig kubectl get pods --all-namespaces
 keeps the database and `.dev/fleet.git`, so the next `make dev-up` and `devsync` bring the
 instances back, but without their data.
 
+## Command line client
+
+With the Portal running, sign in as one of the users above:
+
+```bash
+go run ./cmd/cli login --server http://localhost:8080 --context dev
+```
+
+It stores its settings in `~/.config/nanaki`, or below `$XDG_CONFIG_HOME` if that is set.
+
 ## Browser tests
 
 With the cluster, the Portal and `devsync` running, this goes through the administration in

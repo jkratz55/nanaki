@@ -8,7 +8,7 @@ import (
 )
 
 func TestRedactCommand(t *testing.T) {
-	for command, want := range map[string]string{ //nolint:gosec // Invented passwords are the point of the test.
+	for command, want := range map[string]string{
 		"GET key":                              "GET key",
 		"AUTH hunter2":                         "AUTH [REDACTED]",
 		"auth user hunter2":                    "auth [REDACTED] [REDACTED]",

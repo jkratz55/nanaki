@@ -138,10 +138,10 @@ linters:
       # Table-driven tests are long by nature.
       - path: _test\.go$
         linters: [funlen]
-      # Tests read files they created themselves.
+      # Tests read files they created themselves, and their credentials are made up.
       - path: _test\.go$
         linters: [gosec]
-        text: G304
+        text: G(101|304|703)
       # Commands and developer tools print to the terminal and may exit.
       - path: ^(cmd|tools|internal/cli)/
         linters: [forbidigo]
@@ -149,6 +149,9 @@ linters:
       - path: ^(cmd|tools)/
         linters: [forbidigo]
         text: only main may end the process
+      # portal.Read closes the response, but bodyclose does not look into generic functions.
+      - path: ^internal/cli/[^/]+\.go$
+        linters: [bodyclose]
       # Command wiring is what init is for (SPEC §4.2.4).
       - path: ^internal/cli/
         linters: [gochecknoinits]
