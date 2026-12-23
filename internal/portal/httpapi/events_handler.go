@@ -137,7 +137,7 @@ func (h *eventsHandler) mayKnow(caller auth.Caller, event events.Event) bool {
 	case events.ChangeRequestUpdated:
 		needed = authz.ChangeRead
 	case events.ClusterUpdated:
-		needed = authz.ClusterManage
+		return true // Instances show whether their cluster is connected, and the catalog tells everybody.
 	default: // Not for clients.
 		return false
 	}

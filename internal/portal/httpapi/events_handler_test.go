@@ -79,10 +79,10 @@ func TestEventsHandler_Stream_OnlyWhatTheCallerMaySee(t *testing.T) {
 			`event: change_request.updated data: {"id":"r"}`, `event: operation.updated data: {"id":"o"}`, resynced,
 		}},
 		"member": {member, []string{
-			`event: instance.updated data: {"id":"i"}`, `event: change_request.updated data: {"id":"r"}`,
-			`event: operation.updated data: {"id":"o"}`, resynced,
+			`event: cluster.updated data: {"id":"c"}`, `event: instance.updated data: {"id":"i"}`,
+			`event: change_request.updated data: {"id":"r"}`, `event: operation.updated data: {"id":"o"}`, resynced,
 		}},
-		"stranger": {stranger, []string{resynced}},
+		"stranger": {stranger, []string{`event: cluster.updated data: {"id":"c"}`, resynced}},
 	} {
 		for _, want := range test.want {
 			assert.Equal(t, want, test.stream.next(t), name)
@@ -133,8 +133,8 @@ func TestEventsHandler_Stream_FollowsTheTeams(t *testing.T) {
 	r.events.Broadcast(mine)
 	r.execute(t, `UPDATE users SET is_admin = true WHERE email = 'ada@example.com'`)
 	assert.Equal(t, resynced, stream.next(t), "without what happened before")
-	r.events.Broadcast(events.Event{Type: events.ClusterUpdated, ID: "c"})
-	assert.Equal(t, `event: cluster.updated data: {"id":"c"}`, stream.next(t))
+	r.events.Broadcast(events.Event{Type: events.InstanceUpdated, ID: "nobodys"})
+	assert.Equal(t, `event: instance.updated data: {"id":"nobodys"}`, stream.next(t))
 }
 
 func TestEventsHandler_Stream_EndsWithTheSession(t *testing.T) {

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test/renderWithProviders';
@@ -58,6 +59,47 @@ describe('DataTable', () => {
     await user.click(screen.getByText('Team'));
     expect(onViewChange).not.toHaveBeenCalled();
   });
+
+  it.each([['name'], [undefined]])(
+    'stays on its page when rows arrive or change, sorted by %s',
+    async (sort) => {
+      const onViewChange = vi.fn();
+      const view = { page: 2, pageSize: 25, sort };
+      function LiveTable() {
+        // Loading, then loaded, then the same with other rows.
+        const [updates, setUpdates] = useState(0);
+        return (
+          <>
+            <button
+              onClick={() => {
+                setUpdates(updates + 1);
+              }}
+            >
+              Update
+            </button>
+            <DataTable
+              label="Instances"
+              columns={[{ field: 'name', headerName: 'Name' }]}
+              rows={updates === 0 ? [] : rows.map((row) => ({ ...row, updates }))}
+              total={updates === 0 ? 0 : 60}
+              view={{ ...view }}
+              onViewChange={onViewChange}
+              isLoading={updates === 0}
+              empty={null}
+            />
+          </>
+        );
+      }
+      const { user } = renderWithProviders(<LiveTable />);
+      for (let update = 0; update < 3; update++) {
+        await user.click(screen.getByRole('button', { name: 'Update' }));
+        // The grid changes the page a moment later.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(screen.getByText('26–50 of 60')).toBeVisible();
+      expect(onViewChange).not.toHaveBeenCalled();
+    },
+  );
 
   it('says what to do if there is nothing', () => {
     show({ page: 1, pageSize: 25 }, [], 0);

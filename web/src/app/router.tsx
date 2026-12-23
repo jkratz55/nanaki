@@ -28,9 +28,15 @@ export const routes: RouteObject[] = [
             ErrorBoundary: RouteErrorPage,
             children: [
               { index: true, element: <Navigate to="/instances" replace /> },
-              { path: 'instances', ...comingSoon },
+              {
+                path: 'instances',
+                ...page(() => import('@/features/instances/list/InstancesPage')),
+              },
               { path: 'instances/new', ...comingSoon },
-              { path: 'instances/:id', ...comingSoon },
+              {
+                path: 'instances/:id',
+                ...page(() => import('@/features/instances/detail/InstanceDetailPage')),
+              },
               { path: 'changes', ...comingSoon },
               { path: 'changes/:id', ...comingSoon },
               { path: 'teams', ...comingSoon },

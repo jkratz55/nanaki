@@ -6,13 +6,13 @@ Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
-WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53 and WP-60 of SPEC
-§21 are done: the foundations, the API contracts, and a Controller that creates,
-upgrades, resizes, restarts, scales and deletes Redis instances, with TLS and
-network policies, and grows their volumes. It also rotates the passwords of
-Redis and Dragonfly instances and publishes them to Azure Key Vault. The Portal
-has its database, background jobs, health checks, sign-in and permission rules,
-and an API for teams, users, clusters and the catalog, which can also be
+WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53, WP-60 and WP-61
+of SPEC §21 are done: the foundations, the API contracts, and a Controller that
+creates, upgrades, resizes, restarts, scales and deletes Redis instances, with
+TLS and network policies, and grows their volumes. It also rotates the passwords
+of Redis and Dragonfly instances and publishes them to Azure Key Vault. The
+Portal has its database, background jobs, health checks, sign-in and permission
+rules, and an API for teams, users, clusters and the catalog, which can also be
 exported and imported from the command line. The Agent finds the Redis and
 Dragonfly instances in its cluster, including releases of the redis-ha chart
 that Nanaki did not create, and the Portal's API lists them with their status.
@@ -30,8 +30,9 @@ do so can look at the password of an instance, and replace it if Nanaki manages
 it. Dragonfly instances use a renewed certificate without a restart. An event
 stream tells clients at once what has changed, every instance has a timeline of
 what happened to it, and administrators can search the audit log and see how
-much of the Dragonfly licence is in use. The web UI has sign-in, navigation,
-live updates and its shared components, but no pages yet, and the CLI only
+much of the Dragonfly licence is in use. The web UI lists the instances and
+shows how each of them is, how to connect to it and what happened to it.
+Everything else is so far only possible through the API, and the CLI only
 answers `--version`.
 
 ## Layout

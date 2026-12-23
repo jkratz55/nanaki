@@ -1,4 +1,4 @@
-import type { ListChangeRequestsData } from './generated';
+import type { ListChangeRequestsData, ListInstancesData } from './generated';
 
 /**
  * The keys of everything in the query cache. What belongs together has the same beginning, so
@@ -9,9 +9,18 @@ export const queryKeys = {
   instances: {
     all: ['instances'],
     lists: ['instances', 'list'],
+    list: (query: ListInstancesData['query']) => ['instances', 'list', query],
+    details: ['instances', 'detail'],
     detail: (id: string) => ['instances', 'detail', id],
     /** The timelines of all instances. */
     activities: ['instances', 'activity'],
+    activity: (id: string, page: number) => ['instances', 'activity', id, page],
+  },
+  catalog: {
+    environments: ['catalog', 'environments'],
+  },
+  teams: {
+    list: ['teams', 'list'],
   },
   changes: {
     all: ['changes'],

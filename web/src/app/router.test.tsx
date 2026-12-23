@@ -32,9 +32,9 @@ describe('routes', () => {
       '/instances/new',
     );
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe('/instances');
+      expect(links[0]).toHaveAttribute('aria-current', 'page');
     });
-    expect(links[0]).toHaveAttribute('aria-current', 'page');
+    expect(router.state.location.pathname).toBe('/instances');
     expect(FakeEventSource.opened).toHaveLength(1);
   });
 

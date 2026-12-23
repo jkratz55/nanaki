@@ -7,13 +7,14 @@ interface CopyFieldProps {
   value: string;
 }
 
-/** A value to copy, such as a host name. */
+/** A value to copy, such as a host name. A long one is wrapped, because its end may matter most. */
 export function CopyField({ label, value }: CopyFieldProps) {
   return (
     <TextField
       label={label}
       value={value}
       fullWidth
+      multiline
       slotProps={{
         input: {
           readOnly: true,

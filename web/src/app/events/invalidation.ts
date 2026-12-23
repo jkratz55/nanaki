@@ -6,19 +6,28 @@ const { instances, changes, operations, clusters } = queryKeys;
 /** What to fetch again for each type of event, given the ID of what has changed. */
 const affected = {
   'instance.updated': (id: string) => [instances.lists, instances.detail(id)],
-  // Instances show their open change, and timelines the latest state of each change.
+  // Instances show their open change, and timelines the latest state of each change. The event
+  // does not say which instance it is, but hardly ever is there more than one on the screen.
   'change_request.updated': (id: string) => [
     changes.lists,
     changes.detail(id),
     instances.lists,
+    instances.details,
     instances.activities,
   ],
   'operation.updated': (id: string) => [
     operations.lists,
     operations.detail(id),
+    instances.details,
     instances.activities,
   ],
-  'cluster.updated': (id: string) => [clusters.lists, clusters.detail(id)],
+  // Instances show whether their cluster is connected.
+  'cluster.updated': (id: string) => [
+    clusters.lists,
+    clusters.detail(id),
+    instances.lists,
+    instances.details,
+  ],
 } satisfies Record<string, (id: string) => QueryKey[]>;
 
 /** The events that say what has changed. For `resync`, see EventStreamProvider. */

@@ -35,7 +35,10 @@ export function PageHeader({ title, breadcrumbs = [], children, actions }: PageH
         direction="row"
         sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 2 }}
       >
-        <Stack direction="row" sx={{ alignItems: 'center', gap: 1.5, minWidth: 0 }}>
+        <Stack
+          direction="row"
+          sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1.5, minWidth: 0 }}
+        >
           <Typography component="h1" variant="h5" sx={{ overflowWrap: 'anywhere' }}>
             {title}
           </Typography>

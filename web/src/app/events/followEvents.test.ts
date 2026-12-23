@@ -62,9 +62,12 @@ describe('followEvents', () => {
 
   it.each([
     ['instance.updated', ['instanceA', 'instanceList']],
-    ['change_request.updated', ['activityA', 'changeA', 'changeList', 'instanceList']],
-    ['operation.updated', ['activityA', 'operationA', 'operationList']],
-    ['cluster.updated', ['clusterA', 'clusterList']],
+    [
+      'change_request.updated',
+      ['activityA', 'changeA', 'changeList', 'instanceA', 'instanceB', 'instanceList'],
+    ],
+    ['operation.updated', ['activityA', 'instanceA', 'instanceB', 'operationA', 'operationList']],
+    ['cluster.updated', ['clusterA', 'clusterList', 'instanceA', 'instanceB', 'instanceList']],
     ['resync', Object.keys(shown).toSorted()],
     ['something.new', []],
   ])('fetches again what %s makes outdated', async (type, expected) => {

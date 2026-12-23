@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import {
   DataGrid,
   type GridColDef,
@@ -22,7 +22,10 @@ interface DataTableProps<Row extends GridValidRowModel> {
   columns: readonly GridColDef<Row>[];
   /** The rows of the current page. */
   rows: readonly Row[];
-  /** How many rows all pages have together. */
+  /**
+   * How many rows all pages have together. The table leaves a page that does not exist for the
+   * last one that does.
+   */
   total: number;
   view: TableView;
   onViewChange: (view: TableView) => void;
@@ -44,6 +47,10 @@ export function DataTable<Row extends GridValidRowModel & { id: string }>({
   isLoading = false,
   empty,
 }: DataTableProps<Row>) {
+  const { page, pageSize, sort } = view;
+  // The grid takes another array for another order, for which it goes to the first page.
+  const sortModel = useMemo(() => toSortModel(sort), [sort]);
+  const paginationModel = useMemo(() => ({ page: page - 1, pageSize }), [page, pageSize]);
   return (
     <DataGrid
       aria-label={label}
@@ -53,13 +60,17 @@ export function DataTable<Row extends GridValidRowModel & { id: string }>({
       loading={isLoading}
       paginationMode="server"
       pageSizeOptions={pageSizes}
-      paginationModel={{ page: view.page - 1, pageSize: view.pageSize }}
-      onPaginationModelChange={({ page, pageSize }) => {
+      paginationModel={paginationModel}
+      onPaginationModelChange={(next) => {
         // The rows of one page are elsewhere if the pages have another size.
-        onViewChange({ ...view, page: pageSize === view.pageSize ? page + 1 : 1, pageSize });
+        onViewChange({
+          ...view,
+          page: next.pageSize === pageSize ? next.page + 1 : 1,
+          pageSize: next.pageSize,
+        });
       }}
       sortingMode="server"
-      sortModel={toSortModel(view.sort)}
+      sortModel={sortModel}
       onSortModelChange={(model) => {
         onViewChange({ ...view, page: 1, sort: toSort(model) });
       }}

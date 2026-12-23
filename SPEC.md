@@ -4539,7 +4539,7 @@ Event types: `instance.updated`, `change_request.updated`, `operation.updated`, 
 
 **Broker.** `events.Broker` fans events out to in-process subscribers (SSE connections, the reveal handler). Each subscriber has a buffered channel of 64. A subscriber that falls behind is disconnected rather than blocking the broker.
 
-**SSE endpoint.** `GET /api/v1/events`, `Content-Type: text/event-stream` (`httpapi/events_handler.go`). The stream begins with the comment `: connected`, so that the client knows at once that it works. The handler forwards events the caller may see: admins get everything; others get events whose `teamId` is one of their teams (`cluster.updated` is admin-only). Events carry identifiers only, never data: the client reacts by invalidating its query cache for that entity. `resync` tells the client to invalidate everything.
+**SSE endpoint.** `GET /api/v1/events`, `Content-Type: text/event-stream` (`httpapi/events_handler.go`). The stream begins with the comment `: connected`, so that the client knows at once that it works. The handler forwards events the caller may see: admins get everything; others get events whose `teamId` is one of their teams, and every `cluster.updated`: instances show whether their cluster is connected (§6.9), and `/catalog/environments` tells everybody anyway. Events carry identifiers only, never data: the client reacts by invalidating its query cache for that entity. `resync` tells the client to invalidate everything.
 
 **Authorisation is not checked once and then assumed.** A stream can stay open for hours, during which the user may sign out, lose a team membership or lose the admin role.
 
@@ -5048,17 +5048,20 @@ web/src/
 │   ├── generated/               @hey-api/openapi-ts output (never edited by hand)
 │   ├── client.ts                Fetch configuration: credentials, CSRF header, error mapping
 │   ├── ApiError.ts              Every request that fails throws one
-│   └── queryKeys.ts             Central query-key factory
+│   ├── queryKeys.ts             Central query-key factory
+│   └── hooks/                   useEnvironments.ts, useTeams.ts: queries that several features need
 ├── features/
 │   ├── instances/
-│   │   ├── list/                InstancesPage.tsx, InstancesTable.tsx, InstanceFilters.tsx
+│   │   ├── list/                InstancesPage.tsx, InstancesTable.tsx, InstanceFilters.tsx, NoInstances.tsx,
+│   │   │                        listView.ts (what the address says about the list)
 │   │   ├── provision/           ProvisionPage.tsx, EnginePicker.tsx, RedisFields.tsx, DragonflyFields.tsx,
 │   │   │                        ConfigEditor.tsx, ProvisionSummary.tsx, provisionSchema.ts
 │   │   ├── detail/              InstanceDetailPage.tsx, InstanceHeader.tsx, tabs/{Overview,Metrics,Diagnostics,
-│   │   │                        Configuration,Activity}Tab.tsx, ConnectionCard.tsx, CredentialsCard.tsx,
-│   │   │                        TopologyCard.tsx, DangerZone.tsx
+│   │   │                        Configuration,Activity}Tab.tsx, InstanceBanners.tsx, StatusCard.tsx,
+│   │   │                        ProvisioningCard.tsx, ConnectionCard.tsx, CredentialsCard.tsx,
+│   │   │                        ResourcesCard.tsx, TopologyCard.tsx, DangerZone.tsx
 │   │   ├── edit/                EditInstanceDialog.tsx, editSchema.ts
-│   │   └── hooks/               useInstance.ts, useInstances.ts, useInstanceMetrics.ts, ...
+│   │   └── hooks/               useInstance.ts, useInstances.ts, useCreation.ts, useInstanceMetrics.ts, ...
 │   ├── operations/              RestartDialog.tsx, FlushDialog.tsx, RotateDialog.tsx, OperationProgress.tsx,
 │   │                            diagnostics/{InfoView,SlowlogView,LatencyView,MemoryView,ClientsView,
 │   │                            ConfigView,SentinelView,PingView,EventsView,LogsView}.tsx
@@ -5067,7 +5070,7 @@ web/src/
 │   └── admin/                   clusters/, environments/, versions/, costCenters/, configKeys/, users/,
 │                                audit/, fleetRepo/, license/
 ├── components/                  Shared presentational components (15.5)
-├── lib/                         format.ts, cron.ts, time.ts, errorMessage.ts
+├── lib/                         format.ts, cron.ts, time.ts, errorMessage.ts, downloadText.ts
 └── test/                        setup.ts, server.ts (MSW), handlers/, renderWithProviders.tsx, FakeEventSource.ts,
                                  fixtures/
 ```
@@ -5165,19 +5168,22 @@ Navigation drawer (permanent ≥ `lg`, temporary below): **Instances**, **Change
 | `EngineIcon`, `EngineLabel` | Redis and Dragonfly marks with accessible names |
 | `ManagedBadge` | "Unmanaged" outlined chip with an explanatory tooltip |
 | `StaleBadge` | Shown when `stale` is true, which means the instance's cluster is not connected: "Cluster disconnected since <cluster.disconnectedAt>; showing last known state". It is never derived from `observedAt`, which legitimately grows old on a healthy, unchanging instance (§6.9) |
-| `CopyField` | Read-only monospace value with a copy button and "Copied" feedback |
+| `CopyField` | Read-only monospace value with a copy button and "Copied" feedback. Long values wrap, so that the port of an address is always visible |
 | `SecretField` | Masked value with reveal, copy and auto-hide after 30 seconds |
 | `CopyButton` | Copies a text, for `CopyField`, `SecretField` and `CodeBlock` |
 | `ConfirmDialog` | Simple confirmation. It cannot be closed or confirmed twice while the action is running |
 | `TypedConfirmDialog` | Destructive confirmation: the action button is enabled only when the user types the instance name |
+| `DetailCard` | A titled part of a detail page |
 | `KeyValueGrid` | Definition-list layout for detail cards |
+| `EnvironmentChip` | The environment's display name; production is filled and says "PROD" |
+| `SearchField`, `SelectField` | Filters above a table: a text that is passed on 300 ms after the last key, and one of several values or "All" |
 | `RelativeTime` | "3 minutes ago" with the absolute UTC time in a tooltip |
 | `EmptyState` | Icon, message and optional call to action |
 | `ErrorState` | What went wrong and a "Try again" button. For a 5xx it includes the request ID |
 | `QueryBoundary` | Renders loading skeleton, error state with retry, or children for a query. If a refresh fails, it keeps showing what was loaded before, unless the answer is 403 or 404 |
 | `LoadingPage` | Fills the window until the session is known |
 | `CodeBlock` | Monospace block with copy, optional wrapping |
-| `DataTable` | Thin wrapper over the community `DataGrid` configured for server-side pagination and sorting |
+| `DataTable` | Thin wrapper over the community `DataGrid` configured for server-side pagination and sorting. The grid must get the same `sortModel` object until the order changes: it goes to the first page for every new one, which would happen at every live update |
 | `TimeSeriesChart` | Wrapper over MUI X `LineChart` with shared axis formatting, null gaps and a common tooltip |
 | `useNotify` + `Notifier` | Snackbar queue for success and error toasts |
 
@@ -5195,6 +5201,8 @@ Every page handles four states explicitly: loading (skeletons shaped like the co
 - **Columns**: Name (link; engine icon; `ManagedBadge` when unmanaged), Status (`StatusChip`, `StaleBadge`), Environment (chip; a "PROD" accent when production), Team, Version, Memory, Replicas (`ready/desired`), Pending change (chip linking to the change request), Created.
 - **Empty state**: "No instances yet" with a Provision button; when filters are active, "No instances match these filters" with Clear filters.
 - Rows update live through the event stream (15.8).
+- **Address**: `q`, `engine`, `environment` and `team` (IDs), `status` (repeated), `unmanaged=hide`, `deleted=show`, `sort`, `page`, `pageSize`; whatever is as usual is left out, and what makes no sense is ignored. Changing a filter goes to the first page and replaces the entry in the browser's history, so that the back button leads out of the list. "Show deleted" also shows instances whose creation was rejected, and only then can those statuses be chosen.
+- An instance on a cluster without an environment shows the name of the cluster in the Environment column.
 
 #### 15.7.2 Provision (`/instances/new`)
 
@@ -5228,15 +5236,15 @@ A single page with the form on the left (8 of 12 columns) and a sticky summary o
 - `missing`: "The resource is in Git but not in the cluster. Argo CD should recreate it."
 - Password rotation grace period: "The previous password stops working after <time>."
 
-**Tabs**
+**Tabs** (`?tab=`; Overview if there is none)
 
 *Overview*
 - **Status card**: status, message, conditions (each with status icon, reason, message, relative transition time), observed-at time.
-- **Provisioning timeline** (shown while `firstReadyAt` is null): steps Requested → Pull request opened → Approved (approval environments) → Merged → Synced to cluster → Pods starting → Ready, each with a state and timestamp, driven by the change request and instance status.
-- **Connection card**: primary endpoint and (Redis) read-only endpoint as `CopyField`s; TLS state with certificate expiry and a "Download CA certificate" button when `caPem` is present; Key Vault secret name and sync state; a ready-to-paste `redis-cli` command and a connection URL template with the password shown as `<password>`.
+- **Provisioning timeline** (shown while `firstReadyAt` is null): steps Requested → Pull request opened → Approved (approval environments) → Merged → Synced to the cluster → Pods started → Ready, each with a state and, where one is recorded, a time. They come from the change request that created the instance (the oldest one) and the instance itself. A manifest that was added in Git begins with "Added to the fleet repository" instead of the first four. A later step proves the earlier ones, because the Agent may report the instance before the Portal has seen the merge. The current step says why it takes long or has failed. Unmanaged instances have no timeline: they were there before.
+- **Connection card**: primary endpoint and (Redis) read-only endpoint as `CopyField`s; TLS state with certificate expiry and a "Download CA certificate" button when `caPem` is present; Key Vault secret name and sync state; a ready-to-paste `redis-cli` command (with `--askpass`, because a password on the command line would stay in the shell's history, and `--cacert` with the name of the downloaded file) and a connection URL template with the password shown as `<password>`. Unmanaged redis-ha releases also show the Sentinel address and the master group, and only those if they have no HAProxy.
 - **Credentials card**: `SecretField` for the password. "Reveal" calls the reveal endpoint, holds the value in component state only (never in the query cache), and clears it after 30 seconds or on unmount. Text: "Reveals are recorded in the audit log." Shows password version and last rotation time.
 - **Topology card**: a table of pods grouped by component: name, role chip (master highlighted), ready, restarts, node, age, up-to-date, waiting reason. During a rollout a progress line shows the current step.
-- **Resources card**: version, memory, `maxmemory` or shards, replicas, storage, snapshot schedule, tiering.
+- **Resources card**: version, memory per pod, replicas, storage, shards, snapshot schedule and tiering (Dragonfly), and where the instance belongs: cluster, namespace, cost center. `maxmemory` is not shown: it depends on the environment's settings, which the API does not return with an instance.
 
 *Metrics*
 - Range toggle (1h, 6h, 24h, 7d; in the URL). Auto-refresh every 30 seconds for 1h, every 5 minutes otherwise.
@@ -5303,7 +5311,7 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 
 - **Query keys** come only from `api/queryKeys.ts` (`queryKeys.instances.list(filters)`, `queryKeys.instances.detail(id)`, `queryKeys.changes.detail(id)`, ...).
 - **Defaults**: `staleTime` 30 s, `gcTime` 5 min, `retry` once if there was no answer or a 5xx (anything else would only fail again), `refetchOnWindowFocus` true. Catalog queries use `staleTime` 5 min.
-- **Live updates**: `EventStreamProvider` opens one `EventSource('/api/v1/events')` for the app. On `instance.updated` it invalidates that instance's detail query and all instance list queries; likewise for `change_request.updated`, `operation.updated`, `cluster.updated`. Because instances show their open change and timelines the latest state of changes and operations, `change_request.updated` also invalidates the instance lists and all timelines, and `operation.updated` all timelines. On `resync` or on reconnect it invalidates everything. Events within 500 ms are handled together: one change often causes several, and each would cancel the requests of the one before. While the stream is disconnected, the provider invalidates everything that events keep up to date every 15 s, so that no page has to think of it. **A tab that nobody can see sends no requests:** what has changed is only marked as outdated and fetched when the tab becomes visible. Requests count as a use of the session (§13.13). An `EventSource` reconnects by itself when a stream ends, but gives up for good when the answer is an error (`readyState` is `CLOSED`), for example during an outage. The provider then opens a new one after 5 s, doubling up to 60 s. It cannot see the status, so it fetches `/me` at once: if the session has ended, for example because the user signed out in another tab, that answers `401`, which starts the login.
+- **Live updates**: `EventStreamProvider` opens one `EventSource('/api/v1/events')` for the app. On `instance.updated` it invalidates that instance's detail query and all instance list queries; likewise for `change_request.updated`, `operation.updated`, `cluster.updated`. Because instances show their open change and timelines the latest state of changes and operations, `change_request.updated` also invalidates the instance lists, instance details and timelines, and `operation.updated` the instance details and timelines (the events do not name the instance, but only what is on the screen is fetched). `cluster.updated` also invalidates the instance lists and details, which show whether the cluster is connected. On `resync` or on reconnect it invalidates everything. Events within 500 ms are handled together: one change often causes several, and each would cancel the requests of the one before. While the stream is disconnected, the provider invalidates everything that events keep up to date every 15 s, so that no page has to think of it. **A tab that nobody can see sends no requests:** what has changed is only marked as outdated and fetched when the tab becomes visible. Requests count as a use of the session (§13.13). An `EventSource` reconnects by itself when a stream ends, but gives up for good when the answer is an error (`readyState` is `CLOSED`), for example during an outage. The provider then opens a new one after 5 s, doubling up to 60 s. It cannot see the status, so it fetches `/me` at once: if the session has ended, for example because the user signed out in another tab, that answers `401`, which starts the login.
 - **Operations**: after creating one, the UI watches `queryKeys.operations.detail(id)`, refreshed by events, with `GET /operations/{id}?wait=20` as a fallback loop when the stream is down.
 - **Mutations** invalidate the affected keys on success and show a toast. There are no optimistic updates: state changes here are asynchronous and the server is the authority.
 - **API client** (`api/client.ts`): `credentials: 'same-origin'`; adds `X-CSRF-Token` from the session context on unsafe methods; turns non-2xx responses into `ApiError { status, code, message, fields, requestId }`, with the code `unreachable` if there was no answer and `unexpected` if it was not one of the Portal's, such as a gateway's error page; on `401` triggers the login redirect once.
