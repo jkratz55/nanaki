@@ -1,13 +1,16 @@
 package hub
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jkratz55/nanaki/internal/agentpb"
@@ -16,6 +19,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
+	"github.com/jkratz55/nanaki/internal/portal/operations"
 )
 
 func TestSession_RefusesBadIntroductions(t *testing.T) {
@@ -252,4 +256,86 @@ func TestSession_StoresSamples(t *testing.T) {
 	cluster.execute(t, `ALTER TABLE metric_samples RENAME TO away`)
 	a.send(t, samples)
 	a.settle(t) // The session goes on.
+}
+
+func newResult(id string) *agentpb.AgentMessage {
+	return &agentpb.AgentMessage{Body: &agentpb.AgentMessage_CommandResult{CommandResult: &agentpb.CommandResult{
+		CommandId: id, Status: agentpb.CommandResult_STATUS_SUCCEEDED,
+	}}}
+}
+
+func TestSession_CarriesOutOperations(t *testing.T) {
+	store := dbtest.NewStore(t)
+	cluster := newCluster(t, store, "prod-east")
+	a := cluster.connect(t, startReplica(t, store, replicaOptions{}))
+	a.send(t, newUpdate("one", ""))
+	a.settle(t)
+	id := cluster.queue(t, "one")
+	command := a.receive(t).GetCommand()
+	assert.Equal(t, id, command.GetId())
+	assert.Equal(t, "one", command.GetTarget().GetName())
+	assert.NotNil(t, command.GetRestart())
+
+	a.send(t, &agentpb.AgentMessage{Body: &agentpb.AgentMessage_CommandAck{CommandAck: &agentpb.CommandAck{CommandId: id}}})
+	a.send(t, &agentpb.AgentMessage{Body: &agentpb.AgentMessage_CommandProgress{CommandProgress: &agentpb.CommandProgress{
+		CommandId: id, Message: "1/3 pods restarted", At: timestamppb.Now(),
+	}}})
+	a.settle(t)
+	stored := cluster.operation(t, id)
+	assert.Equal(t, "running", stored.Status)
+	assert.Contains(t, string(stored.Progress), "1/3 pods restarted")
+	a.send(t, newResult(id))
+	a.settle(t)
+	assert.Equal(t, "succeeded", cluster.operation(t, id).Status)
+}
+
+// What was created while there was no session, or without anybody being told.
+func TestSession_LooksForOperationsByItself(t *testing.T) {
+	store := dbtest.NewStore(t)
+	cluster := newCluster(t, store, "prod-east")
+	r := startReplica(t, store, replicaOptions{deaf: true})
+	a := cluster.connect(t, r)
+	var names []string
+	for i := range operations.MaxClaim + 1 {
+		names = append(names, fmt.Sprintf("instance-%d", i))
+		a.send(t, newUpdate(names[i], ""))
+	}
+	a.settle(t)
+	want := map[string]bool{}
+	for _, name := range names {
+		want[cluster.queue(t, name)] = true
+	}
+	again := cluster.connect(t, r)
+	for range names { // more than it takes at a time
+		id := again.receive(t).GetCommand().GetId()
+		assert.True(t, want[id], id)
+		delete(want, id)
+	}
+
+	curious := startReplica(t, store, replicaOptions{deaf: true, claimInterval: 20 * time.Millisecond})
+	last := cluster.connect(t, curious) // That it is another process ends what the former had.
+	last.settle(t)
+	id := cluster.queue(t, "instance-0")
+	assert.Equal(t, id, last.receive(t).GetCommand().GetId())
+}
+
+func TestSession_EndsWhenResultsCannotBeStored(t *testing.T) {
+	store := dbtest.NewStore(t)
+	cluster := newCluster(t, store, "prod-east")
+	a := cluster.connect(t, startReplica(t, store, replicaOptions{deaf: true, claimInterval: 20 * time.Millisecond}))
+	a.send(t, newResult("nonsense"))
+	a.send(t, newUpdate("one", ""))
+	a.settle(t)
+	id := cluster.queue(t, "one")
+	require.Equal(t, id, a.receive(t).GetCommand().GetId())
+	cluster.execute(t, `ALTER TABLE operations ADD CHECK (status <> 'succeeded')`)
+	a.send(t, newResult(id)) // This would be refused again.
+	a.settle(t)
+
+	cluster.execute(t, `ALTER TABLE operations RENAME TO away`)
+	time.Sleep(100 * time.Millisecond)
+	a.settle(t) // That it cannot look for operations is no reason to end.
+	a.send(t, newResult(uuid.NewString()))
+	_, err := a.stream.Recv()
+	assert.Equal(t, codes.Unavailable, status.Code(err), err)
 }

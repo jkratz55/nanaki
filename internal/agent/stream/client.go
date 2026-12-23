@@ -32,6 +32,9 @@ const (
 	// The Portal cuts off whoever sends pings more often than every 15 seconds.
 	pingInterval = 30 * time.Second
 	pingTimeout  = 10 * time.Second
+	// uncertainty is how long before the end of a session was noticed messages may have been
+	// lost.
+	uncertainty = time.Minute
 )
 
 var errNoConnection = errors.New("cannot connect to the Portal in time")
@@ -50,11 +53,20 @@ type Sampler interface {
 	SetInterval(interval time.Duration)
 }
 
+// Commands runs what the Portal asks for.
+type Commands interface {
+	// Handle takes a command. It may wait until the context ends.
+	Handle(ctx context.Context, command *agentpb.Command)
+	// Resend queues the results of the commands that finished at t or later once more.
+	Resend(ctx context.Context, t time.Time)
+}
+
 // Dependencies is what a Client works with.
 type Dependencies struct {
 	Outbox    *Outbox
 	Inventory Inventory
 	Sampler   Sampler
+	Commands  Commands
 	Metrics   prometheus.Registerer
 	Logger    *zap.Logger
 }
@@ -66,9 +78,12 @@ type Client struct {
 	outbox      *Outbox
 	inventory   Inventory
 	sampler     Sampler
+	commands    Commands
 	metrics     clientMetrics
 	logger      *zap.Logger
 	dialOptions []grpc.DialOption // more of them, for tests
+	// lost is when the last session ended. Only Run uses it.
+	lost time.Time
 }
 
 // NewClient returns a Client that introduces itself with hello, to which it adds the
@@ -78,7 +93,7 @@ func NewClient(settings config.PortalConfig, hello *agentpb.Hello, dependencies 
 	hello.SessionId = naming.NewID()
 	return &Client{
 		settings: settings, hello: hello, outbox: dependencies.Outbox, inventory: dependencies.Inventory,
-		sampler: dependencies.Sampler, metrics: newClientMetrics(dependencies.Metrics),
+		sampler: dependencies.Sampler, commands: dependencies.Commands, metrics: newClientMetrics(dependencies.Metrics),
 		logger: dependencies.Logger.Named("stream").With(logging.SessionID(hello.GetSessionId())),
 	}
 }
@@ -121,7 +136,8 @@ func (c *Client) connect(ctx context.Context) (lasted time.Duration, err error) 
 		return 0, explain(ctx, err)
 	}
 	s := &session{
-		stream: stream, outbox: c.outbox, inventory: c.inventory, logger: c.logger, end: end, resync: make(chan struct{}, 1),
+		stream: stream, outbox: c.outbox, inventory: c.inventory, commands: c.commands, logger: c.logger,
+		end: end, resync: make(chan struct{}, 1),
 	}
 	welcome, err := s.open(c.hello)
 	if err != nil {
@@ -133,8 +149,9 @@ func (c *Client) connect(ctx context.Context) (lasted time.Duration, err error) 
 	c.metrics.connected.Set(1)
 	defer c.metrics.connected.Set(0)
 	started := time.Now()
-	err = s.run(ctx, welcome.GetHeartbeatInterval().AsDuration())
-	return time.Since(started), err
+	err = s.run(ctx, welcome.GetHeartbeatInterval().AsDuration(), c.lost.Add(-uncertainty))
+	c.lost = time.Now()
+	return c.lost.Sub(started), err
 }
 
 // dial connects to the Portal and opens a stream, which lasts until ctx ends. Files are

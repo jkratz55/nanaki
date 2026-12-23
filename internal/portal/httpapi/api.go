@@ -9,7 +9,6 @@ import (
 	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/portal/authz"
 	"github.com/jkratz55/nanaki/internal/portal/config"
-	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
 	"github.com/jkratz55/nanaki/internal/portal/instances"
 )
@@ -20,8 +19,8 @@ const publicOperation = "getAuthConfig"
 // laterOperations are in the contract but do not exist yet (SPEC §21). The operation
 // streamEvents is not among them, because no route is generated for it.
 var laterOperations = []string{
-	// WP-50 and WP-52
-	"revealInstanceCredentials", "listInstanceOperations", "createOperation", "getOperation",
+	// WP-52
+	"revealInstanceCredentials",
 	// WP-53
 	"listInstanceActivity", "listAuditEntries", "getDragonflyLicense",
 }
@@ -49,9 +48,12 @@ type api struct {
 	*changeRequestsHandler
 	*metricsHandler
 	*gitOpsHandler
+	*operationsHandler
 }
 
-func newAPI(settings config.Config, store *db.Store) api {
+// newAPI returns the API. Requests that wait for something give up once stopping is closed.
+func newAPI(settings config.Config, dependencies Dependencies, stopping <-chan struct{}) api {
+	store := dependencies.Store
 	allowed := &access{policy: authz.NewPolicy(settings.GitOps.AllowSelfApproval), store: store}
 	shown := &instancesHandler{store: store, access: allowed, gitOps: settings.GitOps}
 	provisioner := instances.NewProvisioner(settings.Dragonfly)
@@ -76,7 +78,8 @@ func newAPI(settings config.Config, store *db.Store) api {
 		metricsHandler: &metricsHandler{
 			store: store, access: allowed, interval: settings.Agents.MetricsInterval, clock: clock.System{},
 		},
-		gitOpsHandler: &gitOpsHandler{store: store, access: allowed, settings: settings.GitOps},
+		gitOpsHandler:     &gitOpsHandler{store: store, access: allowed, settings: settings.GitOps},
+		operationsHandler: &operationsHandler{store: store, access: allowed, events: dependencies.Events, stopping: stopping},
 	}
 }
 

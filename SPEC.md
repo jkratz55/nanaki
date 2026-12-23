@@ -2743,7 +2743,7 @@ Package `internal/agent/stream`. A `Client` stays connected for as long as the p
 | State | `InstanceUpdate`, `InstanceRemoved` | Coalescing, keyed by kind, namespace, name and UID: only the latest pending message per instance is kept, in the place of the one it replaces. The UID keeps the removal of an instance and the creation of its successor apart. Cannot overflow. |
 | Metrics | `MetricsBatch` | Ring buffer of 64 batches; when full the **oldest** batch is dropped and `nanaki_agent_metrics_dropped_total` is incremented |
 
-A message leaves the outbox once `stream.Send` has taken it. If the stream breaks first, it is sent again on the next one. What gRPC had taken but not delivered is lost, though, and nobody can tell. That does not matter for state (the snapshot tells all), metrics, or a `CommandAck` (the Portal redelivers, §13.8). A lost `CommandResult` would leave its operation running until the deadline. The command dispatcher (WP-50) therefore queues the results of the last minute before a reconnect again; the Portal ignores a result for an operation that is already finished.
+A message leaves the outbox once `stream.Send` has taken it. If the stream breaks first, it is sent again on the next one. What gRPC had taken but not delivered is lost, though, and nobody can tell. That does not matter for state (the snapshot tells all), metrics, or a `CommandAck` (the Portal redelivers, §13.8). A lost `CommandResult` would leave its operation running until the deadline. After every `Welcome` but the first, the command dispatcher therefore queues again all results since one minute before the previous connection ended; the Portal ignores a result for an operation that is already finished.
 
 **Heartbeat.** The writer makes heartbeats itself. They do not go through the outbox, where they would pile up while there is no connection. The Agent sends `Heartbeat` every `Welcome.heartbeat_interval` (default 15 s). The Portal answers each with `HeartbeatAck`. If the Agent receives nothing for three intervals it closes the stream and reconnects. HTTP/2 keepalive pings are hop-by-hop and do not reset a proxy's idle-stream timer; the application heartbeat does.
 
@@ -2939,11 +2939,12 @@ A per-pod counter that goes backwards yields 0 for that pod in that interval, ne
 
 ### 11.8 Command executors
 
-Package `internal/agent/commands`. `Dispatcher` receives `Command` messages, sends `CommandAck`, runs the matching executor on a worker pool (`commands.concurrency`), and sends `CommandResult`. One executor per file.
+Package `internal/agent/commands`. `Dispatcher` receives `Command` messages, sends `CommandAck`, runs the matching executor on a worker pool (`commands.concurrency`), and sends `CommandResult`. One executor per file. Commands that only watch something for a long time (`restart`, `rotate_credentials`) occupy no worker: a few slow restarts would otherwise block every flush and diagnostic in the cluster, and the rule of one mutating command per instance already limits them.
 
 Cross-cutting rules:
 
-- **Deadline.** The executor's context expires at `Command.deadline`. Expiry yields `TIMED_OUT`.
+- **Deadline.** The executor's context expires at `Command.deadline`. Expiry yields `TIMED_OUT`. For a restart the message says how far it had come.
+- **Stopping.** When the Agent stops, running commands are abandoned without a result. What they had begun may go on, and only the Portal can say so (§13.8, Agent restarts).
 - **Idempotency.** The Dispatcher keeps an LRU of finished command IDs with their results, bounded both by count (`resultCacheSize`) and by total size (`resultCacheMaxBytes`, 16 MiB; a single `logs` result can be 256 KiB). When an entry is evicted for size only its result body is dropped: the ID and final status are kept, so a redelivery is still recognised and answered with the status and `error_message = "result no longer cached"`. A redelivered command ID returns the cached result without re-executing. A command ID that is currently running is acknowledged again and otherwise ignored.
 - **Mutual exclusion.** At most one mutating command (`restart`, `flush`, `rotate_credentials`) runs per instance. A second one is rejected with `REJECTED / BUSY`. Diagnostics and reveal are not serialised.
 - **Not found.** If the target does not exist (by kind, namespace, name **and** uid): `REJECTED / NOT_FOUND`.
@@ -2953,9 +2954,11 @@ Cross-cutting rules:
 
 | Kind | Action | Complete when |
 |---|---|---|
-| `REDIS_INSTANCE` | Merge-patch `metadata.annotations["nanaki.jkratz55.github.io/restart-requested-at"] = <now RFC 3339>` on the `RedisInstance` | `status.observedRestartRequest` equals the value written |
+| `REDIS_INSTANCE` | Merge-patch `metadata.annotations["nanaki.jkratz55.github.io/restart-requested-at"] = <now RFC 3339>` on the `RedisInstance` | `status.observedRestartRequest` equals the value written (the Controller sets it after the last pod, §8.7.2) |
 | `DRAGONFLY` | Merge-patch `spec.podMetadata.annotations["nanaki.jkratz55.github.io/restarted-at"] = <now>` on the `Dragonfly` resource, field manager `nanaki-agent` | Every pod carries the annotation value, is Ready, and the resource's `status.phase` is `Ready` |
-| `REDIS_HA_RELEASE` | If `updateStrategy.type` is `OnDelete`: fail with `UNSUPPORTED`. Otherwise merge-patch `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"] = <now>` on the StatefulSet (the same key `kubectl rollout restart` and Argo CD's restart action use) | `updatedReplicas == readyReplicas == spec.replicas` and `currentRevision == updateRevision` |
+| `REDIS_HA_RELEASE` | If `updateStrategy.type` is `OnDelete`, or `rollingUpdate.partition` is above 0, Kubernetes would not replace all pods: `REJECTED / UNSUPPORTED`. Otherwise merge-patch `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"] = <now>` on the StatefulSet (the same key `kubectl rollout restart` and Argo CD's restart action use) | `observedGeneration` is at least the StatefulSet's generation (before that, the status speaks of the previous template), `updatedReplicas == readyReplicas == spec.replicas`, `currentRevision == updateRevision`, and every pod carries the annotation value and is Ready |
+
+The executor polls every 2 seconds, past the informers' caches. If the annotation it has written disappears or changes, because somebody else restarts the instance or Argo CD reverts the change, the pods would never carry its value: the command fails with `KUBERNETES_ERROR` and says that some pods may have been restarted.
 
 While waiting, the executor sends `CommandProgress` whenever the count of updated pods changes (`"2/3 pods restarted"`), and for `REDIS_INSTANCE` whenever `status.rollout.step` changes. Result: `{"podsRestarted": 3, "durationSeconds": 142}`.
 
@@ -3500,7 +3503,7 @@ Both commands need only the sections `db` and `log` of the configuration, and re
 
 **Startup order.** Load and validate config → start the ops listener (`/healthz` answers, `/readyz` says `starting`) → open the database pool → apply migrations under advisory lock `nanaki:migrate` (when `db.autoMigrate`; otherwise stop with an error if there are pending ones) → OIDC discovery → start the `LISTEN` connection → start background jobs → start the gRPC and HTTP listeners → report ready. The ops listener comes first because a migration can take longer than the liveness probe waits. Migrations of a newer Portal that the database already has are no error: during an upgrade and after a rollback the database is ahead.
 
-**Shutdown** on SIGTERM: report not ready; then, side by side, send `Goodbye{SHUTTING_DOWN}` on every agent stream and close them (cut off after 10 seconds), stop accepting HTTP and drain in-flight HTTP for up to 30 seconds (SSE connections are closed immediately), and stop the jobs; close the pool; stop the ops listener.
+**Shutdown** on SIGTERM: report not ready; then, side by side, send `Goodbye{SHUTTING_DOWN}` on every agent stream and close them (cut off after 10 seconds), stop accepting HTTP and drain in-flight HTTP for up to 30 seconds (SSE connections are closed, and requests with `wait` answered with the current state, immediately), and stop the jobs; close the pool; stop the ops listener.
 
 **Replica identity.** Each process generates `replicaID = <hostname>-<8 random hex>` at start. It appears in `clusters.connected_replica`, `operations.dispatched_by` and `change_requests.locked_by`, and as `application_name` of the replica's database connections.
 
@@ -4395,33 +4398,28 @@ Package `internal/portal/operations`.
 4. Insert the row with `status = queued` and `deadline = now() + default` (§6.11). A unique-index violation on `operations_one_mutating_per_instance` → `409 operation_in_progress`.
 5. Write the audit row. `NOTIFY nanaki_ops` with the cluster ID.
 
-**Dispatch.** Each replica runs a dispatcher woken by `NOTIFY nanaki_ops` and a 2-second ticker. For every cluster whose stream it holds:
+**Kinds that do not exist yet** (diagnostics until WP-51, rotation until WP-52) are refused with `422` on the field `kind`. A parameter that does not belong to the kind is refused too, rather than ignored.
 
-```sql
-UPDATE operations SET status = 'dispatched', dispatched_by = $2, agent_session_id = $3, dispatched_at = now()
-WHERE id IN (
-  SELECT id FROM operations
-  WHERE cluster_id = $1 AND status = 'queued'
-  ORDER BY created_at
-  FOR UPDATE SKIP LOCKED
-  LIMIT 10)
-RETURNING *;
-```
+**Dispatch.** Each session of the hub hands out the operations of its own cluster, in the goroutine that also handles the Agent's messages. It looks for them when it begins, when `NOTIFY nanaki_ops` names its cluster (or none, after the listener was away), and every 2 seconds. In one statement (`ClaimOperations`) it locks the `clusters` row `FOR SHARE`, checks that its `connection_id` is still the present one, takes the 10 oldest `queued` operations before their deadline with `FOR UPDATE SKIP LOCKED`, and sets `status = 'dispatched'`, `dispatched_by`, `agent_session_id` and `dispatched_at`. If it finds 10 it looks again at once.
 
-Each returned row becomes a `Command` (§12.3) sent on the stream. If the send fails the row is set back to `queued`.
+Each returned row becomes a `Command` (§12.3) sent on the stream. If the send fails, that row and those after it are set back to `queued`, without an `agent_session_id`.
 
 **Redelivery.** A command can be lost between "marked `dispatched`" and "received by the Agent": the stream drops, or the replica dies. Left alone, a lost `restart` would sit in `dispatched` until its 30-minute deadline and, through the one-mutating-operation rule, block every other operation on the instance for that long. A singleton sweeper (`ops-redelivery`, every 5 seconds) therefore sets an operation back to `queued` when it is `dispatched` and either
 
 - no `CommandAck` has arrived within `operations.ackTimeout` (15 s) of `dispatched_at`, or
 - its `dispatched_by` replica is no longer the cluster's `connected_replica`.
 
+Such an operation keeps its `agent_session_id`, because the Agent may have received it after all: it is only ever sent again to the same process.
+
 Redelivery is safe because the Agent de-duplicates by command ID (§11.8): if the first delivery did arrive, the second is acknowledged and answered from the Agent's result cache without running again.
 
-**Agent restarts.** An operation that is `dispatched` or `running` was handed to a particular Agent process, recorded in `agent_session_id`. When the cluster's Agent connects with a different `Hello.session_id`, that process is gone, along with its de-duplication cache and whatever it was waiting for. Such operations are **not** redelivered, because re-running a mutating command could repeat its effect (a second restart). They are set to `failed` with `error_code = agent_restarted` and a message saying the outcome is unknown and the instance's state should be checked. Diagnostics, which have no side effects, are set back to `queued` instead.
+**Agent restarts.** An operation that is `dispatched` or `running`, or `queued` again after a lost acknowledgement, was handed to a particular Agent process, recorded in `agent_session_id`. When the cluster's Agent connects with a different `Hello.session_id`, that process is gone, along with its de-duplication cache and whatever it was waiting for. Such operations are **not** redelivered, because re-running a mutating command could repeat its effect (a second restart). They are set to `failed` with `error_code = agent_restarted` and a message saying the outcome is unknown and the instance's state should be checked. Diagnostics, which have no side effects, are set back to `queued` instead.
 
 **Results.** `CommandAck` → `running`, `started_at`. `CommandProgress` → append to `progress` (keep the newest 50). `CommandResult` → terminal status mapped from `Status` (`SUCCEEDED` → `succeeded`; `FAILED`, `REJECTED` → `failed`; `TIMED_OUT` → `timed_out`), with `error_code`, `error_message`, `result`, `sealed_result`, `finished_at`. Results are accepted for any non-terminal operation of the session's cluster, regardless of which replica dispatched it (an Agent may deliver a result after reconnecting to a different replica). Each update publishes `operation.updated`.
 
-**Sweepers** (singleton jobs): every 5 seconds, non-terminal operations past `deadline` → `timed_out`; every 15 seconds, `sealed_result` is nulled on rows finished more than 60 seconds ago.
+A result that the database does not work for ends the session, so that the Agent sends it again. One that the database refuses is logged and ignored. The end of each operation is audited as `operation.succeeded`, `operation.failed` or `operation.timed_out` with the actor `system`; the request is audited as `operation.<kind>`.
+
+**Sweepers** (singleton jobs): every 5 seconds, non-terminal operations past `deadline` → `timed_out` (a `running` one 10 seconds later, so that the Agent can first say how far it has come); every 15 seconds, `sealed_result` is nulled on rows finished more than 60 seconds ago.
 
 **Reveal credentials (D-27).** Reveal is a synchronous endpoint, `POST /api/v1/instances/{id}/credentials/reveal`, because the decryption key exists only in the memory of the replica handling the request:
 
@@ -4504,7 +4502,6 @@ Package `internal/portal/jobs`. `jobs.Runner` runs each job on its schedule. **S
 |---|---|---|---|
 | `gitops-worker` | wake-up + 5 s | no (row claims) | §13.6.5 |
 | `git-indexer` | wake-up + `pollInterval` | yes | §13.6.7 |
-| `ops-dispatcher` | wake-up + 2 s | no (per held stream) | §13.8 |
 | `ops-deadline-sweeper` | 5 s | yes | Time out overdue operations |
 | `ops-redelivery` | 5 s | yes | Re-queue dispatched commands that were never acknowledged (§13.8) |
 | `sealed-result-scrubber` | 15 s | yes | Null stale `sealed_result` |
@@ -4536,7 +4533,8 @@ Event types: `instance.updated`, `change_request.updated`, `operation.updated`, 
 Package `internal/portal/audit`. **How a row is written depends on the outcome**, and the types enforce it:
 
 - `success`: `audit.Record(ctx, tx, Entry)` takes a `*db.Tx`: the row is written in the same transaction as the change it describes, so the record exists exactly when the change does.
-- `denied` and `error`: `audit.RecordFailure(ctx, store, Entry, Outcome)` takes the `*db.Store` and writes **outside** the request's transaction. That transaction is about to be rolled back, and an audit row written inside it would vanish with it. The write does not depend on the request's context either: a client that hangs up must not be able to prevent it.
+- The end of something that takes long (an operation, a change request): `audit.RecordEnd(ctx, tx, Entry, Outcome)`. That it failed is a change like any other and is committed with it, with the outcome `error`.
+- `denied` and `error` of a request: `audit.RecordFailure(ctx, store, Entry, Outcome)` takes the `*db.Store` and writes **outside** the request's transaction. That transaction is about to be rolled back, and an audit row written inside it would vanish with it. The write does not depend on the request's context either: a client that hangs up must not be able to prevent it.
 - Attempts that are recorded before the outcome is known (a credentials reveal): `audit.Begin(ctx, store, Entry)` writes the row with outcome `error` and the detail `pending: true`; `audit.Finish(ctx, store, id, Outcome)` sets the outcome and removes `pending`.
 
 PostgreSQL refuses NUL and invalid UTF-8 in text. Both are replaced before writing, because a client could otherwise keep its actions out of the log, for instance with a crafted `User-Agent`. The `User-Agent` is cut at 512 bytes.

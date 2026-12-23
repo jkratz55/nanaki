@@ -23,6 +23,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
 	"github.com/jkratz55/nanaki/internal/portal/events"
 	"github.com/jkratz55/nanaki/internal/portal/hub"
+	"github.com/jkratz55/nanaki/internal/portal/operations"
 )
 
 const (
@@ -37,6 +38,12 @@ func (noInstances) Instances() []*agentpb.Instance { return nil }
 type noSampler struct{}
 
 func (noSampler) SetInterval(time.Duration) {}
+
+type noCommands struct{}
+
+func (noCommands) Handle(context.Context, *agentpb.Command) {}
+
+func (noCommands) Resend(context.Context, time.Time) {}
 
 // start runs something until the test ends or stop is called, whichever is first.
 func start(t *testing.T, run func(ctx context.Context)) (stop func()) {
@@ -63,12 +70,15 @@ func startPortal(t *testing.T, store *db.Store, name, address string) (actualAdd
 	settings.Agents.HeartbeatInterval = 100 * time.Millisecond
 	settings.Agents.MetricsInterval = time.Second
 	logger := zaptest.NewLogger(t).Named(name)
+	registry := prometheus.NewRegistry()
 	agents, err := hub.New(t.Context(), settings, hub.Dependencies{
-		Store: store, ReplicaID: name, Metrics: prometheus.NewRegistry(), Logger: logger,
+		Store: store, Operations: operations.NewTracker(store, settings.Operations, registry, logger),
+		ReplicaID: name, Metrics: registry, Logger: logger,
 	})
 	require.NoError(t, err)
 	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
 	listener.Handle(events.ChannelEvents, agents.HandleEvent)
+	listener.Handle(events.ChannelOps, agents.HandleOperations)
 	stopListener := start(t, listener.Run)
 	stopHub := start(t, func(ctx context.Context) { assert.NoError(t, agents.Run(ctx)) })
 	require.Eventually(t, listener.Connected, patience, 5*time.Millisecond)
@@ -83,7 +93,8 @@ func startAgent(t *testing.T, name, address, tokenFile string) (stop func()) {
 	registry := prometheus.NewRegistry()
 	settings := agentconfig.PortalConfig{Address: address, TokenFile: tokenFile}
 	client := stream.NewClient(settings, &agentpb.Hello{ClusterName: clusterName, AgentVersion: name}, stream.Dependencies{
-		Outbox: stream.NewOutbox(registry), Inventory: noInstances{}, Sampler: noSampler{}, Metrics: registry, Logger: zaptest.NewLogger(t).Named(name),
+		Outbox: stream.NewOutbox(registry), Inventory: noInstances{}, Sampler: noSampler{}, Commands: noCommands{},
+		Metrics: registry, Logger: zaptest.NewLogger(t).Named(name),
 	})
 	return start(t, client.Run)
 }

@@ -323,7 +323,7 @@ func (f *fixture) audited(t *testing.T) (actions []string) {
 	require.NoError(t, err)
 	defer func() { _ = connection.Close(context.WithoutCancel(t.Context())) }()
 	err = connection.QueryRow(t.Context(),
-		`SELECT coalesce(array_agg(action ORDER BY id), '{}') FROM audit_log WHERE actor_email = 'system'`).Scan(&actions)
+		`SELECT coalesce(array_agg(action || CASE outcome WHEN 'success' THEN '' ELSE ' (' || outcome || ')' END ORDER BY id), '{}') FROM audit_log WHERE actor_email = 'system'`).Scan(&actions)
 	require.NoError(t, err)
 	return actions
 }

@@ -59,3 +59,18 @@ func isSameObservation(a, b []byte) bool {
 	second, err := DecodeObserved(b)
 	return err == nil && proto.Equal(first, second)
 }
+
+// NewRef returns the reference with which an Agent finds an instance. It has no UID, and so
+// refers to nothing, if there is nothing in the cluster.
+func NewRef(resourceKind, namespace, name string, uid *string) *agentpb.InstanceRef {
+	ref := &agentpb.InstanceRef{Namespace: namespace, Name: name}
+	for kind, description := range kinds {
+		if description.name == resourceKind {
+			ref.Kind = kind
+		}
+	}
+	if uid != nil {
+		ref.Uid = *uid
+	}
+	return ref
+}

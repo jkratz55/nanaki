@@ -5,5 +5,8 @@
 // every connection the Client first sends a snapshot of all instances, so that nothing
 // that was missed matters.
 //
+// Commands from the Portal go to Commands. After a connection is lost, the results of the last
+// ones are sent again, because nobody can tell whether they have arrived.
+//
 // The package does not know what the messages mean. It carries them.
 package stream

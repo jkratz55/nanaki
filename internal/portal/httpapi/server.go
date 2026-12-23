@@ -18,6 +18,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
+	"github.com/jkratz55/nanaki/internal/portal/events"
 )
 
 const (
@@ -30,6 +31,7 @@ const (
 // Dependencies is what the Server works with.
 type Dependencies struct {
 	Store         *db.Store
+	Events        *events.Broker
 	Authenticator *auth.Authenticator
 	Login         *auth.LoginHandler
 	Metrics       prometheus.Registerer
@@ -42,6 +44,7 @@ type Dependencies struct {
 type Server struct {
 	echo     *echo.Echo
 	listener net.Listener
+	stopping chan struct{} // closed when Run begins to stop
 	logger   *zap.Logger
 }
 
@@ -72,7 +75,8 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 		router.Any("/dev/*", echo.WrapHandler(dependencies.Development))
 	}
 	(&webhookHandler{settings: settings.GitOps, store: dependencies.Store, logger: logger}).register(router)
-	if err := registerAPI(router, newAPI(settings, dependencies.Store), dependencies.Authenticator.Middleware); err != nil {
+	stopping := make(chan struct{})
+	if err := registerAPI(router, newAPI(settings, dependencies, stopping), dependencies.Authenticator.Middleware); err != nil {
 		return nil, err
 	}
 
@@ -80,7 +84,7 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 	if err != nil {
 		return nil, fmt.Errorf("HTTP listener: %w", err)
 	}
-	return &Server{echo: router, listener: listener, logger: logger}, nil
+	return &Server{echo: router, listener: listener, stopping: stopping, logger: logger}, nil
 }
 
 // Address returns the address that the server listens on.
@@ -94,6 +98,7 @@ func (s *Server) Run(ctx context.Context) error {
 	drained := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(drained)
+		close(s.stopping)
 		ending, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
 		defer cancel()
 		if err := server.Shutdown(ending); err != nil {

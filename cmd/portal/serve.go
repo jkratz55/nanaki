@@ -30,6 +30,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/hub"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
 	"github.com/jkratz55/nanaki/internal/portal/metrics"
+	"github.com/jkratz55/nanaki/internal/portal/operations"
 	"github.com/jkratz55/nanaki/web"
 )
 
@@ -111,7 +112,10 @@ func run(
 	if err != nil {
 		return err
 	}
-	agents, err := hub.New(ctx, settings, hub.Dependencies{Store: store, ReplicaID: replicaID, Metrics: registry, Logger: logger})
+	tracker := operations.NewTracker(store, settings.Operations, registry, logger)
+	agents, err := hub.New(ctx, settings, hub.Dependencies{
+		Store: store, Operations: tracker, ReplicaID: replicaID, Metrics: registry, Logger: logger,
+	})
 	if err != nil {
 		return err
 	}
@@ -119,51 +123,64 @@ func run(
 	if err != nil {
 		return err
 	}
-	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger,
+	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger, append(tracker.Jobs(),
 		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob(), agents.LivenessJob(),
 		metrics.NewPartitionJob(store, settings.Retention.Metrics, clock.System{}, logger),
 		fleet.workerJob(settings, replicaID, store, registry, logger),
-		jobs.Job{Name: indexerJob, Every: settings.GitOps.PollInterval, Singleton: true, Run: fleet.indexer(settings, store, registry, logger).Run})
+		jobs.Job{Name: indexerJob, Every: settings.GitOps.PollInterval, Singleton: true, Run: fleet.indexer(settings, store, registry, logger).Run})...)
 	if err != nil {
 		return err
 	}
-	listener := newListener(store, agents, runner, logger)
-	server, err := newHTTPServer(ctx, settings, store, authenticator, fleet.development, registry, logger)
+	broker := events.NewBroker()
+	listener := newListener(store, broker, agents, runner, logger)
+	server, err := newHTTPServer(ctx, settings, httpapi.Dependencies{
+		Store: store, Events: broker, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
+		Metrics: registry, Development: fleet.development, Logger: logger,
+	})
 	if err != nil {
 		return err
 	}
 
-	// If one of the servers fails, everything else stops too.
+	return runAll(ctx, health, readinessChecks(store, listener), logger,
+		[]func(context.Context){listener.Run, runner.Run, func(ctx context.Context) { fleet.report(ctx, logger) }},
+		[]func(context.Context) error{agents.Run, server.Run})
+}
+
+// runAll runs everything until the context is over. If one of the servers fails, everything
+// else stops too.
+func runAll(
+	ctx context.Context, health *ops.Health, checks []ops.Check, logger *zap.Logger,
+	background []func(context.Context), servers []func(context.Context) error,
+) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	var background sync.WaitGroup
-	background.Go(func() { listener.Run(ctx) })
-	background.Go(func() { runner.Run(ctx) })
-	background.Go(func() { fleet.report(ctx, logger) })
-	var agentsError, serverError error
-	background.Go(func() {
-		defer stop()
-		agentsError = agents.Run(ctx)
-	})
-	background.Go(func() {
-		defer stop()
-		serverError = server.Run(ctx)
-	})
-	health.Started(readinessChecks(store, listener)...)
+	var running sync.WaitGroup
+	for _, run := range background {
+		running.Go(func() { run(ctx) })
+	}
+	failures := make([]error, len(servers))
+	for i, run := range servers {
+		running.Go(func() {
+			defer stop()
+			failures[i] = run(ctx)
+		})
+	}
+	health.Started(checks...)
 	<-ctx.Done()
 	health.Stopping()
 	logger.Info("stopping")
-	background.Wait()
-	return errors.Join(agentsError, serverError)
+	running.Wait()
+	return errors.Join(failures...)
 }
 
 // newListener returns the listener for what other replicas, and other parts of this one,
 // have to say.
-func newListener(store *db.Store, agents *hub.Hub, runner *jobs.Runner, logger *zap.Logger) *events.Listener {
-	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
+func newListener(store *db.Store, broker *events.Broker, agents *hub.Hub, runner *jobs.Runner, logger *zap.Logger) *events.Listener {
+	listener := events.NewListener(store.Connect, broker, logger)
 	listener.Handle(events.ChannelEvents, agents.HandleEvent)
 	listener.Handle(events.ChannelChanges, func(string) { runner.Wake(gitOpsJob) })
 	listener.Handle(events.ChannelFleet, func(string) { runner.Wake(indexerJob) })
+	listener.Handle(events.ChannelOps, agents.HandleOperations)
 	return listener
 }
 
@@ -179,21 +196,17 @@ func readinessChecks(store *db.Store, listener *events.Listener) []ops.Check {
 	}
 }
 
-func newHTTPServer(
-	ctx context.Context, settings config.Config, store *db.Store, authenticator *auth.Authenticator,
-	development http.Handler, registry *prometheus.Registry, logger *zap.Logger,
-) (*httpapi.Server, error) {
+// newHTTPServer adds the web application to the dependencies, if there is one in this build.
+func newHTTPServer(ctx context.Context, settings config.Config, dependencies httpapi.Dependencies) (*httpapi.Server, error) {
 	files, err := webFiles()
 	if err != nil {
 		return nil, err
 	}
 	if files == nil {
-		logger.Info("this build contains no web application")
+		dependencies.Logger.Info("this build contains no web application")
 	}
-	return httpapi.NewServer(ctx, settings, httpapi.Dependencies{
-		Store: store, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
-		Metrics: registry, Web: files, Development: development, Logger: logger,
-	})
+	dependencies.Web = files
+	return httpapi.NewServer(ctx, settings, dependencies)
 }
 
 // webFiles returns the web application, or nil in builds without it.

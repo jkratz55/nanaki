@@ -51,7 +51,7 @@ func newClusterCache(
 ) (*clusterCache, error) {
 	c := &clusterCache{capabilities: capabilities, discovery: settings.Discovery, changed: changed}
 	options := cache.Options{
-		Scheme: newScheme(), DefaultTransform: cache.TransformStripManagedFields(), ReaderFailOnMissingInformer: true,
+		Scheme: NewScheme(), DefaultTransform: cache.TransformStripManagedFields(), ReaderFailOnMissingInformer: true,
 	}
 	if len(settings.WatchNamespaces) > 0 {
 		options.DefaultNamespaces = map[string]cache.Config{}

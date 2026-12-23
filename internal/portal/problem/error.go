@@ -18,6 +18,8 @@ const (
 	CodeInvalid      Code = "validation_failed"
 
 	CodeChangeInProgress     Code = "change_in_progress"
+	CodeOperationInProgress  Code = "operation_in_progress"
+	CodeClusterOffline       Code = "cluster_offline"
 	CodeManifestDrift        Code = "manifest_drift"
 	CodeNotManaged           Code = "not_managed"
 	CodeConfirmationMismatch Code = "confirmation_mismatch"

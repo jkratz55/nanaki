@@ -47,6 +47,7 @@ type session struct {
 	stream    portalStream
 	outbox    *Outbox
 	inventory Inventory
+	commands  Commands
 	logger    *zap.Logger
 	end       context.CancelCauseFunc // ends the stream, and with it both goroutines
 	resync    chan struct{}           // holds one request for a snapshot
@@ -76,15 +77,17 @@ func (s *session) open(hello *agentpb.Hello) (*agentpb.Welcome, error) {
 }
 
 // run serves an open session until the context ends, which is also what happens to it
-// when the stream breaks. It returns why.
-func (s *session) run(ctx context.Context, heartbeatInterval time.Duration) error {
+// when the stream breaks. It returns why. What has happened to commands after uncertain, the
+// Portal may not know.
+func (s *session) run(ctx context.Context, heartbeatInterval time.Duration, uncertain time.Time) error {
 	limit := silentIntervals * heartbeatInterval
 	silence := time.AfterFunc(limit, func() { s.end(errSilent) })
 	defer silence.Stop()
 	received := make(chan struct{})
 	go func() {
 		defer close(received)
-		s.end(s.receive(func() { silence.Reset(limit) }))
+		s.commands.Resend(ctx, uncertain)
+		s.end(s.receive(ctx, func() { silence.Reset(limit) }))
 	}()
 	if err := s.write(ctx, heartbeatInterval); err != nil {
 		s.logger.Debug("writing ended", zap.Error(err))
@@ -96,7 +99,7 @@ func (s *session) run(ctx context.Context, heartbeatInterval time.Duration) erro
 
 // receive handles what the Portal sends, until the stream ends. It calls alive for every
 // message. It never returns nil.
-func (s *session) receive(alive func()) error {
+func (s *session) receive(ctx context.Context, alive func()) error {
 	for {
 		message, err := s.stream.Recv()
 		if err != nil {
@@ -113,8 +116,9 @@ func (s *session) receive(alive func()) error {
 			case s.resync <- struct{}{}:
 			default: // The snapshot that is about to be sent will do.
 			}
-		default:
-			// Commands come with WP-50. Also what a newer Portal sends is ignored.
+		case *agentpb.PortalMessage_Command:
+			s.commands.Handle(ctx, body.Command)
+		default: // from a newer Portal
 			s.logger.Warn("message ignored", zap.String("type", fmt.Sprintf("%T", body)))
 		}
 	}

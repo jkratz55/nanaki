@@ -36,3 +36,15 @@ func (r *registry) recheck(clusterID string) {
 		}
 	}
 }
+
+// requestClaim makes the sessions of a cluster look for operations. An empty ID means all
+// clusters. It never waits.
+func (r *registry) requestClaim(clusterID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for s := range r.sessions {
+		if clusterID == "" || clusterID == s.agent.clusterID {
+			s.requestClaim()
+		}
+	}
+}

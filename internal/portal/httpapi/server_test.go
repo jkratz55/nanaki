@@ -10,6 +10,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
+	"github.com/jkratz55/nanaki/internal/portal/events"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
 	"github.com/jkratz55/nanaki/internal/portal/instances"
 	"github.com/jkratz55/nanaki/internal/secret"
@@ -48,10 +50,12 @@ type running struct {
 	url      string
 	issuer   *authtest.Provider
 	store    *db.Store
+	events   *events.Broker // hears nothing from the database
 	metrics  *prometheus.Registry
 	logs     *observer.ObservedLogs
 	contract routers.Router
 	answered map[string]bool // operations that succeeded
+	stop     func()          // returns when the server has stopped
 }
 
 func start(t *testing.T) running {
@@ -77,8 +81,9 @@ func startWith(t *testing.T, change func(*config.Config)) running {
 	provider, err := auth.Discover(t.Context(), settings.Auth.OIDC, "http://localhost", http.DefaultClient, clock.System{}, logger)
 	require.NoError(t, err)
 	authenticator := auth.NewAuthenticator(provider, store, settings.Auth, clock.System{}, logger)
+	broker := events.NewBroker()
 	server, err := NewServer(t.Context(), settings, Dependencies{
-		Store: store, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
+		Store: store, Events: broker, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
 		Metrics: metrics, Web: webApplication, Logger: logger,
 	})
 	require.NoError(t, err)
@@ -90,13 +95,14 @@ func startWith(t *testing.T, change func(*config.Config)) running {
 	ctx, stop := context.WithCancel(t.Context())
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.Run(ctx) }()
-	t.Cleanup(func() {
+	end := sync.OnceFunc(func() {
 		stop()
 		assert.NoError(t, <-stopped)
 	})
+	t.Cleanup(end)
 	return running{
-		url: "http://" + server.Address(), issuer: issuer, store: store, metrics: metrics, logs: logs,
-		contract: contract, answered: map[string]bool{},
+		url: "http://" + server.Address(), issuer: issuer, store: store, events: broker, metrics: metrics, logs: logs,
+		contract: contract, answered: map[string]bool{}, stop: end,
 	}
 }
 

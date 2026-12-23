@@ -24,6 +24,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/events"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
 	samples "github.com/jkratz55/nanaki/internal/portal/metrics"
+	"github.com/jkratz55/nanaki/internal/portal/operations"
 )
 
 const (
@@ -39,20 +40,23 @@ const (
 	ingestTimeout         = 30 * time.Second // to store what an Agent reports, which may be a lot
 	stopTimeout           = 10 * time.Second
 	sweepInterval         = 15 * time.Second
+	defaultClaimInterval  = 2 * time.Second
 )
 
 // Dependencies is what the Hub works with.
 type Dependencies struct {
-	Store     *db.Store
-	ReplicaID string
-	Metrics   prometheus.Registerer
-	Logger    *zap.Logger
+	Store      *db.Store
+	Operations *operations.Tracker
+	ReplicaID  string
+	Metrics    prometheus.Registerer
+	Logger     *zap.Logger
 }
 
 // Hub accepts the connections of Agents.
 type Hub struct {
 	agentpb.UnimplementedAgentHubServer
 	store         *db.Store
+	operations    *operations.Tracker
 	replicaID     string
 	settings      config.AgentsConfig
 	authenticator *authenticator
@@ -66,6 +70,7 @@ type Hub struct {
 
 	helloTimeout   time.Duration
 	recordInterval time.Duration // the least time between two heartbeats in the database
+	claimInterval  time.Duration // the most time between two looks for operations
 }
 
 // New opens the listener, so that a port that is taken is noticed at once. Run starts
@@ -96,12 +101,12 @@ func New(ctx context.Context, settings config.Config, dependencies Dependencies)
 		return nil, fmt.Errorf("gRPC listener: %w", err)
 	}
 	h := &Hub{
-		store: dependencies.Store, replicaID: dependencies.ReplicaID, settings: settings.Agents,
+		store: dependencies.Store, operations: dependencies.Operations, replicaID: dependencies.ReplicaID, settings: settings.Agents,
 		authenticator: &authenticator{store: dependencies.Store, logger: logger},
 		registry:      newRegistry(), metrics: newMetrics(dependencies.Metrics), logger: logger,
 		samples: samples.NewRecorder(dependencies.Store, settings.Retention.Metrics, clock.System{}, dependencies.Metrics, logger),
 		server:  grpc.NewServer(options...), listener: listener, stopping: make(chan struct{}),
-		helloTimeout: defaultHelloTimeout, recordInterval: defaultRecordInterval,
+		helloTimeout: defaultHelloTimeout, recordInterval: defaultRecordInterval, claimInterval: defaultClaimInterval,
 	}
 	agentpb.RegisterAgentHubServer(h.server, h)
 	return h, nil
@@ -165,6 +170,12 @@ func (h *Hub) HandleEvent(payload string) {
 	if err := json.Unmarshal([]byte(payload), &event); err == nil && event.Type == events.ClusterUpdated {
 		h.registry.recheck(event.ClusterID)
 	}
+}
+
+// HandleOperations is for messages on events.ChannelOps, which name a cluster for which there
+// are operations.
+func (h *Hub) HandleOperations(clusterID string) {
+	h.registry.requestClaim(clusterID)
 }
 
 // LivenessJob disconnects clusters whose replica has died without doing so itself.

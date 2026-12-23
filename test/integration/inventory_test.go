@@ -21,6 +21,7 @@ import (
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
 	"github.com/jkratz55/nanaki/internal/agent/access"
+	"github.com/jkratz55/nanaki/internal/agent/commands"
 	agentconfig "github.com/jkratz55/nanaki/internal/agent/config"
 	"github.com/jkratz55/nanaki/internal/agent/inventory"
 	"github.com/jkratz55/nanaki/internal/agent/sampler"
@@ -59,7 +60,7 @@ func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engi
 		Kubernetes: cluster, Capabilities: inventory.Capabilities{RedisInstances: true, Dragonflies: dragonflies}, Outbox: outbox, Metrics: registry, Logger: logger,
 	})
 	require.NoError(t, err)
-	live, err := client.New(cluster, client.Options{})
+	live, err := client.New(cluster, client.Options{Scheme: inventory.NewScheme()})
 	require.NoError(t, err)
 	servers := redirect{Resolver: access.NewResolver(live, instances.Cached(), "cluster.local")}
 	if engine != "" {
@@ -72,16 +73,21 @@ func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engi
 	samples := sampler.New(settings.Sampler, sampler.Dependencies{
 		Inventory: instances, Outbox: outbox, Resolver: servers, Metrics: registry, Logger: logger,
 	})
+	dispatcher := commands.New(settings.Commands, commands.Dependencies{
+		Inventory: instances, Outbox: outbox, Resolver: servers, Kubernetes: live, Metrics: registry, Logger: logger,
+	})
 	portal := agentconfig.PortalConfig{Address: address, TokenFile: tokenFile}
 	connection := stream.NewClient(portal, &agentpb.Hello{ClusterName: clusterName, AgentVersion: "test"}, stream.Dependencies{
-		Outbox: outbox, Inventory: instances, Sampler: samples, Metrics: registry, Logger: logger,
+		Outbox: outbox, Inventory: instances, Sampler: samples, Commands: dispatcher, Metrics: registry, Logger: logger,
 	})
 	stopInventory := start(t, func(ctx context.Context) { assert.NoError(t, instances.Run(ctx)) })
 	<-instances.Synced()
 	stopSampler := start(t, samples.Run)
+	stopDispatcher := start(t, dispatcher.Run)
 	stopClient := start(t, connection.Run)
 	return func() {
 		stopClient()
+		stopDispatcher()
 		stopSampler()
 		stopInventory()
 	}

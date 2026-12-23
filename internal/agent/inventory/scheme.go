@@ -8,9 +8,9 @@ import (
 	"github.com/jkratz55/nanaki/api/v1alpha1"
 )
 
-// newScheme knows Kubernetes' own types and Nanaki's. Those of other projects are read
+// NewScheme knows Kubernetes' own types and Nanaki's. Those of other projects are read
 // without a type.
-func newScheme() *runtime.Scheme {
+func NewScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))

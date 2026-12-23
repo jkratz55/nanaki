@@ -67,6 +67,16 @@ func TestRecord_ExistsExactlyIfTheChangeDoes(t *testing.T) {
 	}, recorded[0])
 }
 
+func TestRecordEnd_IsPartOfTheChange(t *testing.T) {
+	store := dbtest.NewStore(t)
+	require.NoError(t, store.WithTx(t.Context(), func(tx *db.Tx) error {
+		return RecordEnd(t.Context(), tx, Entry{Actor: System, Action: "operation.failed", Target: Target{Type: "operation"}}, Error)
+	}))
+	recorded := rows(t, store)
+	require.Len(t, recorded, 1)
+	assert.Equal(t, "error", recorded[0].Outcome)
+}
+
 // SPEC §20.2.
 func TestRecordFailure_SurvivesTheRollbackOfTheRequest(t *testing.T) {
 	store := dbtest.NewStore(t)

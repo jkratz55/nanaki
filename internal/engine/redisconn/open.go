@@ -38,7 +38,7 @@ func Open(ctx context.Context, options Options) (*redis.Client, error) {
 			return client, nil
 		}
 		_ = client.Close() // It never connected, so there is nothing to lose.
-		if !isAuthError(err) {
+		if !IsAuthError(err) {
 			break
 		}
 	}
@@ -64,8 +64,21 @@ func newClient(options Options, password secret.Value) *redis.Client {
 	})
 }
 
-func isAuthError(err error) bool {
+// IsAuthError reports whether err is a server's answer to a wrong or missing password.
+func IsAuthError(err error) bool {
 	return redis.HasErrorPrefix(err, "WRONGPASS") || redis.HasErrorPrefix(err, "NOAUTH")
+}
+
+// IsReadOnly reports whether err is a replica's answer to a command that changes data.
+func IsReadOnly(err error) bool {
+	return redis.HasErrorPrefix(err, "READONLY")
+}
+
+// IsInvalidDatabase reports whether err is a server's answer to a connection for a
+// database that it does not have.
+func IsInvalidDatabase(err error) bool {
+	reply, ok := errors.AsType[redis.Error](err)
+	return ok && strings.Contains(strings.ToLower(reply.Error()), "db index is out of range")
 }
 
 // IsUnsupported reports whether err is a server's answer to a command it does

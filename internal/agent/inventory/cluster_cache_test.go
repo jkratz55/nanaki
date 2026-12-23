@@ -96,7 +96,7 @@ func newValidRedisInstance(namespace, name string) *v1alpha1.RedisInstance {
 // TestNewClusterCache runs the whole Inventory against an API server.
 func TestNewClusterCache(t *testing.T) {
 	restConfig := kubetest.StartServer(t, "api/crds", "test/fixtures/crds")
-	kube := kubetest.NewClient(t, restConfig, newScheme())
+	kube := kubetest.NewClient(t, restConfig, NewScheme())
 	for _, namespace := range []string{"redis", "legacy", "unwatched"} {
 		require.NoError(t, kube.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
 	}

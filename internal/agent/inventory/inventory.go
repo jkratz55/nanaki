@@ -87,7 +87,7 @@ type Inventory struct {
 
 // New returns an Inventory that knows nothing until Run is called.
 func New(settings config.Config, dependencies Dependencies) (*Inventory, error) {
-	live, err := client.New(dependencies.Kubernetes, client.Options{Scheme: newScheme()})
+	live, err := client.New(dependencies.Kubernetes, client.Options{Scheme: NewScheme()})
 	if err != nil {
 		return nil, err
 	}

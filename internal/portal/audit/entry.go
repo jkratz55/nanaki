@@ -1,12 +1,11 @@
 package audit
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/netip"
-	"strings"
-	"unicode/utf8"
+
+	"github.com/jkratz55/nanaki/internal/portal/db"
 )
 
 // maxUserAgent limits what a client can make the Portal store with every request.
@@ -106,16 +105,10 @@ func encode(details []Detail) ([]byte, error) {
 	}
 	// PostgreSQL refuses the character NUL, even escaped. A client could otherwise
 	// keep what it does out of the audit log by sending one.
-	return bytes.ReplaceAll(encoded, []byte(`\u0000`), []byte(`\ufffd`)), nil
-}
-
-// storable makes text acceptable to PostgreSQL, which refuses invalid UTF-8 and NUL.
-func storable(text string) string {
-	const replacement = string(utf8.RuneError)
-	return strings.ReplaceAll(strings.ToValidUTF8(text, replacement), "\x00", replacement)
+	return db.StorableJSON(encoded), nil
 }
 
 // userAgent returns the storable beginning of a User-Agent header.
 func userAgent(header string) string {
-	return storable(header[:min(len(header), maxUserAgent)])
+	return db.StorableText(header[:min(len(header), maxUserAgent)])
 }

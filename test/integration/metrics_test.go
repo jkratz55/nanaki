@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
 	"github.com/jkratz55/nanaki/internal/naming"
@@ -22,16 +23,9 @@ import (
 	"github.com/jkratz55/nanaki/internal/testutil/redistest"
 )
 
-// The samples of a real server reach the Portal's database, and a chart shows its traffic.
-func TestSampler_ReachesThePortal(t *testing.T) {
-	const password = "first-password"
-	address := enginetest.StartRedis(t, "--requirepass", password)
-	engine := redis.NewClient(&redis.Options{Addr: address, Password: password})
-	defer func() { _ = engine.Close() }()
-
-	restConfig, store := kubetest.StartServer(t, "api/crds"), dbtest.NewStore(t)
-	require.NoError(t, v1alpha1.AddToScheme(scheme.Scheme))
-	kube := kubetest.NewClient(t, restConfig, scheme.Scheme)
+// createRedis creates the resources of an instance with one pod, and returns the instance.
+func createRedis(t *testing.T, kube client.Client, password string) *v1alpha1.RedisInstance {
+	t.Helper()
 	instance := redistest.NewInstance()
 	require.NoError(t, kube.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: instance.Namespace}}))
 	pod := &corev1.Pod{
@@ -50,6 +44,20 @@ func TestSampler_ReachesThePortal(t *testing.T) {
 	require.NoError(t, kube.Status().Update(t.Context(), pod))
 	require.NoError(t, kube.Create(t.Context(), credentials))
 	require.NoError(t, kube.Create(t.Context(), instance))
+	return instance
+}
+
+// The samples of a real server reach the Portal's database, and a chart shows its traffic.
+func TestSampler_ReachesThePortal(t *testing.T) {
+	const password = "first-password"
+	address := enginetest.StartRedis(t, "--requirepass", password)
+	engine := redis.NewClient(&redis.Options{Addr: address, Password: password})
+	defer func() { _ = engine.Close() }()
+
+	restConfig, store := kubetest.StartServer(t, "api/crds"), dbtest.NewStore(t)
+	require.NoError(t, v1alpha1.AddToScheme(scheme.Scheme))
+	kube := kubetest.NewClient(t, restConfig, scheme.Scheme)
+	createRedis(t, kube, password)
 
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	createToken(t, store, createCluster(t, store), tokenFile)

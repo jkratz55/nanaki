@@ -23,6 +23,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/events"
 	"github.com/jkratz55/nanaki/internal/portal/instances"
+	"github.com/jkratz55/nanaki/internal/portal/operations"
 )
 
 // agentStream is the Portal's end of a stream.
@@ -45,6 +46,7 @@ type session struct {
 	connectionID string
 	arrivals     chan arrival
 	checks       chan struct{} // holds one request; more would not change anything
+	claims       chan struct{} // likewise
 	lastSequence uint64
 	lastRecorded time.Time // when the database last heard of a heartbeat
 	ingester     *ingester
@@ -54,7 +56,7 @@ type session struct {
 func newSession(hub *Hub, stream agentStream, agent agent) *session {
 	s := &session{
 		hub: hub, stream: stream, agent: agent, connectionID: naming.NewID(),
-		arrivals: make(chan arrival), checks: make(chan struct{}, 1),
+		arrivals: make(chan arrival), checks: make(chan struct{}, 1), claims: make(chan struct{}, 1),
 	}
 	s.logger = hub.logger.With(logging.Cluster(agent.clusterName), zap.String("connection_id", s.connectionID))
 	s.ingester = &ingester{
@@ -70,6 +72,14 @@ func newSession(hub *Hub, stream agentStream, agent agent) *session {
 func (s *session) requestCheck() {
 	select {
 	case s.checks <- struct{}{}:
+	default: // Already requested.
+	}
+}
+
+// requestClaim makes the session look for operations. It never waits.
+func (s *session) requestClaim() {
+	select {
+	case s.claims <- struct{}{}:
 	default: // Already requested.
 	}
 }
@@ -157,7 +167,7 @@ func (s *session) open(ctx context.Context, hello *agentpb.Hello) error {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	s.lastRecorded = time.Now()
-	return s.hub.store.WithTx(ctx, func(tx *db.Tx) error {
+	err = s.hub.store.WithTx(ctx, func(tx *db.Tx) error {
 		err := tx.ConnectCluster(ctx, dbgen.ConnectClusterParams{
 			ID: s.agent.clusterID, ConnectionID: s.connectionID, SessionID: hello.GetSessionId(), Replica: s.hub.replicaID,
 			AgentVersion: hello.GetAgentVersion(), KubernetesVersion: hello.GetKubernetesVersion(), Capabilities: document,
@@ -167,6 +177,10 @@ func (s *session) open(ctx context.Context, hello *agentpb.Hello) error {
 		}
 		return publishCluster(ctx, tx, s.agent.clusterID)
 	})
+	if err != nil {
+		return err
+	}
+	return s.hub.operations.AbandonOthers(ctx, s.agent.clusterID, hello.GetSessionId())
 }
 
 // serve welcomes the Agent and then answers its messages.
@@ -182,6 +196,9 @@ func (s *session) serve(ctx context.Context) error {
 	}
 	silence := time.NewTimer(s.hub.settings.DisconnectAfter)
 	defer silence.Stop()
+	s.requestClaim()
+	regularly := time.NewTicker(s.hub.claimInterval)
+	defer regularly.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -192,6 +209,10 @@ func (s *session) serve(ctx context.Context) error {
 			return endSilent
 		case <-s.checks:
 			err = s.check(ctx)
+		case <-s.claims:
+			err = s.sendCommands(ctx)
+		case <-regularly.C:
+			err = s.sendCommands(ctx)
 		case next := <-s.arrivals:
 			if next.err != nil {
 				return next.err
@@ -241,11 +262,66 @@ func (s *session) handle(ctx context.Context, message *agentpb.AgentMessage) err
 	case *agentpb.AgentMessage_MetricsBatch:
 		s.recordSamples(ctx, body.MetricsBatch)
 		return nil
-	default:
-		// Commands come with WP-50. Also what a newer Agent sends is ignored.
+	case *agentpb.AgentMessage_CommandAck:
+		return s.recordCommand(ctx, func(ctx context.Context) error {
+			return s.hub.operations.Acknowledge(ctx, s.agent.clusterID, body.CommandAck)
+		})
+	case *agentpb.AgentMessage_CommandProgress:
+		return s.recordCommand(ctx, func(ctx context.Context) error {
+			return s.hub.operations.AddProgress(ctx, s.agent.clusterID, body.CommandProgress)
+		})
+	case *agentpb.AgentMessage_CommandResult:
+		return s.recordCommand(ctx, func(ctx context.Context) error {
+			return s.hub.operations.Finish(ctx, s.agent.clusterID, body.CommandResult)
+		})
+	default: // from a newer Agent
 		s.logger.Debug("message ignored", zap.String("type", typeOf(message)))
 		return nil
 	}
+}
+
+// sendCommands sends what waits for this cluster. That the database does not work is no
+// reason to end the session: the operations still wait.
+func (s *session) sendCommands(ctx context.Context) error {
+	limited, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	commands, err := s.hub.operations.Claim(limited, s.agent.clusterID, s.connectionID)
+	if err != nil {
+		s.logger.Warn("cannot look for operations", zap.Error(err))
+		return nil
+	}
+	for i, command := range commands {
+		if err := s.send(&agentpb.PortalMessage{Body: &agentpb.PortalMessage_Command{Command: command}}); err != nil {
+			s.returnCommands(ctx, commands[i:])
+			return err
+		}
+	}
+	if len(commands) == operations.MaxClaim { // There may be more.
+		s.requestClaim()
+	}
+	return nil
+}
+
+func (s *session) returnCommands(ctx context.Context, unsent []*agentpb.Command) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), queryTimeout)
+	defer cancel()
+	if err := s.hub.operations.Return(ctx, unsent); err != nil {
+		s.logger.Warn("cannot return operations that were not sent; the sweeper will", zap.Error(err))
+	}
+}
+
+// recordCommand stores what the Agent says about a command. If that fails the session ends,
+// because the Agent then sends the latest results again. What the database refuses, it would
+// refuse again.
+func (s *session) recordCommand(ctx context.Context, record func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	err := record(ctx)
+	if db.IsRefusal(err) {
+		s.logger.Error("cannot store news about a command; they are ignored", zap.Error(err))
+		return nil
+	}
+	return err
 }
 
 // recordSamples stores measurements. If that fails they are lost, but this is no reason to

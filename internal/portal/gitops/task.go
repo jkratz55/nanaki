@@ -218,7 +218,11 @@ func (t *task) record(
 	if instance.TeamID != nil {
 		entry.TeamID = *instance.TeamID
 	}
-	return audit.Record(ctx, tx, entry)
+	outcome := audit.Success
+	if action == "change_request."+string(StatusFailed) {
+		outcome = audit.Error
+	}
+	return audit.RecordEnd(ctx, tx, entry, outcome)
 }
 
 // cleanUp removes the branch when nobody needs it any more. If that fails, nothing worse

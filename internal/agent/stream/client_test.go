@@ -94,6 +94,18 @@ type fakeSampler struct{ intervals chan time.Duration }
 
 func (s *fakeSampler) SetInterval(interval time.Duration) { s.intervals <- interval }
 
+// fakeCommands writes down what it is told.
+type fakeCommands struct {
+	handled   chan string
+	uncertain chan time.Time
+}
+
+func (c *fakeCommands) Handle(_ context.Context, command *agentpb.Command) {
+	c.handled <- command.GetId()
+}
+
+func (c *fakeCommands) Resend(_ context.Context, t time.Time) { c.uncertain <- t }
+
 // testAgent is a running Client and the Portal it connects to. It must be made in a
 // synctest bubble.
 type testAgent struct {
@@ -101,6 +113,7 @@ type testAgent struct {
 	portal    *fakePortal
 	inventory *fakeInventory
 	sampler   *fakeSampler
+	commands  *fakeCommands
 	logs      *observer.ObservedLogs
 	tokenFile string
 }
@@ -118,12 +131,16 @@ func newTestAgent(t *testing.T) *testAgent {
 	}()
 
 	core, logs := observer.New(zap.DebugLevel)
-	a := &testAgent{portal: portal, inventory: &fakeInventory{}, sampler: &fakeSampler{make(chan time.Duration, 9)}, logs: logs, tokenFile: filepath.Join(t.TempDir(), "token")}
+	a := &testAgent{
+		portal: portal, inventory: &fakeInventory{}, sampler: &fakeSampler{make(chan time.Duration, 9)},
+		commands: &fakeCommands{handled: make(chan string, 9), uncertain: make(chan time.Time, 9)},
+		logs:     logs, tokenFile: filepath.Join(t.TempDir(), "token"),
+	}
 	require.NoError(t, os.WriteFile(a.tokenFile, []byte("nnk_first\n"), 0o600))
 	registry := prometheus.NewRegistry()
 	settings := config.PortalConfig{Address: "127.0.0.1:9090", TokenFile: a.tokenFile}
 	a.Client = NewClient(settings, &agentpb.Hello{ClusterName: "prod-east"}, Dependencies{
-		Outbox: NewOutbox(registry), Inventory: a.inventory, Sampler: a.sampler, Metrics: registry, Logger: zap.New(core),
+		Outbox: NewOutbox(registry), Inventory: a.inventory, Sampler: a.sampler, Commands: a.commands, Metrics: registry, Logger: zap.New(core),
 	})
 	a.dialOptions = []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 		return listener.DialContext(ctx)

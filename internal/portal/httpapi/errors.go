@@ -32,6 +32,8 @@ var statusOf = map[problem.Code]int{
 	problem.CodeInvalid:      http.StatusUnprocessableEntity,
 
 	problem.CodeChangeInProgress:     http.StatusConflict,
+	problem.CodeOperationInProgress:  http.StatusConflict,
+	problem.CodeClusterOffline:       http.StatusConflict,
 	problem.CodeManifestDrift:        http.StatusConflict,
 	problem.CodeNotManaged:           http.StatusUnprocessableEntity,
 	problem.CodeConfirmationMismatch: http.StatusUnprocessableEntity,

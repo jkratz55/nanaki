@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/internal/agent/access"
+	"github.com/jkratz55/nanaki/internal/agent/commands"
 	"github.com/jkratz55/nanaki/internal/agent/config"
 	"github.com/jkratz55/nanaki/internal/agent/inventory"
 	"github.com/jkratz55/nanaki/internal/agent/sampler"
@@ -44,7 +45,7 @@ func serve(
 	if err != nil {
 		return err
 	}
-	live, err := client.New(cluster.config, client.Options{})
+	live, err := client.New(cluster.config, client.Options{Scheme: inventory.NewScheme()})
 	if err != nil {
 		return err
 	}
@@ -52,8 +53,11 @@ func serve(
 	samples := sampler.New(settings.Sampler, sampler.Dependencies{
 		Inventory: instances, Outbox: outbox, Resolver: resolver, Metrics: registry, Logger: logger,
 	})
+	dispatcher := commands.New(settings.Commands, commands.Dependencies{
+		Inventory: instances, Outbox: outbox, Resolver: resolver, Kubernetes: live, Metrics: registry, Logger: logger,
+	})
 	portal := stream.NewClient(settings.Portal, newHello(settings, cluster.capabilities), stream.Dependencies{
-		Outbox: outbox, Inventory: instances, Sampler: samples, Metrics: registry, Logger: logger,
+		Outbox: outbox, Inventory: instances, Sampler: samples, Commands: dispatcher, Metrics: registry, Logger: logger,
 	})
 	monitor := foreignapi.NewCapabilityMonitor(cluster.discover, cluster.capabilities, capabilityCheckInterval, logger)
 	logger.Info("starting", logging.Cluster(settings.ClusterName), zap.String("portal", settings.Portal.Address))
@@ -68,6 +72,7 @@ func serve(
 		health.Started()
 		var background sync.WaitGroup
 		background.Go(func() { samples.Run(ctx) })
+		background.Go(func() { dispatcher.Run(ctx) })
 		portal.Run(ctx)
 		background.Wait()
 		return nil

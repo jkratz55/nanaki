@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jkratz55/nanaki/internal/agentpb"
+	"github.com/jkratz55/nanaki/internal/engine"
 	"github.com/jkratz55/nanaki/internal/portal/audit"
 	"github.com/jkratz55/nanaki/internal/portal/catalog"
 	"github.com/jkratz55/nanaki/internal/portal/config"
@@ -33,6 +34,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
 	"github.com/jkratz55/nanaki/internal/portal/events"
+	"github.com/jkratz55/nanaki/internal/portal/operations"
 	"github.com/jkratz55/nanaki/internal/secret"
 )
 
@@ -50,6 +52,7 @@ type replicaOptions struct {
 	tls            config.GRPCTLSConfig
 	helloTimeout   time.Duration
 	recordInterval time.Duration
+	claimInterval  time.Duration
 }
 
 func startReplica(t *testing.T, store *db.Store, options replicaOptions) *replica {
@@ -60,10 +63,16 @@ func startReplica(t *testing.T, store *db.Store, options replicaOptions) *replic
 		options.agents(&settings.Agents)
 	}
 	logger := zaptest.NewLogger(t)
+	registry := prometheus.NewRegistry()
 	h, err := New(t.Context(), settings, Dependencies{
-		Store: store, ReplicaID: uuid.NewString(), Metrics: prometheus.NewRegistry(), Logger: logger,
+		Store: store, Operations: operations.NewTracker(store, settings.Operations, registry, logger),
+		ReplicaID: uuid.NewString(), Metrics: registry, Logger: logger,
 	})
 	require.NoError(t, err)
+	h.claimInterval = time.Hour // Unless a test wants it, sessions look for operations only on request.
+	if options.claimInterval > 0 {
+		h.claimInterval = options.claimInterval
+	}
 	h.recordInterval = options.recordInterval
 	if options.helloTimeout > 0 {
 		h.helloTimeout = options.helloTimeout
@@ -85,6 +94,7 @@ func startReplica(t *testing.T, store *db.Store, options replicaOptions) *replic
 	}
 	listener := events.NewListener(store.Connect, r.broker, logger)
 	listener.Handle(events.ChannelEvents, h.HandleEvent)
+	listener.Handle(events.ChannelOps, h.HandleOperations)
 	listening, stopListening := context.WithCancel(t.Context())
 	silent := make(chan struct{})
 	go func() {
@@ -165,6 +175,33 @@ func (c testCluster) statuses(t *testing.T) map[string]string {
 		found[row.Instance.Name] = row.Instance.Status
 	}
 	return found
+}
+
+// queue creates an operation on an instance that the Agent has reported.
+func (c testCluster) queue(t *testing.T, instance string) (id string) {
+	t.Helper()
+	rows, err := c.store.ListInstances(t.Context(), dbgen.ListInstancesParams{Everything: true, ClusterID: &c.id, MaxRows: 100})
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.Instance.Name != instance {
+			continue
+		}
+		require.NoError(t, c.store.WithTx(t.Context(), func(tx *db.Tx) error {
+			created, err := operations.Create(t.Context(), tx, audit.Source{}, row.Instance.ID, operations.Request{Kind: engine.OperationRestart})
+			id = created.ID
+			return err
+		}))
+		return id
+	}
+	require.Fail(t, "no such instance")
+	return ""
+}
+
+func (c testCluster) operation(t *testing.T, id string) dbgen.Operation {
+	t.Helper()
+	row, err := c.store.GetOperation(t.Context(), id)
+	require.NoError(t, err)
+	return row.Operation
 }
 
 func (c testCluster) hello() *agentpb.Hello {

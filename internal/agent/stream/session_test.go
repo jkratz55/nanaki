@@ -53,6 +53,26 @@ func TestSession_SendsAnotherSnapshotOnRequest(t *testing.T) {
 	})
 }
 
+// What had been sent shortly before the connection was lost may not have arrived.
+func TestSession_PassesOnCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestAgent(t)
+		call := a.accept(t)
+		<-a.commands.uncertain
+		for _, id := range []string{"1", "2"} {
+			call.send(t, &agentpb.PortalMessage{Body: &agentpb.PortalMessage_Command{Command: &agentpb.Command{Id: id}}})
+			assert.Equal(t, id, <-a.commands.handled)
+		}
+		time.Sleep(10 * time.Second)
+		lost := time.Now()
+		call.finish <- nil
+		a.portal.calls <- <-a.portal.calls // Some time passes until the Agent is back.
+		assert.Empty(t, a.commands.uncertain)
+		a.accept(t)
+		assert.Equal(t, lost.Add(-time.Minute), <-a.commands.uncertain)
+	})
+}
+
 func TestSession_SendsHeartbeatsWhileThePortalAnswers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := newTestAgent(t)

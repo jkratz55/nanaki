@@ -14,9 +14,9 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
 )
 
-// operations returns the IDs of all operations of the contract for which there are
+// operationIDs returns the IDs of all operations of the contract for which there are
 // generated routes.
-func operations(t *testing.T) []string {
+func operationIDs(t *testing.T) []string {
 	t.Helper()
 	document, err := openapi.Document()
 	require.NoError(t, err)
@@ -75,6 +75,11 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 		ok(http.MethodGet, path, nil, http.StatusOK)
 	}
 	ok(http.MethodPut, instance+"/assignment", object{"teamId": team, "costCenterId": nil}, http.StatusOK)
+	r.execute(t, `UPDATE clusters SET connected = true`)
+	var operation apigen.Operation
+	require.Equal(t, http.StatusAccepted, r.call(t, administrator, http.MethodPost, instance+"/operations", object{"kind": "restart", "confirmName": "cache"}, &operation).status)
+	ok(http.MethodGet, instance+"/operations", nil, http.StatusOK)
+	ok(http.MethodGet, "/operations/"+operation.ID.String(), nil, http.StatusOK)
 	callProvisioning(t, r, environment, team, costCenter)
 	ok(http.MethodDelete, "/teams/"+team+"/members/"+user, nil, http.StatusNoContent)
 	ok(http.MethodDelete, "/admin/clusters/"+cluster+"/tokens/"+token, nil, http.StatusNoContent)
@@ -85,7 +90,7 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	unused := r.create(t, "/admin/clusters", object{"name": "prod-2", "displayName": "Unused"})
 	ok(http.MethodDelete, "/admin/clusters/"+unused, nil, http.StatusNoContent)
 
-	for _, id := range operations(t) {
+	for _, id := range operationIDs(t) {
 		assert.Equal(t, !slices.Contains(laterOperations, id), r.answered[id], id)
 	}
 }

@@ -35,6 +35,12 @@ func Record(ctx context.Context, tx *db.Tx, entry Entry) error {
 	return write(ctx, tx.Queries, naming.NewID(), entry, Success)
 }
 
+// RecordEnd records in tx how something ended that the Portal had begun earlier, such as an
+// operation. That it failed is then a change like any other, and is committed.
+func RecordEnd(ctx context.Context, tx *db.Tx, entry Entry, outcome Outcome) error {
+	return write(ctx, tx.Queries, naming.NewID(), entry, outcome)
+}
+
 // RecordFailure records that something was refused or went wrong. Call it with the
 // store and not within a transaction, which would take the entry with it when it is
 // rolled back. The entry is written even if the client has gone away meanwhile.
@@ -84,17 +90,17 @@ func write(ctx context.Context, queries *dbgen.Queries, id string, entry Entry, 
 	row := dbgen.InsertAuditEntryParams{
 		ID:         id,
 		ActorID:    optional(entry.Actor.UserID),
-		ActorEmail: storable(entry.Actor.Email),
+		ActorEmail: db.StorableText(entry.Actor.Email),
 		Action:     entry.Action,
 		TargetType: entry.Target.Type,
 		TargetID:   optional(entry.Target.ID),
-		TargetName: storable(entry.Target.Name),
+		TargetName: db.StorableText(entry.Target.Name),
 		InstanceID: optional(entry.InstanceID),
 		TeamID:     optional(entry.TeamID),
 		ClusterID:  optional(entry.ClusterID),
 		Outcome:    string(outcome),
 		Details:    details,
-		RequestID:  optional(storable(entry.Origin.RequestID)),
+		RequestID:  optional(db.StorableText(entry.Origin.RequestID)),
 		UserAgent:  optional(userAgent(entry.Origin.UserAgent)),
 	}
 	if entry.Origin.SourceIP.IsValid() {

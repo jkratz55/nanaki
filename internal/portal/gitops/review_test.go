@@ -93,6 +93,7 @@ func TestReview_Run_Conflicts(t *testing.T) {
 	f.run(t)
 	change = f.change(t, resized)
 	assert.Equal(t, "failed", change.Status)
+	assert.Contains(t, f.audited(t), "change_request.failed (error)")
 	assert.Contains(t, *change.Error, "merge_conflict: ")
 	assert.Len(t, f.host.pulls, 5)
 	assert.Empty(t, f.host.branches)
