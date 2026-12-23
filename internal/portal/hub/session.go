@@ -177,10 +177,15 @@ func (s *session) open(ctx context.Context, hello *agentpb.Hello) error {
 		}
 		return publishCluster(ctx, tx, s.agent.clusterID)
 	})
-	if err != nil {
-		return err
+	if err == nil {
+		err = s.hub.operations.AbandonOthers(ctx, s.agent.clusterID, hello.GetSessionId())
 	}
-	return s.hub.operations.AbandonOthers(ctx, s.agent.clusterID, hello.GetSessionId())
+	if err != nil {
+		// It may have been recorded all the same, for instance if the Agent has gone away
+		// just now. The cluster must not look connected then.
+		s.close(ctx)
+	}
+	return err
 }
 
 // serve welcomes the Agent and then answers its messages.

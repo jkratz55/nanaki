@@ -242,6 +242,22 @@ func TestSession_EndsWhenItReportsAboutADeletedCluster(t *testing.T) {
 	a.requireEnd(t, codes.Unauthenticated, agentpb.Goodbye_REASON_TOKEN_REVOKED)
 }
 
+func TestSession_IsNotConnectedIfItCannotBegin(t *testing.T) {
+	store := dbtest.NewStore(t)
+	cluster := newCluster(t, store, "prod-east")
+	r := startReplica(t, store, replicaOptions{deaf: true})
+	cluster.execute(t, `ALTER TABLE operations RENAME TO away`) // The connection is recorded before they are needed.
+	a := dial(t, r, "Bearer "+cluster.token.Reveal())
+	a.introduce(t, cluster.hello())
+	_, err := a.stream.Recv()
+	require.Error(t, err)
+	cluster.execute(t, `ALTER TABLE away RENAME TO operations`)
+	clusters, err := store.ListClusters(t.Context(), &cluster.id)
+	require.NoError(t, err)
+	require.NotNil(t, clusters[0].Cluster.ConnectionID, "it was recorded")
+	assert.False(t, clusters[0].Cluster.Connected)
+}
+
 func TestSession_SurvivesWithoutTheDatabase(t *testing.T) {
 	url := dbtest.NewDatabase(t)
 	store := dbtest.OpenStore(t, url)
