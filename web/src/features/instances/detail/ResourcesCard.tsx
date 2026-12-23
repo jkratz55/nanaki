@@ -52,6 +52,6 @@ function describeSnapshots(cron: string | null, storageGb: number | null): strin
   if (storageGb === null) {
     return 'None: the data is lost when all pods are gone';
   }
-  const schedule = cron === null || cron === '' ? 'Without a schedule' : `${cron} (UTC)`;
+  const schedule = cron === null || cron === '' ? 'On shutdown only' : `${cron} (UTC)`;
   return `${schedule}, ${storageGb} GiB per pod`;
 }

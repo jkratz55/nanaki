@@ -48,7 +48,7 @@ describe('InstanceDetailPage', () => {
   });
 
   it('says which instance it is and how it is', async () => {
-    await show({
+    const { user } = await show({
       ...redisInstance,
       stale: true,
       cluster: { ...redisInstance.cluster, disconnectedAt: '2026-07-30T14:06:00Z' },
@@ -59,7 +59,8 @@ describe('InstanceDetailPage', () => {
       expect(header.getByText(text)).toBeVisible();
     }
     expect(header.queryByText('Unmanaged')).toBeNull();
-    expect(header.getByRole('link', { name: 'Open in Grafana' })).toHaveAttribute(
+    await user.click(header.getByRole('button', { name: 'More actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Open in Grafana' })).toHaveAttribute(
       'href',
       'https://grafana.example.com/d/1',
     );
@@ -172,7 +173,7 @@ describe('InstanceDetailPage', () => {
     unmount();
     await show(dragonflyInstance);
     expect(card('Resources').getByText('Shards')).toBeVisible();
-    expect(card('Resources').getByText('Without a schedule, 1 GiB per pod')).toBeVisible();
+    expect(card('Resources').getByText('On shutdown only, 1 GiB per pod')).toBeVisible();
     expect(card('Resources').getByText('Off')).toBeVisible();
   });
 

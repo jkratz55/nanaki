@@ -26,6 +26,15 @@ describe('bannersOf', () => {
     expect(bannersOf(redisInstance)).toEqual([]);
   });
 
+  it.each<[ChangeRequestStatus, string | undefined]>([
+    ['awaiting_approval', 'c1'],
+    ['pr_open', undefined],
+    ['merged', undefined],
+  ])('asks for a decision only while one is needed: %s', (status, id) => {
+    const openChangeRequest = { id: 'c1', type: 'update', status } as const;
+    expect(bannersOf({ ...redisInstance, openChangeRequest })[0]?.decidesOn).toBe(id);
+  });
+
   it('shows the two most important', () => {
     const steps: Partial<InstanceDetail>[] = [
       {},

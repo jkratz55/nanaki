@@ -47,7 +47,7 @@ export function Navigation({ onNavigate }: NavigationProps) {
           to="/changes"
           label="Changes"
           icon={<FactCheckOutlined />}
-          badge={{ count: approvals, meaning: 'waiting for your approval' }}
+          badge={{ count: approvals ?? 0, meaning: 'waiting for your approval' }}
         />
         <NavigationItem to="/teams" label="Teams" icon={<GroupsOutlined />} />
       </List>

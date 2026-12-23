@@ -21,6 +21,10 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // More than what the helpers of testing-library wait for, so that they say what is missing.
+    testTimeout: 20_000,
+    // The others are for Playwright.
+    include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['src/test/setup.ts'],
     restoreMocks: true,
   },

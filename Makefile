@@ -109,6 +109,10 @@ test-go:
 test-web: $(WEB_MODULES)
 	npm --prefix web test
 
+.PHONY: test-ui-e2e
+test-ui-e2e: $(WEB_MODULES) ## Test the web application against the development stack (see deploy/dev/README.md)
+	npm --prefix web run test:e2e
+
 .PHONY: build
 build: $(WEB_MODULES) ## Build the web application and all binaries into bin/
 	@mkdir -p $(BIN)

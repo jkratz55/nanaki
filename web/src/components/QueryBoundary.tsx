@@ -1,10 +1,16 @@
 import type { ReactNode } from 'react';
-import type { UseQueryResult } from '@tanstack/react-query';
 import { ApiError } from '@/api/ApiError';
 import { ErrorState } from './ErrorState';
 
+/** What came of one or several requests. The result of `useQuery` is one. */
+export interface Loadable<T> {
+  data: T | undefined;
+  error: Error | null;
+  refetch: () => unknown;
+}
+
 interface QueryBoundaryProps<T> {
-  query: UseQueryResult<T>;
+  query: Loadable<T>;
   /** Shown while loading. It should have the shape of the content. */
   skeleton: ReactNode;
   children: (data: T) => ReactNode;

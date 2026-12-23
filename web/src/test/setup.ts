@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { configureClient, setCsrfToken } from '@/api/client';
 import { client } from '@/api/generated/client.gen';
@@ -10,6 +10,9 @@ import { server } from './server';
 // jsdom cannot leave a page. Tests check where the application wanted to go.
 vi.mock('@/app/session/leavePage', () => ({ leavePage: vi.fn() }));
 vi.mock('@/app/session/reloadPage', () => ({ reloadPage: vi.fn() }));
+
+// One second, the default, is not enough for the first page on a busy machine.
+configure({ asyncUtilTimeout: 5000 });
 
 beforeAll(() => {
   server.listen({ onUnhandledFrame: 'error' });

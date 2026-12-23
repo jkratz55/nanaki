@@ -600,7 +600,7 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 | `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
 | `make test` | Two independent stages, so `make -j2 test` is faster: `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
 | `make test-e2e` | kind-based end-to-end suite (§20.4). |
-| `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack. Requires `make dev-up`, with the Portal and `tools/devsync` running; the CI recipe starts them. |
+| `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack, in the installed Google Chrome. Requires `make dev-up`, with the Portal and `tools/devsync` running; the CI recipe starts them. It starts the web application's development server itself. `NANAKI_URL` names another address, such as that of a Portal with the web application built in. |
 | `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`: `nanaki-portal`, `nanaki-controller`, `nanaki-agent` and `nanaki` (the CLI). The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
 | `make docker` | Builds images `nanaki-portal`, `nanaki-controller`, `nanaki-agent` (multi-stage, distroless, non-root). The Portal image embeds `web/dist`. |
 | `make vendor-chart` | Fetches and verifies the pinned redis-ha chart (§8.3). |
@@ -5049,31 +5049,41 @@ web/src/
 │   ├── client.ts                Fetch configuration: credentials, CSRF header, error mapping
 │   ├── ApiError.ts              Every request that fails throws one
 │   ├── queryKeys.ts             Central query-key factory
+│   ├── catalogQueries.ts        What can be chosen from, for useQuery and useQueries
 │   └── hooks/                   useEnvironments.ts, useTeams.ts: queries that several features need
 ├── features/
 │   ├── instances/
 │   │   ├── list/                InstancesPage.tsx, InstancesTable.tsx, InstanceFilters.tsx, NoInstances.tsx,
 │   │   │                        listView.ts (what the address says about the list)
-│   │   ├── provision/           ProvisionPage.tsx, EnginePicker.tsx, RedisFields.tsx, DragonflyFields.tsx,
-│   │   │                        ConfigEditor.tsx, ProvisionSummary.tsx, provisionSchema.ts
+│   │   ├── form/                What provisioning and editing share: instanceValues.ts (the values, and the
+│   │   │                        requests made of them), instanceSchema.ts, fitValues.ts, serverErrors.ts,
+│   │   │                        useValidation.ts, useSubmission.ts, SizingFields.tsx, DurabilityFields.tsx,
+│   │   │                        SecurityFields.tsx, OwnerFields.tsx, ConfigEditor.tsx, ...
+│   │   ├── provision/           ProvisionPage.tsx, ProvisionForm.tsx, EnginePicker.tsx, BasicsFields.tsx,
+│   │   │                        ProvisionSummary.tsx
 │   │   ├── detail/              InstanceDetailPage.tsx, InstanceHeader.tsx, tabs/{Overview,Metrics,Diagnostics,
 │   │   │                        Configuration,Activity}Tab.tsx, InstanceBanners.tsx, StatusCard.tsx,
 │   │   │                        ProvisioningCard.tsx, ConnectionCard.tsx, CredentialsCard.tsx,
-│   │   │                        ResourcesCard.tsx, TopologyCard.tsx, DangerZone.tsx
-│   │   ├── edit/                EditInstanceDialog.tsx, editSchema.ts
+│   │   │                        ResourcesCard.tsx, TopologyCard.tsx, InstanceMenu.tsx,
+│   │   │                        DeleteInstanceDialog.tsx
+│   │   ├── edit/                EditButton.tsx, EditInstanceDialog.tsx, EditInstanceForm.tsx, Consequences.tsx
 │   │   └── hooks/               useInstance.ts, useInstances.ts, useCreation.ts, useInstanceMetrics.ts, ...
 │   ├── operations/              RestartDialog.tsx, FlushDialog.tsx, RotateDialog.tsx, OperationProgress.tsx,
 │   │                            diagnostics/{InfoView,SlowlogView,LatencyView,MemoryView,ClientsView,
 │   │                            ConfigView,SentinelView,PingView,EventsView,LogsView}.tsx
-│   ├── changes/                 ChangeRequestsPage.tsx, ChangeRequestPage.tsx, SpecDiff.tsx, ApprovalActions.tsx
+│   ├── changes/                 ChangeRequestsPage.tsx, ChangeRequestPage.tsx, SpecDiff.tsx, ApprovalActions.tsx,
+│   │                            changesView.ts (what the address says about the list), changeSteps.ts,
+│   │                            ChangeDecision.tsx (approve or reject, for the instance's page)
 │   ├── teams/                   TeamsPage.tsx, TeamPage.tsx, AddMemberDialog.tsx
 │   └── admin/                   clusters/, environments/, versions/, costCenters/, configKeys/, users/,
 │                                audit/, fleetRepo/, license/
 ├── components/                  Shared presentational components (15.5)
-├── lib/                         format.ts, cron.ts, time.ts, errorMessage.ts, downloadText.ts
+├── lib/                         format.ts, cron.ts, time.ts, addressParams.ts, useDebounced.ts, ...
 └── test/                        setup.ts, server.ts (MSW), handlers/, renderWithProviders.tsx, FakeEventSource.ts,
                                  fixtures/
 ```
+
+The browser suite (§15.11) is next to it, in `web/e2e/`.
 
 Conventions:
 
@@ -5176,7 +5186,8 @@ Navigation drawer (permanent ≥ `lg`, temporary below): **Instances**, **Change
 | `DetailCard` | A titled part of a detail page |
 | `KeyValueGrid` | Definition-list layout for detail cards |
 | `EnvironmentChip` | The environment's display name; production is filled and says "PROD" |
-| `SearchField`, `SelectField` | Filters above a table: a text that is passed on 300 ms after the last key, and one of several values or "All" |
+| `SearchField`, `SelectField`, `StatusFilter` | Filters above a table: a text that is passed on 300 ms after the last key, one of several values or "All", and any number of statuses |
+| `ProgressSteps` | What has happened, what is happening and what is still to come, each with its time: for provisioning and for change requests |
 | `RelativeTime` | "3 minutes ago" with the absolute UTC time in a tooltip |
 | `EmptyState` | Icon, message and optional call to action |
 | `ErrorState` | What went wrong and a "Try again" button. For a 5xx it includes the request ID |
@@ -5209,24 +5220,28 @@ Every page handles four states explicitly: loading (skeletons shaped like the co
 A single page with the form on the left (8 of 12 columns) and a sticky summary on the right (4 columns).
 
 1. **Engine**: two selectable cards, Redis ("Sentinel high availability, primary on 6379, read replicas on 6380") and Dragonfly ("Multi-threaded, Redis-compatible"). `?engine=` preselects.
-2. **Basics**: Name (helper text states the rules; validated on blur and by the server), Environment (select; shows the production accent and the merge policy as helper text: "Changes are applied automatically" or "Changes need approval by Platform Engineering"), Team (select of the caller's teams; preselected when there is exactly one), Cost Center (select; preselected from the team's default).
-3. **Sizing**: Version (select; default preselected; deprecated versions are not offered; `licenseNote` shown as helper text), Memory (slider plus numeric input, bounds and step from the environment; displayed in MiB or GiB), Replicas (toggle button group of the environment's allowed values). Dragonfly also: Shards (numeric stepper 1 to `maxShards`; helper text "CPU cores and threads per pod"; an inline error when memory is below the per-shard minimum).
+2. **Basics**: Name (helper text states the rules; validated on blur and by the server), Environment (select; preselected when there is exactly one; production is marked with "PROD"; without the chosen engine it cannot be chosen; shows the merge policy as helper text: "Changes are applied automatically" or "Changes need approval by Platform Engineering"), Team (select of the caller's teams; preselected when there is exactly one), Cost Center (select; follows the team's default until the user chooses another).
+3. **Sizing**: Version (select; default preselected; deprecated versions are not offered; `licenseNote` shown as helper text), Memory (numeric input in MiB with bounds and step from the environment, and a slider that goes through the usual amounts, which are powers of two and the middle between them: on a linear one, all but the largest would be next to each other), Replicas (toggle button group of the environment's allowed values). Dragonfly also: Shards (numeric stepper 1 to `maxShards`; helper text "CPU cores and threads per pod"; an inline error when memory is below the per-shard minimum).
 4. **Durability** (Dragonfly only):
    - **Snapshots** switch. Off: no snapshot volume; helper text "Snapshots cannot be enabled later without recreating the instance". On: the instance gets a snapshot volume, and two more fields appear.
    - *Schedule* (shown when Snapshots is on): presets "On shutdown only" (no schedule; the default), Hourly, Every 6 hours, Daily at 03:00, and Custom (a text field for a cron expression with a human-readable preview such as "Every 6 hours"). "On shutdown only" sends `cron: ""`: the volume exists, Dragonfly saves when a pod stops and loads when it starts, and a schedule can be added later.
-   - *Snapshot storage (GiB)* (shown when Snapshots is on): prefilled with the derived default from the validate response, editable upward; helper text "Cannot be changed later".
-   - **Tiering** switch (shown only when the environment enables it) with a Tiering storage (GiB) field defaulting to four times memory.
+   - *Snapshot storage (GiB)* (shown when Snapshots is on): empty, with the derived default from the validate response as its placeholder; helper text "Leave it empty for 2 GiB. Cannot be changed later". It is sent only if the user enters something. A prefilled number would no longer fit once the memory is changed.
+   - **Tiering** switch (shown only when the environment enables it) with a Tiering storage (GiB) field that works the same way and defaults to four times memory, within the environment's limit.
 5. **Security**: TLS switch (disabled with an explanation when the environment has no issuer). Read-only note: "A password is generated automatically" and, when the validate response has `derived.keyVaultSecretName`, "and published to Azure Key Vault as `<that name>`". The name comes from the server; the form does not know the environment's prefix.
 6. **Advanced configuration** (collapsed): `ConfigEditor`, a list of rows, each a key chosen from the allow-list (autocomplete with descriptions) and a typed value control (select for enum, switch for bool, number field with min and max for int, text field with pattern for string). A key can be added once.
 7. **Reason** (optional multi-line text): "Shown to reviewers".
 
 **Summary panel**: derived values from `POST /instances/validate` (debounced 400 ms after any change): pods, CPU, memory per pod, `maxmemory` (Redis), storage per pod, total footprint (pods × resources), the endpoints clients will use, and what happens next ("A pull request will be opened and merged automatically" or "…and must be approved before it is applied"). Warnings from the server appear here.
 
+Choosing another engine or environment keeps what is still possible and replaces the rest: version, memory, replicas, shards, TLS and tiering. Settings that the other engine does not know are dropped.
+
+A field shows its error once the user has left it or has submitted the form, not while they are entering it for the first time.
+
 **Submit** ("Provision instance") is disabled while the last validation reports errors. On `202`, navigate to the instance detail page, where the provisioning timeline is visible. Field errors from the server are mapped onto fields by their `field` path; errors without a matching field appear in an alert above the button.
 
 #### 15.7.3 Instance detail (`/instances/:id`)
 
-**Header**: engine icon, name, `StatusChip`, `StaleBadge`, environment chip, team, `ManagedBadge`. Actions on the right, each shown only when `permissions` allows: **Restart**, **Flush**, **Edit** (managed), overflow menu with **Rotate password** (managed), **Open in Grafana** (when linked), **Delete** (managed).
+**Header**: engine icon, name, `StatusChip`, `StaleBadge`, environment chip, team, `ManagedBadge`. Actions on the right, each shown only when `permissions` allows: **Restart**, **Flush**, **Edit** (managed), overflow menu ("More actions") with **Rotate password** (managed), **Open in Grafana** (when linked), **Delete** (managed). Edit and Delete are disabled, and say why, while another change is not merged: until then the server refuses a second one (§14.4).
 
 **Banners** (below the header, most important first, at most two shown):
 
@@ -5268,7 +5283,7 @@ A single page with the form on the left (8 of 12 columns) and a sticky summary o
 
 *Configuration* (managed only; for unmanaged instances the tab explains that the instance is read-only here and where its definition lives if known)
 - Read-only rendering of the desired spec, grouped as in the provision form, with an **Edit** button opening `EditInstanceDialog`.
-- `EditInstanceDialog`: the provision form's Sizing, Durability, Security, Advanced and Reason sections plus Team and Cost Center, prefilled; immutable fields are shown disabled with the reason (§6.7). A "What will happen" panel lists the consequences returned as `derived.changes` by `POST /instances/{id}/validate`, called (debounced) on every edit: "Pods will be replaced one at a time", "Storage will be expanded from 8 GiB to 16 GiB", "Clients must switch to TLS" (with a required acknowledgement checkbox), "Manual edits will be overwritten" (required checkbox when `manifestDrift`). The consequences are not computed in the browser: they depend on inputs, such as the environment's storage factor, that the client is deliberately not given. Submit sends `PUT` with `If-Match`; on `412` the dialog offers to reload.
+- `EditInstanceDialog`: the provision form's Sizing, Durability, Security, Advanced and Reason sections plus Team and Cost Center, prefilled; what cannot be changed is shown as text or disabled, with the reason (§6.7). Only newer versions are offered; a downgrade is possible only through the API. What the instance has stays selectable even if the catalog no longer offers it, and limits are checked only for what the user changes. The request contains only that, too, so nobody else's change is undone. If the instance changes while the dialog is open, the dialog keeps what the user has entered. A "What will happen" panel lists the consequences returned as `derived.changes` by `POST /instances/{id}/validate`, called (debounced) on every edit: "Pods will be replaced one at a time", "Storage will be expanded from 8 GiB to 16 GiB", "Clients must switch to TLS" (with a required acknowledgement checkbox), "Manual edits will be overwritten" (required checkbox when `manifestDrift`). Submitting is possible only when the server has answered about exactly this change. The consequences are not computed in the browser: they depend on inputs, such as the environment's storage factor, that the client is deliberately not given. Submit sends `PUT` with `If-Match`; on `412` the dialog offers to reload.
 - Fleet repo path, and a link to the file in Bitbucket from `links.gitFile` (hidden when null).
 
 *Activity*
@@ -5287,8 +5302,8 @@ After confirmation, mutating dialogs switch to `OperationProgress`: status, prog
 
 #### 15.7.4 Change requests (`/changes`, `/changes/:id`)
 
-- List: filters Status, Environment, Team, "Requested by me", and for admins "Needs approval" (default on when the admin has pending items). Columns: Instance, Type, Status, Environment, Requested by, Created, Pull request (external link).
-- Detail: header (type, instance link, status); `SpecDiff` (a table of changed fields with before and after; whole spec for create; a destructive warning for delete); the timeline of transitions; the PR link; `mergeBlockedReason` and `error` in alerts; a warning when `applyDelayed`; `ApprovalActions` (Approve with optional comment; Reject with required comment; Cancel; Retry) according to `permissions`.
+- List: filters Status, Environment, Team, "Requested by me", and for admins "Needs approval" (default on when the admin has pending items). The address contains the filters: `status`, `environment`, `team`, `mine=only`, `approval=needed`, `sort`, `page`, `pageSize`. An address without any means the default; `approval=any` says that the admin wants to see everything. Columns: Instance, Type, Status, Environment, Requested by, Created, Pull request (external link).
+- Detail: header (type, instance link, status); `SpecDiff` (a table of changed fields with before and after; whole spec for create; a destructive warning for delete); the timeline (Requested → Pull request opened → Approved, in approval environments → Merged → Applied; a change that was made in Git has only "Changed in Git" and Applied; one that was declined, cancelled, superseded or has failed ends there); the PR link; `mergeBlockedReason` and `error` in alerts; a warning when `applyDelayed`; `ApprovalActions` (Approve with optional comment; Reject with required comment; Cancel; Retry) according to `permissions`.
 
 #### 15.7.5 Teams
 
@@ -5319,7 +5334,7 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 
 ### 15.9 Forms and validation
 
-`react-hook-form` with `zod` resolvers. `provisionSchema.ts` and `editSchema.ts` build their schemas from the selected environment's bounds and the config-key catalog, mirroring §6.5 so most errors appear instantly. The server remains authoritative: `POST /instances/validate` runs on every debounced change, and its field errors override client results. Error text is rendered next to the field and linked with `aria-describedby`.
+`react-hook-form` with `zod` resolvers. `form/instanceSchema.ts` builds the schema for both forms from the selected environment's bounds and the config-key catalog, mirroring §6.5 so most errors appear instantly. `zod` must run with `jitless: true` (set in `main.tsx`): otherwise it compiles its checks with `new Function`, which the Content-Security-Policy forbids (§13.15). The server remains authoritative: `POST /instances/validate` runs on every debounced change, and its field errors override client results. Error text is rendered next to the field and linked with `aria-describedby`.
 
 ### 15.10 Accessibility and responsiveness
 
@@ -5330,7 +5345,7 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 ### 15.11 Frontend testing
 
 - **Unit and component** (Vitest + Testing Library + MSW): every form (validation, server-error mapping, submit payload), `StatusChip` mapping, `SpecDiff`, `TypedConfirmDialog`, `SecretField` auto-hide, each diagnostics view with fixture results, `EventStreamProvider` invalidation logic.
-- **End to end** (Playwright, run by `make test-ui-e2e` against the local dev stack of §19.6): sign in; provision Redis and reach ready; reveal credentials; run a diagnostic; edit memory and see the change request; approve as admin; restart; delete with typed confirmation.
+- **End to end** (Playwright, run by `make test-ui-e2e` against the local dev stack of §19.6): sign in; provision Redis and reach ready; reveal credentials; run a diagnostic; edit memory and see the change request; approve as admin; restart; delete with typed confirmation. The suite switches the environment's `mergePolicy` as it needs it and restores it afterwards. Each run uses an instance name of its own. What belongs to pages of later work packages (credentials, diagnostics, restart) is added with them, at the latest in WP-72.
 - `npm run lint` (ESLint flat config with `typescript-eslint` strict type-checked rules, `react-hooks`, `react-refresh`) and `npm run typecheck` run in `make lint`.
 
 ---

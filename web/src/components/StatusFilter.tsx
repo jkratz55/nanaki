@@ -5,17 +5,16 @@ import InputLabel from '@mui/material/InputLabel';
 import ListItemText from '@mui/material/ListItemText';
 import MenuItem from '@mui/material/MenuItem';
 import Select from '@mui/material/Select';
-import type { InstanceStatus } from '@/api/generated';
-import { statuses } from '@/components/statuses';
+import { statuses, type Status } from './statuses';
 
-interface StatusFilterProps {
-  value: readonly InstanceStatus[];
-  options: readonly InstanceStatus[];
-  onChange: (value: InstanceStatus[]) => void;
+interface StatusFilterProps<T extends Status> {
+  value: readonly T[];
+  options: readonly T[];
+  onChange: (value: T[]) => void;
 }
 
 /** Chooses any number of statuses. None means all. */
-export function StatusFilter({ value, options, onChange }: StatusFilterProps) {
+export function StatusFilter<T extends Status>({ value, options, onChange }: StatusFilterProps<T>) {
   const id = useId();
   return (
     <FormControl

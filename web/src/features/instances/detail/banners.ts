@@ -8,6 +8,8 @@ export interface Banner {
   text: string;
   /** Where to read more or to do something about it. */
   links: { label: string; to: string; isExternal: boolean }[];
+  /** The change request that waits for a decision. */
+  decidesOn?: string;
 }
 
 const maxBanners = 2;
@@ -47,6 +49,7 @@ export function bannersOf(instance: InstanceDetail): Banner[] {
           ? []
           : [{ label: 'Pull request', to: links.pullRequest, isExternal: true }]),
       ],
+      ...(change.status === 'awaiting_approval' && { decidesOn: change.id }),
     });
   }
   if (manifestDrift) {

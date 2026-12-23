@@ -1,4 +1,4 @@
-import type { CatalogEnvironment, InstanceDetail, InstancePod, Team } from '@/api/generated';
+import type { InstanceDetail, InstancePod } from '@/api/generated';
 
 const pod: InstancePod = {
   name: 'orders-cache-0',
@@ -52,8 +52,21 @@ export const redisInstance: InstanceDetail = {
   manifestDrift: false,
   openChangeRequest: null,
   createdAt: '2026-07-30T13:55:00Z',
-  desiredSpec: null,
-  desiredSpecEtag: null,
+  desiredSpec: {
+    specVersion: 1,
+    engine: 'redis',
+    name: 'orders-cache',
+    environment: 'prod',
+    team: 'payments',
+    costCenter: 'CC-4411',
+    version: '8.2.1',
+    memoryMb: 1536,
+    replicas: 3,
+    tls: true,
+    config: { timeout: '300' },
+    redis: { storageGb: 4, storageClassName: 'managed-csi' },
+  },
+  desiredSpecEtag: '"9f2c"',
   gitPath: 'clusters/aks-prod/redis/orders-cache.yaml',
   firstReadyAt: '2026-07-30T14:01:00Z',
   activeOperation: null,
@@ -109,6 +122,8 @@ export const dragonflyInstance: InstanceDetail = {
   engine: 'dragonfly',
   resourceKind: 'dragonfly',
   managed: false,
+  desiredSpec: null,
+  desiredSpecEtag: null,
   environment: null,
   team: null,
   costCenter: null,
@@ -142,23 +157,4 @@ export const dragonflyInstance: InstanceDetail = {
     revealCredentials: false,
     rotateCredentials: false,
   },
-};
-
-/** The environment of `redisInstance`, as far as pages of instances care. */
-export const productionEnvironment: Pick<CatalogEnvironment, 'id' | 'name' | 'displayName'> = {
-  id: '01a2a330-0000-7000-8000-0000000000e1',
-  name: 'prod',
-  displayName: 'East US',
-};
-
-/** The team of the developer. */
-export const paymentsTeam: Team = {
-  id: '01a2a330-0000-7000-8000-0000000000aa',
-  slug: 'payments',
-  name: 'Payments',
-  defaultCostCenter: null,
-  active: true,
-  memberCount: 1,
-  instanceCount: 1,
-  myRole: 'owner',
 };

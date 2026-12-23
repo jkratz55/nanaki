@@ -6,8 +6,8 @@ import { useEnvironments } from '@/api/hooks/useEnvironments';
 import { useTeams } from '@/api/hooks/useTeams';
 import { SearchField } from '@/components/SearchField';
 import { SelectField } from '@/components/SelectField';
+import { StatusFilter } from '@/components/StatusFilter';
 import { engineNames } from '@/components/engineNames';
-import { StatusFilter } from './StatusFilter';
 import { possibleStatuses, type ListView } from './listView';
 
 interface InstanceFiltersProps {

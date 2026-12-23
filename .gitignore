@@ -34,3 +34,4 @@ go.work.sum
 /.dev/
 /web/dist/
 /web/node_modules/
+/web/test-results/

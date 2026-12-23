@@ -32,13 +32,22 @@ export const routes: RouteObject[] = [
                 path: 'instances',
                 ...page(() => import('@/features/instances/list/InstancesPage')),
               },
-              { path: 'instances/new', ...comingSoon },
+              {
+                path: 'instances/new',
+                ...page(() => import('@/features/instances/provision/ProvisionPage')),
+              },
               {
                 path: 'instances/:id',
                 ...page(() => import('@/features/instances/detail/InstanceDetailPage')),
               },
-              { path: 'changes', ...comingSoon },
-              { path: 'changes/:id', ...comingSoon },
+              {
+                path: 'changes',
+                ...page(() => import('@/features/changes/ChangeRequestsPage')),
+              },
+              {
+                path: 'changes/:id',
+                ...page(() => import('@/features/changes/ChangeRequestPage')),
+              },
               { path: 'teams', ...comingSoon },
               { path: 'teams/:id', ...comingSoon },
               {

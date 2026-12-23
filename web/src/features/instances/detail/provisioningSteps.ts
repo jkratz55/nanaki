@@ -1,17 +1,5 @@
 import type { ChangeRequest, InstanceDetail } from '@/api/generated';
-
-/** How far a step is. `failed` means that nothing after it will happen. */
-export type StepState = 'done' | 'active' | 'failed' | 'waiting';
-
-/** A step on the way from the request to an instance that can be used. */
-export interface ProvisioningStep {
-  label: string;
-  state: StepState;
-  /** When it was done, if that is known. */
-  at: string | null;
-  /** Why it takes long or has failed. */
-  message: string;
-}
+import type { Step } from '@/components/ProgressSteps';
 
 interface Fact {
   label: string;
@@ -27,10 +15,7 @@ const failedChanges: readonly string[] = ['declined', 'cancelled', 'failed'];
  * @param change The change request that creates it. An instance whose manifest was found in the
  *   fleet repository has none.
  */
-export function provisioningSteps(
-  instance: InstanceDetail,
-  change: ChangeRequest | null,
-): ProvisioningStep[] {
+export function provisioningSteps(instance: InstanceDetail, change: ChangeRequest | null): Step[] {
   const facts = [...changeFacts(change), ...clusterFacts(instance, change)];
   // A later step proves the earlier ones, even if their own evidence has not arrived.
   const lastDone = facts.findLastIndex(({ isDone }) => isDone);

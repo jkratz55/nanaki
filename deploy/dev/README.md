@@ -96,3 +96,15 @@ KUBECONFIG=.dev/kubeconfig kubectl get pods --all-namespaces
 `make dev-down` deletes the cluster and all instances in it, and stops the services. It
 keeps the database and `.dev/fleet.git`, so the next `make dev-up` and `devsync` bring the
 instances back, but without their data.
+
+## Browser tests
+
+With the cluster, the Portal and `devsync` running, this provisions an instance in the web
+application, changes it with an approval and deletes it again:
+
+```bash
+make test-ui-e2e
+```
+
+It needs Google Chrome and takes about five minutes. Meanwhile it changes the environment's
+`mergePolicy`, and restores it at the end.

@@ -16,8 +16,13 @@ export const queryKeys = {
     activities: ['instances', 'activity'],
     activity: (id: string, page: number) => ['instances', 'activity', id, page],
   },
+  /** What the Portal would say to a request. The key is the request itself. */
+  validations: (request: unknown) => ['validations', request],
   catalog: {
     environments: ['catalog', 'environments'],
+    versions: ['catalog', 'versions'],
+    costCenters: ['catalog', 'cost-centers'],
+    configKeys: ['catalog', 'config-keys'],
   },
   teams: {
     list: ['teams', 'list'],

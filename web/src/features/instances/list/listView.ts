@@ -1,5 +1,6 @@
 import type { Engine, InstanceStatus, ListInstancesData } from '@/api/generated';
 import type { TableView } from '@/components/DataTable';
+import { parseId, parsePaging } from '@/lib/addressParams';
 
 type Query = NonNullable<ListInstancesData['query']>;
 type Sort = NonNullable<Query['sort']>;
@@ -45,8 +46,6 @@ const liveStatuses: readonly InstanceStatus[] = [
 const deletedStatuses: readonly InstanceStatus[] = ['deleted', 'rejected'];
 const sortFields = ['name', 'createdAt', 'status', 'memoryMb', 'version'] as const;
 const sorts: readonly Sort[] = sortFields.flatMap((field) => [field, `-${field}` as const]);
-const pageSizes = [25, 50, 100];
-const uuid = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const maxTextLength = 100;
 
 /** Returns the statuses that an instance in the list can have. */
@@ -57,8 +56,6 @@ export function possibleStatuses(showsDeleted: boolean): readonly InstanceStatus
 /** Reads the view from the address. What makes no sense there is ignored. */
 export function parseView(params: URLSearchParams): ListView {
   const showsDeleted = params.get('deleted') === 'show';
-  const page = Number(params.get('page'));
-  const pageSize = Number(params.get('pageSize'));
   return {
     q: (params.get('q') ?? '').slice(0, maxTextLength),
     engine: engines.find((engine) => engine === params.get('engine')) ?? null,
@@ -69,14 +66,9 @@ export function parseView(params: URLSearchParams): ListView {
     ),
     showsUnmanaged: params.get('unmanaged') !== 'hide',
     showsDeleted,
-    page: Number.isSafeInteger(page) && page > 0 && page < 1_000_000 ? page : defaultView.page,
-    pageSize: pageSizes.includes(pageSize) ? pageSize : defaultView.pageSize,
+    ...parsePaging(params),
     sort: sorts.find((sort) => sort === params.get('sort')) ?? defaultView.sort,
   };
-}
-
-function parseId(value: string | null): string | null {
-  return value !== null && uuid.test(value) ? value : null;
 }
 
 /** Writes the view for the address, leaving out what is as usual. */

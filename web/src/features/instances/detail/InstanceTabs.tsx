@@ -5,6 +5,7 @@ import Tabs from '@mui/material/Tabs';
 import { useSearchParams } from 'react-router';
 import type { InstanceDetail } from '@/api/generated';
 import { ActivityTab } from './tabs/ActivityTab';
+import { ConfigurationTab } from './tabs/ConfigurationTab';
 import { OverviewTab } from './tabs/OverviewTab';
 
 interface InstanceTabsProps {
@@ -13,6 +14,7 @@ interface InstanceTabsProps {
 
 const tabs = [
   { value: 'overview', label: 'Overview', Content: OverviewTab },
+  { value: 'configuration', label: 'Configuration', Content: ConfigurationTab },
   { value: 'activity', label: 'Activity', Content: ActivityTab },
 ] as const;
 
