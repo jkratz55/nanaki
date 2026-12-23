@@ -11,10 +11,10 @@
       "publicClient": false,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
-      "redirectUris": ["http://localhost:5173/auth/callback", "http://localhost:8080/auth/callback"],
+      "redirectUris": ["http://localhost:5173/auth/callback", "http://localhost:8080/auth/callback", "http://localhost:28088/auth/callback"],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:5173/signed-out##http://localhost:8080/signed-out"
+        "post.logout.redirect.uris": "http://localhost:5173/signed-out##http://localhost:8080/signed-out##http://localhost:28088/signed-out"
       }
     },
     {

@@ -3,24 +3,28 @@
 # it with "make dev-up", which passes KIND and HELM and starts PostgreSQL first.
 #
 # The cluster's kubeconfig is .dev/kubeconfig. Your own is neither read nor changed.
+#
+# "make e2e-up" sets the variables STACK_... to create another one for the end-to-end tests,
+# which has nothing in common with this one.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
-readonly here=deploy/dev/cluster cluster=nanaki-dev
+readonly here=deploy/dev/cluster cluster=${STACK_NAME:-nanaki-dev} work=${STACK_DIR:-.dev}
+readonly portal_config=${STACK_PORTAL_CONFIG:-deploy/dev/portal.yaml} kind_config=${STACK_KIND_CONFIG:-$here/kind.yaml}
 readonly cert_manager=v1.22.0 dragonfly_operator=v1.9.0
 readonly system=nanaki-system
-export KUBECONFIG=$PWD/.dev/kubeconfig
+export KUBECONFIG=$PWD/$work/kubeconfig
 
 step() { printf '\n==> %s\n' "$*"; }
 apply() { kubectl apply --server-side --force-conflicts --filename "$@" >/dev/null; }
 
-mkdir -p .dev
+mkdir -p "$work"
 if "$KIND" get clusters 2>/dev/null | grep --quiet --line-regexp "$cluster"; then
 	step "Using the kind cluster $cluster"
 	"$KIND" export kubeconfig --name "$cluster" --kubeconfig "$KUBECONFIG" --quiet
 else
 	step "Creating the kind cluster $cluster"
-	"$KIND" create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --config "$here/kind.yaml" --wait 2m
+	"$KIND" create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --config "$kind_config" --wait 2m
 fi
 
 step "Installing cert-manager and the Dragonfly operator"
@@ -34,17 +38,20 @@ for attempt in $(seq 30); do
 	sleep 2
 done
 
-if [ ! -d .dev/fleet.git ]; then
-	step "Creating the fleet repository .dev/fleet.git"
-	git init --quiet --bare --initial-branch=main .dev/fleet.git
-	tree=$(git -C .dev/fleet.git mktree </dev/null)
-	commit=$(git -C .dev/fleet.git -c user.name=Nanaki -c user.email=nanaki@example.com commit-tree "$tree" -m "Start the fleet repository")
-	git -C .dev/fleet.git update-ref refs/heads/main "$commit"
+readonly fleet=$work/fleet.git
+if [ ! -d "$fleet" ]; then
+	step "Creating the fleet repository $fleet"
+	git init --quiet --bare --initial-branch=main "$fleet"
+	tree=$(git -C "$fleet" mktree </dev/null)
+	commit=$(git -C "$fleet" -c user.name=Nanaki -c user.email=nanaki@example.com commit-tree "$tree" -m "Start the fleet repository")
+	git -C "$fleet" update-ref refs/heads/main "$commit"
 fi
 
 step "Preparing the Portal's database"
-go run ./cmd/portal migrate --config deploy/dev/portal.yaml
-go run ./cmd/portal catalog import --config deploy/dev/portal.yaml --file "$here/catalog.yaml"
+go run ./cmd/portal migrate --config "$portal_config"
+for catalog in "$here/catalog.yaml" ${STACK_CATALOG:+"$STACK_CATALOG"}; do
+	go run ./cmd/portal catalog import --config "$portal_config" --file "$catalog"
+done
 
 step "Building and deploying the Controller and the Agent"
 make --no-print-directory -j2 docker-controller docker-agent IMAGE_REPOSITORY=nanaki IMAGE_TAG=dev
@@ -71,12 +78,14 @@ if ! docker exec "$cluster-control-plane" getent hosts "$portal" >/dev/null; the
 	portal=$(docker network inspect kind --format '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep --max-count=1 '\.')
 fi
 "$HELM" upgrade --install nanaki-cluster charts/nanaki-cluster --namespace "$system" \
-	--values "$here/nanaki-cluster.yaml" --set "agent.portal.address=$portal:9090" >/dev/null
+	--values "$here/nanaki-cluster.yaml" ${STACK_VALUES:+--values "$STACK_VALUES"} \
+	--set "agent.portal.address=$portal:${STACK_GRPC_PORT:-9090}" >/dev/null
 # The images have the same name as before, so Kubernetes does not see that they are new.
 kubectl rollout restart --namespace "$system" deployment nanaki-controller nanaki-agent >/dev/null
 kubectl rollout status --namespace "$system" deployment nanaki-controller --timeout=2m
 kubectl rollout status --namespace "$system" deployment nanaki-agent --timeout=2m
 
+[ "$cluster" = nanaki-dev ] || exit 0
 cat <<'END'
 
 The cluster is ready. Now run each of these in a terminal of its own:

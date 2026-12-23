@@ -118,9 +118,32 @@ test-go:
 test-web: $(WEB_MODULES)
 	npm --prefix web test
 
-.PHONY: test-ui-e2e
-test-ui-e2e: $(WEB_MODULES) ## Test the web application against the development stack (see deploy/dev/README.md)
-	npm --prefix web run test:e2e
+# The end-to-end tests have a stack of their own next to the development stack: they delete the
+# Portal's database, among other things. It stays for the next run until "make e2e-down". The
+# ports are also in test/e2e/environment/portal.yaml.
+E2E_DIR := .e2e
+E2E_ENV := COMPOSE_PROJECT_NAME=nanaki-e2e POSTGRES_PORT=25432 KEYCLOAK_PORT=28080 \
+	STACK_NAME=nanaki-e2e STACK_DIR=$(E2E_DIR) STACK_GRPC_PORT=29090 STACK_KIND_CONFIG=test/e2e/environment/kind.yaml \
+	STACK_PORTAL_CONFIG=test/e2e/environment/portal.yaml STACK_CATALOG=test/e2e/environment/catalog.yaml \
+	STACK_VALUES=test/e2e/environment/nanaki-cluster.yaml
+
+.PHONY: e2e-up e2e-down
+e2e-up: $(KIND) $(HELM) ## Start the stack of the end-to-end tests
+	$(E2E_ENV) docker compose --file deploy/dev/compose.yaml up --detach --wait
+	$(E2E_ENV) KIND=$(KIND) HELM=$(HELM) deploy/dev/cluster/up.sh
+	go build -o $(E2E_DIR)/bin/ ./cmd/portal ./tools/devsync
+e2e-down: $(KIND) ## Delete the stack of the end-to-end tests with all of its data
+	$(KIND) delete cluster --name nanaki-e2e --kubeconfig $(E2E_DIR)/kubeconfig
+	$(E2E_ENV) docker compose --file deploy/dev/compose.yaml down --volumes
+	rm -rf .e2e
+
+.PHONY: test-e2e test-ui-e2e
+test-e2e: e2e-up ## Test everything together in a kind cluster, which takes about half an hour
+	E2E_DIR=$(abspath $(E2E_DIR)) HELM=$(abspath $(HELM)) go test ./test/e2e -count=1 -timeout=90m -parallel=12 -v
+test-ui-e2e: e2e-up $(WEB_MODULES) ## Test the web application with the same stack, in Google Chrome
+	npm --prefix web run build
+	go build -tags embedweb -o $(E2E_DIR)/bin/portal-with-web ./cmd/portal
+	E2E_DIR=$(abspath $(E2E_DIR)) npm --prefix web run test:e2e
 
 .PHONY: build
 build: $(WEB_MODULES) ## Build the web application and all binaries into bin/

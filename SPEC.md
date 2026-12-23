@@ -456,6 +456,8 @@ nanaki/
 │
 └── test/
     ├── e2e/                        kind-based end-to-end suites (§20.4)
+    │   ├── stack/                  Runs the Portal and devsync, signs users in, reaches into the cluster
+    │   └── environment/            Settings of the stack: cluster, Portal, chart, catalog
     ├── integration/                The Portal and the Agent together, in one process (§20.3)
     └── fixtures/                   Golden manifests, INFO samples, webhook payloads
 ```
@@ -606,8 +608,9 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 | `make verify-generate` | Runs `generate` and fails if the working tree changed. Used in CI. |
 | `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `helm lint --strict` of both charts with the values in their `ci/`, `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
 | `make test` | Two independent stages, so `make -j2 test` is faster: `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
-| `make test-e2e` | kind-based end-to-end suite (§20.4). |
-| `make test-ui-e2e` | Playwright browser suite (§15.11) against the local dev stack, in the installed Google Chrome. Requires `make dev-up`, with the Portal and `tools/devsync` running; the CI recipe starts them. It starts the web application's development server itself. `NANAKI_URL` names another address, such as that of a Portal with the web application built in. |
+| `make test-e2e` | End-to-end suites in a kind cluster (§20.4). Starts their stack with `make e2e-up`, and leaves it running for the next time. |
+| `make e2e-up` / `make e2e-down` | The stack of the end-to-end tests. `e2e-down` deletes it with all of its data. |
+| `make test-ui-e2e` | Playwright browser suite (§15.11) in the installed Google Chrome, against the stack of `make e2e-up`. It starts `tools/devsync` and a Portal with the web application built in. `npm --prefix web run test:e2e` runs the same suite against a development stack that is running already (§19.6), and starts the web application's development server itself; `NANAKI_URL` names another address. |
 | `make package-charts VERSION=v1.2.3` | Packages both Helm charts for a release into `bin/charts` |
 | `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`: `nanaki-portal`, `nanaki-controller`, `nanaki-agent` and `nanaki` (the CLI). The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
 | `make docker` | Builds images `nanaki-portal`, `nanaki-controller`, `nanaki-agent` (multi-stage, distroless, non-root). The Portal image embeds `web/dist`. |
@@ -617,7 +620,7 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 
 ### 4.6 Continuous integration
 
-A pipeline definition is out of scope for the code, but the repository **MUST** be buildable and testable with only: Go, Node, Docker, Git, `make`. (`make dev-up` also needs `kubectl` and `openssl`.) CI runs `make verify-generate lint test build` on every PR, and `make test-e2e` followed by `make test-ui-e2e` on merge to `main`.
+A pipeline definition is out of scope for the code, but the repository **MUST** be buildable and testable with only: Go, Node, Docker, Git, `make`. (`make dev-up` and `make test-e2e` also need `kubectl` and `openssl`, and `make test-ui-e2e` Google Chrome.) CI runs `make verify-generate lint test build` on every PR, and `make test-e2e` followed by `make test-ui-e2e` on merge to `main`.
 
 ---
 
@@ -5378,7 +5381,7 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 ### 15.11 Frontend testing
 
 - **Unit and component** (Vitest + Testing Library + MSW): every form (validation, server-error mapping, submit payload), `StatusChip` mapping, `SpecDiff`, `TypedConfirmDialog`, `SecretField` auto-hide, each diagnostics view with fixture results, `EventStreamProvider` invalidation logic.
-- **End to end** (Playwright, run by `make test-ui-e2e` against the local dev stack of §19.6): sign in; provision Redis and reach ready; reveal credentials; run a diagnostic; edit memory and see the change request; approve as admin; restart; delete with typed confirmation. The suite switches the environment's `mergePolicy` as it needs it and restores it afterwards. Each run uses an instance name of its own. It also empties the instance, watches a restart from the window of a second user, and waits until the charts have something to show. A second file goes through the administration: a team and its members, a cluster whose token is shown exactly once, an environment in both views, and the audit log.
+- **End to end** (Playwright, run by `make test-ui-e2e` against the stack of §20.4): sign in; provision Redis and reach ready; reveal credentials; run a diagnostic; edit memory and see the change request; approve as admin; restart; delete with typed confirmation. The suite switches the environment's `mergePolicy` as it needs it and restores it afterwards. Each run uses an instance name of its own. It also empties the instance, watches a restart from the window of a second user, and waits until the charts have something to show. A second file goes through the administration: a team and its members, a cluster whose token is shown exactly once, an environment in both views, and the audit log.
 - `npm run lint` (ESLint flat config with `typescript-eslint` strict type-checked rules, `react-hooks`, `react-refresh`) and `npm run typecheck` run in `make lint`.
 
 ---
@@ -5817,7 +5820,13 @@ Run by `make test`; they need Docker.
 
 ### 20.4 End-to-end tests
 
-`make test-e2e`, Go tests under `test/e2e` using the generated REST client and a Kubernetes client against the stack of §19.6 (kind, local Git provider, devsync). Scenarios:
+`make test-e2e`, Go tests under `test/e2e` using the generated REST client and a Kubernetes client against the stack of §19.6 (kind, local Git provider, devsync).
+
+**The stack is a second one**, next to the development stack: kind cluster `nanaki-e2e`, containers of the project `nanaki-e2e`, directory `.e2e`, and ports from 25432 on (`test/e2e/environment/`). The suites delete the Portal's database and kill Portals, which must never happen to what a developer is working with. `deploy/dev/cluster/up.sh` creates both. The cluster has five workers, because a Redis instance with five pods needs as many nodes, and the grace period of a rotation is 3 minutes.
+
+`test/e2e/stack` runs the Portal and devsync as processes that end with the tests, even if these crash. Users sign in with the CLI's own device flow (§16.1). Portals are behind a small relay with a fixed address, so that the Agent and the users find another one when one is gone. What applications would do happens in pods in other namespaces. Every run gives its instances names of their own and deletes them at the end; if a test fails, the state of its instance and the logs of Controller and Agent are in `.e2e/logs`. Without the stack, `go test ./...` skips all of it.
+
+`TestControlPlane` (approval, drift, takeover, rebuild) runs alone; all other suites run at the same time. Scenarios:
 
 | Suite | Steps and assertions |
 |---|---|
@@ -5827,18 +5836,18 @@ Run by `make test`; they need Docker.
 | **Dragonfly lifecycle** | Provision with snapshot and TLS → `ready`; data survives a restart; version upgrade through the operator; flush; rotate (new connections need the new password); scale 3 → 1 → the PVCs of the removed pods are gone; delete → no `df-<name>-*` or `tiering-<name>-*` PVC, no `Secret/<name>-tls`, and the instance is reported removed only after its `InstanceCredential` is gone |
 | **Dragonfly TLS reload** | With a TLS instance running, force a renewal (delete the Certificate's Secret so cert-manager re-issues) → within the reload window the certificate served on 6379 has a new serial number, no pod restarted, `certificateNotAfter` in the API has moved, and the reload marker annotation equals the new hash |
 | **Network policy** | With policies enabled: a pod in an unrelated namespace can reach HAProxy 6379/6380 and Dragonfly 6379, but **cannot** reach Redis 6379/26379 or Dragonfly 9999; the Agent, Controller and Dragonfly operator can; with `monitoringNamespaces: []` nothing outside the instance and Nanaki's namespace reaches a metrics port |
-| **Deletion and name reuse** | Delete an instance and immediately provision another with the same name → the second create is refused with `409 name_taken` until the first is fully gone, then succeeds; it starts empty and has its own password and Key Vault secret |
+| **Deletion and name reuse** | Delete an instance and immediately provision another with the same name → the second create is refused with `409 name_taken` until the first is fully gone, then succeeds; it starts empty and has its own password. (There is no Key Vault in the cluster. Its part of the suite is covered by the tests of `controller/credential` and `controller/keyvault`.) |
 | **StatefulSet recreation** | Delete a managed instance's StatefulSet with `--cascade=orphan` → the Controller recreates it, no pod UID changes, and `currentRevision == updateRevision` (the path §8.8 relies on) |
 | **Rapid changes** | Submit two updates in quick succession under the `auto` policy → both are applied and the final manifest contains both changes; cancel a third while its pull request is being opened → it ends `cancelled` and nothing merges |
 | **Restart is real** | Restart an instance → the operation does not succeed until every pod's start time is later than the request (guards against the "completed with zero pods restarted" failure) |
 | **Approval flow** | Environment with `approval`: change request waits; approve in the Portal → merges and applies; second change rejected → instance unchanged; third change "merged externally" through the dev endpoint → detected |
-| **Unmanaged discovery** | Apply a redis-ha release rendered from the vendored chart and a hand-written `Dragonfly` resource in another namespace → both listed as unmanaged; diagnostics, restart and flush work; edit and delete are refused with `422 not_managed` |
+| **Unmanaged discovery** | Apply a redis-ha release rendered from the vendored chart and a hand-written `Dragonfly` resource in another namespace → both listed as unmanaged; diagnostics and restart work; flush works for Dragonfly, and ends with `command_disabled` for a redis-ha release with the defaults of its chart, which disable `FLUSHDB` and `FLUSHALL`; edit and delete are refused with `422 not_managed` |
 | **Drift and rebuild** | Hand-edit a manifest in the bare repo → `manifestDrift`; update without the flag → `409`; with the flag → overwritten. Then drop the Portal database, start empty, import the catalog → managed instances reappear with the same IDs and specs |
-| **Portal HA** | Two Portal processes; kill the one holding the agent stream → Agent reconnects to the other; operations and SSE continue |
+| **Portal HA** | Two Portal processes; kill the one holding the agent stream while a restart is running → Agent reconnects to the other, which hears of the end of the restart; operations and SSE continue |
 
 Volume expansion cannot be tested on kind's default storage (no expansion support); it is covered by unit and envtest tests, by the StatefulSet recreation suite above for its riskiest step, and by a manual pre-release check on AKS recorded in the release checklist.
 
-The browser suite of §15.11 is separate: `make test-ui-e2e` runs Playwright against the same dev stack (§4.5), after `make test-e2e` in CI.
+The browser suite of §15.11 is separate: `make test-ui-e2e` runs Playwright against the same stack (§4.5), after `make test-e2e` in CI.
 
 ### 20.5 Definition of done for any work package
 

@@ -32,6 +32,7 @@ go.work.sum
 # Build output and local development state
 /bin/
 /.dev/
+/.e2e/
 /web/dist/
 /web/node_modules/
 /web/test-results/

@@ -6,9 +6,9 @@ Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
-WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53, WP-60 to WP-64,
-WP-70 and WP-71 of SPEC §21 are done: the foundations, the API contracts, and a
-Controller that creates, upgrades, resizes, restarts, scales and deletes Redis
+WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53, WP-60 to WP-64
+and WP-70 to WP-72 of SPEC §21 are done: the foundations, the API contracts, and
+a Controller that creates, upgrades, resizes, restarts, scales and deletes Redis
 instances, with TLS and network policies, and grows their volumes. It also
 rotates the passwords of Redis and Dragonfly instances and publishes them to
 Azure Key Vault. The Portal has its database, background jobs, health checks,
@@ -41,8 +41,8 @@ state of the fleet repository and the use of the Dragonfly licence. The command
 line client `nanaki` does what developers need for their instances: provision,
 change, operate and look into them, reveal their passwords, and wait for the
 result in scripts. Two Helm charts install all of it: see
-[docs/install.md](docs/install.md), and [docs/runbooks.md](docs/runbooks.md) for what
-can go wrong later.
+[docs/install.md](docs/install.md), and [docs/runbooks.md](docs/runbooks.md) for
+what can go wrong later.
 
 ## Layout
 
@@ -71,6 +71,7 @@ make help      # list the targets
 make generate  # after changing api/, proto/ or the SQL in internal/portal/db
 make -j4 lint  # style, structure, import rules, protocol compatibility
 make test      # unit and integration tests
+make test-e2e  # everything together, in a cluster of its own
 make build     # all four binaries, into bin/
 make docker    # container images
 ```
@@ -114,4 +115,10 @@ No pipeline is defined yet. Whatever runs it needs only Go, Node.js, Docker, Git
 make verify-generate lint test build
 ```
 
-Run that on every pull request. End-to-end suites join it later (SPEC §4.6).
+Run that on every pull request. After a merge to `main`, also run the end-to-end tests, which
+need `kubectl`, `openssl` and Google Chrome, and about an hour
+([deploy/dev/README.md](deploy/dev/README.md#end-to-end-tests)):
+
+```bash
+make test-e2e test-ui-e2e
+```

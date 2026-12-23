@@ -1,0 +1,5 @@
+# What the end-to-end tests need in addition to deploy/dev/cluster/catalog.yaml.
+formatVersion: 1
+versions:
+  # For upgrading to the default version.
+  - {engine: dragonfly, version: 2.2.0, image: "docker.dragonflydb.io/dragonflydb/dragonfly:v2.2.0", status: active}

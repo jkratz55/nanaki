@@ -1,0 +1,30 @@
+# Configuration of the Portal in the end-to-end tests. It is like deploy/dev/portal.yaml, but
+# shares nothing with it: the tests delete its database.
+
+devMode: true
+http:
+  address: 127.0.0.1:28088
+  publicUrl: http://localhost:28088
+grpc:
+  address: ":29090" # The cluster has to reach it.
+ops:
+  address: 127.0.0.1:28081
+db:
+  url: postgres://nanaki:nanaki@localhost:25432/nanaki?sslmode=disable
+auth:
+  oidc:
+    issuerUrl: http://localhost:28080/realms/nanaki
+    clientSecret: nanaki-portal-dev
+  session:
+    secureCookie: false
+  bootstrapAdmins: [admin@example.com]
+gitops:
+  provider: local
+  local:
+    repository: .e2e/fleet.git
+  author:
+    email: nanaki@example.com
+  workDir: .e2e/portal-git
+  pollInterval: 5s
+log:
+  format: console

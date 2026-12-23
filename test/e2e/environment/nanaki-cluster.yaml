@@ -1,0 +1,6 @@
+# Values of the chart nanaki-cluster, in addition to deploy/dev/cluster/nanaki-cluster.yaml.
+controller:
+  config:
+    credentials:
+      # Long enough to look at both passwords, and short enough to wait for the end.
+      rotationGracePeriod: 3m

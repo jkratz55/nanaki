@@ -115,9 +115,37 @@ the web application. It also provisions an instance there, looks into it, emptie
 restarts it, changes it with an approval and deletes it again:
 
 ```bash
-make test-ui-e2e
+npm --prefix web run test:e2e
 ```
 
 It needs Google Chrome and takes about ten minutes. Meanwhile it changes the environment's
 `mergePolicy`, and restores it at the end. Each run leaves behind an inactive team, because
 teams cannot be deleted.
+
+## End-to-end tests
+
+```bash
+make test-e2e
+```
+
+```bash
+make test-ui-e2e
+```
+
+The first tests everything together, with real instances, and takes about half an hour. The second
+runs the browser tests from above. Both have a stack of their own, which they start themselves:
+the cluster `nanaki-e2e`, other containers and ports, and the directory `.e2e`. So they do not
+disturb what you have running here, but need memory of their own: about 3 GB at rest, and more
+while the tests have instances running.
+
+The stack stays for the next run. To look into it, or to delete it with everything in it:
+
+```bash
+KUBECONFIG=.e2e/kubeconfig kubectl get pods --all-namespaces
+```
+
+```bash
+make e2e-down
+```
+
+If a test fails, `.e2e/logs` has the logs of the Portals and the state of the instance.

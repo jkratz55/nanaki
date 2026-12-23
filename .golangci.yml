@@ -66,7 +66,7 @@ linters:
             - pkg: github.com/jkratz55/nanaki/internal/agent/
               desc: Agent internals are private to the Agent (SPEC §4.1)
         cli-internals:
-          files: ["$all", "!**/internal/cli/**", "!**/cmd/cli/**", "!**/tools/**"]
+          files: ["$all", "!**/internal/cli/**", "!**/cmd/cli/**", "!**/tools/**", "!**/test/e2e/**"]
           deny:
             - pkg: github.com/jkratz55/nanaki/internal/cli/
               desc: CLI internals are private to the CLI (SPEC §4.1)
@@ -150,8 +150,11 @@ linters:
         linters: [forbidigo]
         text: only main may end the process
       # portal.Read closes the response, but bodyclose does not look into generic functions.
-      - path: ^internal/cli/[^/]+\.go$
+      - path: ^(internal/cli/[^/]+|test/e2e/.+)\.go$
         linters: [bodyclose]
+      # The helpers take their context from the test that they get.
+      - path: ^test/e2e/
+        linters: [contextcheck]
       # Command wiring is what init is for (SPEC §4.2.4).
       - path: ^internal/cli/
         linters: [gochecknoinits]

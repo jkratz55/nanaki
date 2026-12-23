@@ -3,6 +3,7 @@
 .idea
 .vscode
 .dev
+.e2e
 bin
 docs
 test
