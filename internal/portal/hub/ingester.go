@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 
 	"github.com/jkratz55/nanaki/internal/agentpb"
@@ -116,7 +115,7 @@ func (i *ingester) reject(current *snapshot, end *agentpb.SnapshotEnd) error {
 // error ends the session, so that the Agent sends everything once more.
 func (i *ingester) record(ctx context.Context, ref *agentpb.InstanceRef, change func(ctx context.Context, tx *db.Tx) error) error {
 	err := i.withCluster(ctx, change)
-	if !isRefusal(err) {
+	if !db.IsRefusal(err) {
 		return err
 	}
 	i.logger.Error("cannot store an instance; it is ignored", logging.Instance(ref.GetNamespace(), ref.GetName()), zap.Error(err))
@@ -138,15 +137,4 @@ func (i *ingester) withCluster(ctx context.Context, change func(ctx context.Cont
 		}
 		return change(ctx, tx)
 	})
-}
-
-// isRefusal reports whether the database does not accept the data, as opposed to not
-// working. The classes are data exceptions and integrity constraint violations.
-func isRefusal(err error) bool {
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || len(refusal.Code) < 2 {
-		return false
-	}
-	class := refusal.Code[:2]
-	return class == "22" || class == "23"
 }

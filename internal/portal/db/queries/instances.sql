@@ -158,6 +158,23 @@ VALUES (@id, @cluster_id, @environment_id, @namespace, @name, @engine, @resource
   @cost_center_id, 'requested', @desired_spec, @version, @memory_mb, @replicas, @vcpus, @created_by)
 ON CONFLICT DO NOTHING RETURNING *;
 
+-- name: InsertIndexedInstance :one
+-- For an instance whose file was found in the fleet repository. It may have been observed
+-- already. Returns no row if the name is taken.
+INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_source, status,
+  observed, observed_uid, observed_at, observed_change_id, first_ready_at)
+VALUES (@id, @cluster_id, @environment_id, @namespace, @name, @engine, @resource_kind, true, 'spec', 'provisioning',
+  @observed, @observed_uid, @observed_at, @observed_change_id, @first_ready_at)
+ON CONFLICT DO NOTHING RETURNING *;
+
+-- name: RetireInstance :exec
+UPDATE instances SET status = 'deleted', deleted_at = now(), observed = NULL, observed_uid = NULL, observed_change_id = NULL,
+  updated_at = now()
+WHERE id = @id;
+
+-- name: ManageInstance :one
+UPDATE instances SET managed = true, environment_id = @environment_id, updated_at = now() WHERE id = @id RETURNING *;
+
 -- name: UpdateDesiredInstance :exec
 UPDATE instances SET status = @status, desired_spec = @desired_spec, render_inputs = @render_inputs, git_path = @git_path,
   git_commit = @git_commit, git_present = @git_present, manifest_drift = @manifest_drift, version = @version,

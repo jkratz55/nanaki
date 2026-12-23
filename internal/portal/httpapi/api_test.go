@@ -70,7 +70,7 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 		"/instances", instance, instance + "/metrics", "/auth/config", "/me", "/capabilities", "/catalog/environments", "/catalog/versions", "/catalog/cost-centers",
 		"/catalog/config-keys", "/teams", "/teams/" + team, "/admin/clusters", "/admin/clusters/" + cluster,
 		"/admin/clusters/" + cluster + "/tokens", "/admin/environments", "/admin/environments/" + environment,
-		"/admin/versions", "/admin/cost-centers", "/admin/config-keys?pageSize=100", "/admin/users",
+		"/admin/versions", "/admin/cost-centers", "/admin/config-keys?pageSize=100", "/admin/users", "/admin/gitops/status",
 	} {
 		ok(http.MethodGet, path, nil, http.StatusOK)
 	}
@@ -78,6 +78,10 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	callProvisioning(t, r, environment, team, costCenter)
 	ok(http.MethodDelete, "/teams/"+team+"/members/"+user, nil, http.StatusNoContent)
 	ok(http.MethodDelete, "/admin/clusters/"+cluster+"/tokens/"+token, nil, http.StatusNoContent)
+	const warning = "01891f0e-0000-7000-8000-000000000001"
+	r.execute(t, `INSERT INTO indexer_warnings (id, path, commit, message) VALUES ('`+warning+`', 'a.yaml', 'c1', 'bad')`)
+	ok(http.MethodPost, "/admin/gitops/warnings/"+warning+"/resolve", nil, http.StatusNoContent)
+	ok(http.MethodPost, "/admin/gitops/reindex", nil, http.StatusAccepted)
 	unused := r.create(t, "/admin/clusters", object{"name": "prod-2", "displayName": "Unused"})
 	ok(http.MethodDelete, "/admin/clusters/"+unused, nil, http.StatusNoContent)
 

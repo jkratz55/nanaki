@@ -1,12 +1,8 @@
 package hub
 
 import (
-	"errors"
-	"fmt"
-	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -112,12 +108,4 @@ func TestIngester_EndsWhenInstancesCannotBeStored(t *testing.T) {
 	cluster.execute(t, `ALTER TABLE instances RENAME TO away`)
 	a.send(t, newUpdate("one", ""))
 	a.requireEnd(t, codes.Unavailable, 0) // It connects again and sends a snapshot.
-}
-
-func TestIsRefusal(t *testing.T) {
-	for code, want := range map[string]bool{"22P05": true, "23505": true, "40001": false, "57P01": false, "": false} {
-		assert.Equal(t, want, isRefusal(fmt.Errorf("x: %w", &pgconn.PgError{Code: code})), strings.TrimSpace(code))
-	}
-	assert.False(t, isRefusal(errors.New("x")))
-	assert.False(t, isRefusal(nil))
 }

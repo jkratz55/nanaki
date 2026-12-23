@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/manifest"
@@ -32,6 +33,27 @@ func (q *Queries) ApproveChangeRequest(ctx context.Context, arg ApproveChangeReq
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const beginIndexing = `-- name: BeginIndexing :one
+
+SELECT clock_timestamp()::timestamptz AS started_at, git_state.indexed_commit, git_state.indexed_at
+FROM (SELECT 1) one LEFT JOIN git_state ON true
+`
+
+type BeginIndexingRow struct {
+	StartedAt     time.Time
+	IndexedCommit *string
+	IndexedAt     *time.Time
+}
+
+// The indexer --------------------------------------------------------------
+// The time is that of the database, by which merged_at is measured too.
+func (q *Queries) BeginIndexing(ctx context.Context) (BeginIndexingRow, error) {
+	row := q.db.QueryRow(ctx, beginIndexing)
+	var i BeginIndexingRow
+	err := row.Scan(&i.StartedAt, &i.IndexedCommit, &i.IndexedAt)
+	return i, err
 }
 
 const cancelChangeRequest = `-- name: CancelChangeRequest :one
@@ -224,6 +246,103 @@ func (q *Queries) FindChangeStatus(ctx context.Context, id string) (string, erro
 	return status, err
 }
 
+const findInstanceByPath = `-- name: FindInstanceByPath :one
+SELECT id FROM instances
+WHERE managed AND git_present AND git_path = $1::text AND status NOT IN ('deleted', 'rejected') LIMIT 1
+`
+
+func (q *Queries) FindInstanceByPath(ctx context.Context, gitPath string) (string, error) {
+	row := q.db.QueryRow(ctx, findInstanceByPath, gitPath)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const findPortalChange = `-- name: FindPortalChange :one
+SELECT id, instance_id, type, source, status, merge_policy, spec_before, spec_after, render_inputs, overwrite_manual_edits, reason, requested_by, branch, base_commit, commit_sha, merge_commit, pr_id, pr_url, pr_version, merge_blocked_reason, approved_by, approved_at, approval_source, bitbucket_approver, decided_by, decision_comment, requested_action, requested_action_at, attempts, next_attempt_at, locked_by, locked_until, error, created_at, updated_at, merged_at, applied_at, closed_at, conflicts FROM change_requests WHERE id = $1 AND instance_id = $2 AND source = 'portal'
+`
+
+type FindPortalChangeParams struct {
+	ID         string
+	InstanceID string
+}
+
+func (q *Queries) FindPortalChange(ctx context.Context, arg FindPortalChangeParams) (ChangeRequest, error) {
+	row := q.db.QueryRow(ctx, findPortalChange, arg.ID, arg.InstanceID)
+	var i ChangeRequest
+	err := row.Scan(
+		&i.ID,
+		&i.InstanceID,
+		&i.Type,
+		&i.Source,
+		&i.Status,
+		&i.MergePolicy,
+		&i.SpecBefore,
+		&i.SpecAfter,
+		&i.RenderInputs,
+		&i.OverwriteManualEdits,
+		&i.Reason,
+		&i.RequestedBy,
+		&i.Branch,
+		&i.BaseCommit,
+		&i.CommitSha,
+		&i.MergeCommit,
+		&i.PRID,
+		&i.PRURL,
+		&i.PRVersion,
+		&i.MergeBlockedReason,
+		&i.ApprovedBy,
+		&i.ApprovedAt,
+		&i.ApprovalSource,
+		&i.BitbucketApprover,
+		&i.DecidedBy,
+		&i.DecisionComment,
+		&i.RequestedAction,
+		&i.RequestedActionAt,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LockedBy,
+		&i.LockedUntil,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.MergedAt,
+		&i.AppliedAt,
+		&i.ClosedAt,
+		&i.Conflicts,
+	)
+	return i, err
+}
+
+const finishIndexing = `-- name: FinishIndexing :exec
+INSERT INTO git_state (id, indexed_commit, indexed_at) VALUES (true, $1::text, $2::timestamptz)
+ON CONFLICT (id) DO UPDATE SET indexed_at = excluded.indexed_at, last_error = NULL,
+  indexed_commit = CASE WHEN git_state.indexed_commit IS NOT DISTINCT FROM $3::text
+    THEN excluded.indexed_commit ELSE git_state.indexed_commit END
+`
+
+type FinishIndexingParams struct {
+	Commit         string
+	StartedAt      time.Time
+	PreviousCommit *string
+}
+
+// If somebody has asked for everything to be read again meanwhile, the commit stays empty.
+func (q *Queries) FinishIndexing(ctx context.Context, arg FinishIndexingParams) error {
+	_, err := q.db.Exec(ctx, finishIndexing, arg.Commit, arg.StartedAt, arg.PreviousCommit)
+	return err
+}
+
+const forgetIndexedCommit = `-- name: ForgetIndexedCommit :exec
+UPDATE git_state SET indexed_commit = NULL
+`
+
+// Makes the indexer read the whole repository again.
+func (q *Queries) ForgetIndexedCommit(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, forgetIndexedCommit)
+	return err
+}
+
 const getChangeRequest = `-- name: GetChangeRequest :one
 
 SELECT change_requests.id, change_requests.instance_id, change_requests.type, change_requests.source, change_requests.status, change_requests.merge_policy, change_requests.spec_before, change_requests.spec_after, change_requests.render_inputs, change_requests.overwrite_manual_edits, change_requests.reason, change_requests.requested_by, change_requests.branch, change_requests.base_commit, change_requests.commit_sha, change_requests.merge_commit, change_requests.pr_id, change_requests.pr_url, change_requests.pr_version, change_requests.merge_blocked_reason, change_requests.approved_by, change_requests.approved_at, change_requests.approval_source, change_requests.bitbucket_approver, change_requests.decided_by, change_requests.decision_comment, change_requests.requested_action, change_requests.requested_action_at, change_requests.attempts, change_requests.next_attempt_at, change_requests.locked_by, change_requests.locked_until, change_requests.error, change_requests.created_at, change_requests.updated_at, change_requests.merged_at, change_requests.applied_at, change_requests.closed_at, change_requests.conflicts, instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at,
@@ -336,6 +455,27 @@ func (q *Queries) GetClusterName(ctx context.Context, id string) (string, error)
 	return name, err
 }
 
+const getGitState = `-- name: GetGitState :one
+SELECT id, indexed_commit, indexed_at, last_error, last_successful_push_at, last_webhook_at, last_veto_reason, last_veto_at, head FROM git_state
+`
+
+func (q *Queries) GetGitState(ctx context.Context) (GitState, error) {
+	row := q.db.QueryRow(ctx, getGitState)
+	var i GitState
+	err := row.Scan(
+		&i.ID,
+		&i.IndexedCommit,
+		&i.IndexedAt,
+		&i.LastError,
+		&i.LastSuccessfulPushAt,
+		&i.LastWebhookAt,
+		&i.LastVetoReason,
+		&i.LastVetoAt,
+		&i.Head,
+	)
+	return i, err
+}
+
 const getUserEmail = `-- name: GetUserEmail :one
 SELECT email FROM users WHERE id = $1
 `
@@ -347,6 +487,39 @@ func (q *Queries) GetUserEmail(ctx context.Context, id string) (string, error) {
 	return email, err
 }
 
+const hasLaterApplied = `-- name: HasLaterApplied :one
+SELECT EXISTS (
+  SELECT 1 FROM change_requests c JOIN change_requests l ON l.instance_id = c.instance_id
+  WHERE c.id = $1 AND l.id <> c.id AND l.status = 'applied' AND l.merged_at >= c.merged_at
+)
+`
+
+// Whether a change request of the same instance has arrived that was merged after this one.
+func (q *Queries) HasLaterApplied(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasLaterApplied, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hasMergedSince = `-- name: HasMergedSince :one
+SELECT EXISTS (
+  SELECT 1 FROM change_requests WHERE instance_id = $1 AND source = 'portal' AND merged_at >= $2::timestamptz
+)
+`
+
+type HasMergedSinceParams struct {
+	InstanceID string
+	Since      time.Time
+}
+
+func (q *Queries) HasMergedSince(ctx context.Context, arg HasMergedSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasMergedSince, arg.InstanceID, arg.Since)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hasOpenChange = `-- name: HasOpenChange :one
 SELECT EXISTS (
   SELECT 1 FROM change_requests WHERE instance_id = $1 AND status IN ('pending', 'pr_open', 'awaiting_approval')
@@ -355,6 +528,20 @@ SELECT EXISTS (
 
 func (q *Queries) HasOpenChange(ctx context.Context, instanceID string) (bool, error) {
 	row := q.db.QueryRow(ctx, hasOpenChange, instanceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hasOpenDeletion = `-- name: HasOpenDeletion :one
+SELECT EXISTS (
+  SELECT 1 FROM change_requests
+  WHERE instance_id = $1 AND type = 'delete' AND status IN ('pending', 'pr_open', 'awaiting_approval')
+)
+`
+
+func (q *Queries) HasOpenDeletion(ctx context.Context, instanceID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOpenDeletion, instanceID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -425,6 +612,64 @@ func (q *Queries) InsertChangeRequest(ctx context.Context, arg InsertChangeReque
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const insertGitChange = `-- name: InsertGitChange :exec
+INSERT INTO change_requests (id, instance_id, type, source, status, merge_policy, spec_before, spec_after, merge_commit, merged_at)
+VALUES ($1, $2, $3, 'git', 'merged', $4, $5, $6, $7::text, clock_timestamp())
+`
+
+type InsertGitChangeParams struct {
+	ID          string
+	InstanceID  string
+	Type        string
+	MergePolicy string
+	SpecBefore  *instancespec.InstanceSpec
+	SpecAfter   *instancespec.InstanceSpec
+	MergeCommit string
+}
+
+// Records what somebody has changed in the fleet repository without the Portal.
+func (q *Queries) InsertGitChange(ctx context.Context, arg InsertGitChangeParams) error {
+	_, err := q.db.Exec(ctx, insertGitChange,
+		arg.ID,
+		arg.InstanceID,
+		arg.Type,
+		arg.MergePolicy,
+		arg.SpecBefore,
+		arg.SpecAfter,
+		arg.MergeCommit,
+	)
+	return err
+}
+
+const insertIndexerWarning = `-- name: InsertIndexerWarning :execrows
+INSERT INTO indexer_warnings (id, path, commit, message)
+SELECT $1::uuid, $2::text, $3::text, $4::text
+WHERE NOT EXISTS (
+  SELECT 1 FROM indexer_warnings w WHERE w.path = $2::text AND w.message = $4::text AND w.resolved_at IS NULL
+)
+`
+
+type InsertIndexerWarningParams struct {
+	ID      string
+	Path    string
+	Commit  string
+	Message string
+}
+
+// Does nothing if there is an unresolved warning that says the same.
+func (q *Queries) InsertIndexerWarning(ctx context.Context, arg InsertIndexerWarningParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertIndexerWarning,
+		arg.ID,
+		arg.Path,
+		arg.Commit,
+		arg.Message,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const isMergedLater = `-- name: IsMergedLater :one
@@ -602,6 +847,89 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 	return items, nil
 }
 
+const listFleetPaths = `-- name: ListFleetPaths :many
+SELECT git_path::text FROM instances
+WHERE managed AND git_present AND git_path IS NOT NULL AND status NOT IN ('deleted', 'rejected')
+`
+
+// The files that should be there.
+func (q *Queries) ListFleetPaths(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listFleetPaths)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var git_path string
+		if err := rows.Scan(&git_path); err != nil {
+			return nil, err
+		}
+		items = append(items, git_path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIndexerWarnings = `-- name: ListIndexerWarnings :many
+SELECT id, path, commit, message, created_at, resolved_at FROM indexer_warnings WHERE resolved_at IS NULL ORDER BY path, created_at, id
+`
+
+func (q *Queries) ListIndexerWarnings(ctx context.Context) ([]IndexerWarning, error) {
+	rows, err := q.db.Query(ctx, listIndexerWarnings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IndexerWarning{}
+	for rows.Next() {
+		var i IndexerWarning
+		if err := rows.Scan(
+			&i.ID,
+			&i.Path,
+			&i.Commit,
+			&i.Message,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPathsMergedSince = `-- name: ListPathsMergedSince :many
+SELECT DISTINCT i.git_path::text FROM change_requests c JOIN instances i ON i.id = c.instance_id
+WHERE c.source = 'portal' AND c.merged_at >= $1::timestamptz AND i.git_path IS NOT NULL
+`
+
+// The files of the instances whose change requests the worker has recorded as merged.
+func (q *Queries) ListPathsMergedSince(ctx context.Context, since time.Time) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPathsMergedSince, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var i_git_path string
+		if err := rows.Scan(&i_git_path); err != nil {
+			return nil, err
+		}
+		items = append(items, i_git_path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsersByEmail = `-- name: ListUsersByEmail :many
 SELECT id, subject, email, display_name, is_admin, created_at, last_login_at FROM users WHERE email = ANY($1::citext[])
 `
@@ -653,6 +981,26 @@ func (q *Queries) MayStillMerge(ctx context.Context, arg MayStillMergeParams) (b
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const recordFleetHead = `-- name: RecordFleetHead :exec
+INSERT INTO git_state (id, head) VALUES (true, $1::text)
+ON CONFLICT (id) DO UPDATE SET head = excluded.head
+`
+
+func (q *Queries) RecordFleetHead(ctx context.Context, head string) error {
+	_, err := q.db.Exec(ctx, recordFleetHead, head)
+	return err
+}
+
+const recordIndexingError = `-- name: RecordIndexingError :exec
+INSERT INTO git_state (id, last_error) VALUES (true, $1::text)
+ON CONFLICT (id) DO UPDATE SET last_error = excluded.last_error
+`
+
+func (q *Queries) RecordIndexingError(ctx context.Context, error string) error {
+	_, err := q.db.Exec(ctx, recordIndexingError, error)
+	return err
 }
 
 const recordPush = `-- name: RecordPush :exec
@@ -731,6 +1079,40 @@ func (q *Queries) ReleaseChangeRequest(ctx context.Context, arg ReleaseChangeReq
 	return err
 }
 
+const resolveIndexerWarning = `-- name: ResolveIndexerWarning :one
+UPDATE indexer_warnings SET resolved_at = COALESCE(resolved_at, now()) WHERE id = $1 RETURNING id, path, commit, message, created_at, resolved_at
+`
+
+// Returns no row if there is no such warning.
+func (q *Queries) ResolveIndexerWarning(ctx context.Context, id string) (IndexerWarning, error) {
+	row := q.db.QueryRow(ctx, resolveIndexerWarning, id)
+	var i IndexerWarning
+	err := row.Scan(
+		&i.ID,
+		&i.Path,
+		&i.Commit,
+		&i.Message,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
+const resolveOutdatedWarnings = `-- name: ResolveOutdatedWarnings :exec
+UPDATE indexer_warnings SET resolved_at = now() WHERE path = $1 AND resolved_at IS NULL AND message <> $2
+`
+
+type ResolveOutdatedWarningsParams struct {
+	Path    string
+	Message string
+}
+
+// Resolves the warnings about a file, but not the one with this message.
+func (q *Queries) ResolveOutdatedWarnings(ctx context.Context, arg ResolveOutdatedWarningsParams) error {
+	_, err := q.db.Exec(ctx, resolveOutdatedWarnings, arg.Path, arg.Message)
+	return err
+}
+
 const saveChangeRequest = `-- name: SaveChangeRequest :one
 UPDATE change_requests SET status = $1::text, render_inputs = $2, branch = $3, base_commit = $4,
   commit_sha = $5, merge_commit = $6, pr_id = $7, pr_url = $8, pr_version = $9,
@@ -738,7 +1120,7 @@ UPDATE change_requests SET status = $1::text, render_inputs = $2, branch = $3, b
   approval_source = CASE WHEN approved_at IS NULL THEN $13 ELSE approval_source END,
   bitbucket_approver = CASE WHEN approved_at IS NULL THEN $14 ELSE bitbucket_approver END,
   requested_action = CASE WHEN $1::text IN ('pending', 'pr_open', 'awaiting_approval') THEN requested_action END,
-  merged_at = CASE WHEN $1::text = 'merged' THEN now() ELSE merged_at END,
+  merged_at = CASE WHEN $1::text = 'merged' THEN clock_timestamp() ELSE merged_at END,
   applied_at = CASE WHEN $1::text = 'applied' THEN now() ELSE applied_at END,
   closed_at = CASE WHEN $1::text IN ('pending', 'pr_open', 'awaiting_approval', 'merged') THEN closed_at ELSE now() END,
   updated_at = now()
@@ -766,6 +1148,8 @@ type SaveChangeRequestParams struct {
 }
 
 // Also notes when the change request entered its status, by the clock of the database.
+// merged_at is the time of this statement and not that of the start of the transaction, which
+// may have waited for the indexer: that has to notice what was merged after it had looked.
 // Returns no row if the change request is not as the worker knows it. What the API writes
 // (approved_by, approved_at, requested_action, decided_by) is not touched, except that a
 // request to withdraw is void once it is too late.
@@ -898,6 +1282,32 @@ func (q *Queries) SupersedeMergedChanges(ctx context.Context, arg SupersedeMerge
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const supersedeMergedDeletions = `-- name: SupersedeMergedDeletions :many
+UPDATE change_requests SET status = 'superseded', closed_at = now(), updated_at = now(), locked_by = NULL, locked_until = NULL
+WHERE instance_id = $1 AND type = 'delete' AND status = 'merged' RETURNING id
+`
+
+// For when the file of an instance is there again.
+func (q *Queries) SupersedeMergedDeletions(ctx context.Context, instanceID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, supersedeMergedDeletions, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

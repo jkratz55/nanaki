@@ -153,8 +153,7 @@ func (p proposal) render(ctx context.Context, head string) (PushRequest, *manife
 	return request, inputs, nil
 }
 
-// inputs returns the current settings of the environment and the catalog's entry for the
-// version.
+// inputs returns what the spec is rendered from now.
 func (p proposal) inputs(ctx context.Context, spec instancespec.InstanceSpec) (*manifest.RenderInputs, error) {
 	if p.instance.EnvironmentID == nil {
 		return nil, failure{"render_failed", "The instance does not belong to an environment any more."}
@@ -163,9 +162,21 @@ func (p proposal) inputs(ctx context.Context, spec instancespec.InstanceSpec) (*
 	if err != nil {
 		return nil, err
 	}
-	version, err := p.store.FindVersion(ctx, dbgen.FindVersionParams{Engine: spec.Engine, Version: spec.Version})
+	inputs, err := currentInputs(ctx, p.store.Queries, environment, spec)
+	if err == nil && inputs == nil {
+		err = failure{"render_failed", fmt.Sprintf("Version %s is not in the catalog any more.", spec.Version)}
+	}
+	return inputs, err
+}
+
+// currentInputs returns the settings of the environment and the catalog's entry for the
+// version, or nil if the catalog does not have it.
+func currentInputs(
+	ctx context.Context, queries *dbgen.Queries, environment dbgen.Environment, spec instancespec.InstanceSpec,
+) (*manifest.RenderInputs, error) {
+	version, err := queries.FindVersion(ctx, dbgen.FindVersionParams{Engine: spec.Engine, Version: spec.Version})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, failure{"render_failed", fmt.Sprintf("Version %s is not in the catalog any more.", spec.Version)}
+		return nil, nil //nolint:nilnil // Documented above.
 	}
 	if err != nil {
 		return nil, err

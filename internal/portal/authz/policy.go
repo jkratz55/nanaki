@@ -36,6 +36,7 @@ const (
 	CatalogRead   Action = "catalog.read"
 	CatalogManage Action = "catalog.manage"
 	ClusterManage Action = "cluster.manage"
+	FleetManage   Action = "fleet.manage" // the fleet repository
 	UserManage    Action = "user.manage"
 	AuditRead     Action = "audit.read"
 )
@@ -85,7 +86,7 @@ func (p Policy) allows(caller auth.Identity, action Action, resource Resource) b
 		return caller.IsAdmin && (!isRequester || p.allowSelfApproval)
 	case TeamManageMembers:
 		return isOwner || caller.IsAdmin
-	case InstanceAssignTeam, TeamManage, CatalogManage, ClusterManage, UserManage, AuditRead:
+	case InstanceAssignTeam, TeamManage, CatalogManage, ClusterManage, FleetManage, UserManage, AuditRead:
 		return caller.IsAdmin
 	case CatalogRead:
 		return true

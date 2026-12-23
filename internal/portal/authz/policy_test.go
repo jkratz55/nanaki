@@ -44,6 +44,7 @@ func TestPolicy_Authorize_Matrix(t *testing.T) {
 		CatalogManage:             {no, no, yes, no},
 		ClusterManage:             {no, no, yes, no},
 		UserManage:                {no, no, yes, no},
+		FleetManage:               {no, no, yes, no},
 		AuditRead:                 {no, no, yes, no},
 		"instance.unknown":        {no, no, no, no},
 	}

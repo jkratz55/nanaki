@@ -122,7 +122,8 @@ func run(
 	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger,
 		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob(), agents.LivenessJob(),
 		metrics.NewPartitionJob(store, settings.Retention.Metrics, clock.System{}, logger),
-		fleet.workerJob(settings, replicaID, store, registry, logger))
+		fleet.workerJob(settings, replicaID, store, registry, logger),
+		jobs.Job{Name: indexerJob, Every: settings.GitOps.PollInterval, Singleton: true, Run: fleet.indexer(settings, store, registry, logger).Run})
 	if err != nil {
 		return err
 	}
@@ -162,6 +163,7 @@ func newListener(store *db.Store, agents *hub.Hub, runner *jobs.Runner, logger *
 	listener := events.NewListener(store.Connect, events.NewBroker(), logger)
 	listener.Handle(events.ChannelEvents, agents.HandleEvent)
 	listener.Handle(events.ChannelChanges, func(string) { runner.Wake(gitOpsJob) })
+	listener.Handle(events.ChannelFleet, func(string) { runner.Wake(indexerJob) })
 	return listener
 }
 

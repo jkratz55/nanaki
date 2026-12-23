@@ -117,6 +117,11 @@ type GitOpsConfig struct {
 	ApplyWarningAfter time.Duration   `koanf:"applyWarningAfter"`
 }
 
+// HasWebhook reports whether the Git host may tell the Portal when something happens.
+func (c GitOpsConfig) HasWebhook() bool {
+	return c.Provider == GitProviderBitbucketDataCenter && !c.Bitbucket.WebhookSecret.IsEmpty()
+}
+
 // BitbucketConfig describes the repository in Bitbucket Data Center.
 type BitbucketConfig struct {
 	BaseURL           string       `koanf:"baseUrl"`

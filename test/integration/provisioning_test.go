@@ -71,16 +71,19 @@ func newLandscape(t *testing.T) landscape {
 	worker := gitops.NewWorker(gitops.WorkerSettings{
 		ReplicaID: "portal", BasePath: "clusters", PortalURL: "https://nanaki.example.com", PollInterval: 100 * time.Millisecond,
 	}, store, repo, pulls, authz.NewPolicy(false), clock.System{}, prometheus.NewRegistry(), logger)
-	start(t, func(ctx context.Context) {
-		for ctx.Err() == nil {
-			err := worker.Run(ctx)
-			assert.True(t, err == nil || ctx.Err() != nil, "%v", err)
-			select {
-			case <-ctx.Done():
-			case <-time.After(50 * time.Millisecond):
+	indexer := gitops.NewIndexer("clusters", store, repo, prometheus.NewRegistry(), logger)
+	for _, run := range []func(context.Context) error{worker.Run, indexer.Run} {
+		start(t, func(ctx context.Context) {
+			for ctx.Err() == nil {
+				err := run(ctx)
+				assert.True(t, err == nil || ctx.Err() != nil, "%v", err)
+				select {
+				case <-ctx.Done():
+				case <-time.After(50 * time.Millisecond):
+				}
 			}
-		}
-	})
+		})
+	}
 
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	createToken(t, store, catalog.ClusterID, tokenFile)
@@ -136,12 +139,75 @@ func (l landscape) deploy(t *testing.T, file string) *unstructured.Unstructured 
 	return object
 }
 
+// deployed returns the instance of a file as it is in the cluster.
+func (l landscape) deployed(t *testing.T, manifests string) *unstructured.Unstructured {
+	t.Helper()
+	documents := strings.Split(manifests, "\n---\n")
+	object := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal([]byte(documents[len(documents)-1]), &object.Object))
+	require.NoError(t, l.kube.Get(t.Context(), client.ObjectKeyFromObject(object), object))
+	return object
+}
+
 // finish reports what the operator would once everything runs.
 func (l landscape) finish(t *testing.T, object *unstructured.Unstructured, status map[string]any) {
 	t.Helper()
 	object.Object["status"] = status
 	require.NoError(t, l.kube.Status().Update(t.Context(), object))
 }
+
+// provision creates an instance and has it arrive in the cluster.
+func (l landscape) provision(t *testing.T) instances.Submission {
+	t.Helper()
+	created := l.submit(t, func(tx *db.Tx) (instances.Submission, error) {
+		return l.Create(t.Context(), tx, l.member, instances.NewInstance{
+			Engine: instancespec.EngineRedis, Name: "orders-cache", Version: instancespectest.RedisVersion, MemoryMb: 4096, Replicas: 3,
+			EnvironmentID: l.EnvironmentID, TeamID: l.TeamID, CostCenterID: l.CostCenterID,
+		})
+	})
+	l.await(t, created, gitops.StatusMerged)
+	l.arrive(t)
+	l.await(t, created, gitops.StatusApplied)
+	l.awaitStatus(t, created, "ready")
+	return created
+}
+
+// arrive has Argo CD and the Controller do their work.
+func (l landscape) arrive(t *testing.T) {
+	t.Helper()
+	object := l.deploy(t, ordersFile)
+	l.finish(t, object, map[string]any{"phase": "Ready", "observedGeneration": object.GetGeneration(), "readyReplicas": int64(3)})
+}
+
+// eventually waits until what is known about the instance is right.
+func (l landscape) eventually(t *testing.T, id string, check func(c *assert.CollectT, row dbgen.Instance)) {
+	t.Helper()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		row, err := l.store.GetInstance(t.Context(), id)
+		if assert.NoError(c, err) {
+			check(c, row.Instance)
+		}
+	}, patience, patience/200)
+}
+
+// changes returns the change requests of the instance as "type source status", the oldest first.
+func (l landscape) changes(t *testing.T) (found []string) {
+	t.Helper()
+	rows, err := l.store.ListChangeRequests(t.Context(), dbgen.ListChangeRequestsParams{Everything: true, OldestFirst: true, MaxRows: 100})
+	require.NoError(t, err)
+	for _, row := range rows {
+		found = append(found, strings.Join([]string{row.ChangeRequest.Type, row.ChangeRequest.Source, row.ChangeRequest.Status}, " "))
+	}
+	return found
+}
+
+func (l landscape) eventuallyChanges(t *testing.T, want ...string) {
+	t.Helper()
+	require.EventuallyWithT(t, func(c *assert.CollectT) { assert.Equal(c, want, l.changes(t)) }, patience, patience/200)
+}
+
+// file returns the content of a file on the target branch.
+func (l landscape) file(name string) string { return l.remote.Git("show", "main:"+name) + "\n" }
 
 func TestProvisioning(t *testing.T) {
 	l := newLandscape(t)

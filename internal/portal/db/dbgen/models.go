@@ -149,6 +149,7 @@ type GitState struct {
 	LastWebhookAt        *time.Time
 	LastVetoReason       *string
 	LastVetoAt           *time.Time
+	Head                 *string
 }
 
 type IndexerWarning struct {

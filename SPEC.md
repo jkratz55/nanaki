@@ -2551,14 +2551,15 @@ Determinism rules:
 
 The YAML library wraps long texts at spaces, so the annotation of an instance with a snapshot schedule takes two lines. An upgrade of the library that changes how it writes YAML would make every existing file look edited; the golden files show it.
 
-**Out-of-band edit detection.** `manifest.IsCanonical(data, spec, env, version, meta)` re-renders and compares bytes; it is false if rendering fails. The indexer (§13.6.7) uses it to set `instances.manifest_drift`. Environment settings and catalog entries can change after a file was written, so the comparison needs the inputs that were in force when the file was rendered. They are chosen as follows:
+**Out-of-band edit detection.** `manifest.IsCanonical(data, spec, env, version, meta)` re-renders and compares bytes; it is false if rendering fails. The indexer (§13.6.7) uses it to set `instances.manifest_drift`. Environment settings and catalog entries can change after a file was written, so the comparison needs the inputs that were in force when the file was rendered. The indexer therefore tries, in this order, until the file is canonical:
 
-| Situation | Render inputs used | Result |
-|---|---|---|
-| The file's `change-id` is a Portal change request of this instance | That change request's `render_inputs` (the environment settings and `VersionRef` it rendered with). They are also copied to `instances.render_inputs` when the change request merges (§13.6.5) | Canonical unless someone edited the file afterwards |
-| Any other file (hand-edited, hand-created, or indexed after a database rebuild) | The environment's **current** settings and the catalog entry for the `version` named in the file's own spec | If canonical, these inputs are stored as `instances.render_inputs` and `manifest_drift` is false. If not, `manifest_drift` is true |
+1. `instances.render_inputs`: what the instance's file was rendered from the last time.
+2. If the file's `change-id` is a Portal change request of this instance: that change request's `render_inputs`.
+3. The environment's **current** settings and the catalog entry for the `version` named in the file's own spec. This is what a file that was made by hand, or indexed after a database rebuild, should match.
 
-Two consequences are accepted and documented for operators. A consistent hand edit (spec annotation and manifest changed together, under current settings) is **not** drift. After a database rebuild, an instance last rendered under environment settings that have since changed shows as drifted until its next Portal change re-renders it; the only effect is the extra confirmation of §10.6.
+The inputs that fit are stored in `instances.render_inputs`, and `manifest_drift` is false. If none do, `manifest_drift` is true and the stored inputs stay as they are.
+
+Two consequences are accepted and documented for operators. A consistent hand edit (spec annotation and manifest changed together, under the settings of any of the three) is **not** drift. After a database rebuild, an instance last rendered under environment settings that have since changed shows as drifted until its next Portal change re-renders it; the only effect is the extra confirmation of §10.6.
 
 Golden files under `test/fixtures/manifests/` (`{redis,dragonfly}-{minimal,full}.yaml`) cover instances with nothing and with everything optional. `go test ./internal/manifest -update` rewrites them. Another test creates the same objects on a test API server with the CRDs of `api/crds` and `test/fixtures/crds`, which refuses unknown fields. That does not replace trying them with the real operators, which check more than their CRDs say.
 
@@ -2664,8 +2665,13 @@ Git is the source of truth, so humans can edit Nanaki's files. The Portal handle
 | Fields of the manifest, without updating `nanaki.jkratz55.github.io/spec` | `manifest_drift = true`. UI shows "Edited outside Nanaki". The next Portal update must pass `overwriteManualEdits: true` (the UI asks for confirmation), otherwise `409 manifest_drift`. |
 | `nanaki.jkratz55.github.io/spec` and the manifest consistently | Treated as a normal change: `desired_spec` is updated from Git. A synthetic change request (`source = git`, status `merged`) records it in history. |
 | File deleted | Synthetic delete change request (`source = git`, `merged`). The instance becomes `deleting`, then `deleted` when the Agent confirms. |
-| New file with a valid `nanaki.jkratz55.github.io/spec` and an unknown `instance-id` | A managed instance row is created (this is also the database rebuild path, §13.11). If the team or cost center label does not resolve, the row is created with a null team and an indexer warning. Until it is fixed only platform admins can see the instance. An admin fixes it with a normal `PUT /instances/{id}` that sets a valid team and cost center, which goes through Git like any other change (the database-only assignment endpoint is for unmanaged instances). |
-| File that does not parse, or lacks a primary resource | Indexer warning recorded and shown on the admin "Fleet repo" page. No instance is changed. |
+| File restored before the instance is gone | Synthetic `create` change request; the merged deletion becomes `superseded`. Once the instance is `deleted`, its ID cannot be used again: indexer warning. |
+| File renamed or moved within the directories of its cluster | `git_path` follows. Not a change. |
+| Copy of a file, with the `instance-id` of an instance that exists (another name, namespace or cluster, or a second file) | Indexer warning. The copy is ignored until it has an ID of its own. |
+| New file with a valid `nanaki.jkratz55.github.io/spec` and an unknown `instance-id` | A managed instance row is created (this is also the database rebuild path, §13.11). If an unmanaged instance has that name and kind, it becomes this managed one, and what was observed stays. If the team or cost center does not resolve, the row is created with a null team and an indexer warning. Until it is fixed only platform admins can see the instance. An admin fixes it with a normal `PUT /instances/{id}` that sets a valid team and cost center, which goes through Git like any other change (the database-only assignment endpoint is for unmanaged instances). |
+| File that does not parse, lacks a primary resource, an `instance-id` (a UUID in its usual form) or a namespace, or is for an unknown cluster or environment | Indexer warning recorded and shown on the admin "Fleet repo" page. No instance is changed. |
+| Spec with an unsupported `specVersion`, an invalid name, or options that do not fit the engine | Likewise. |
+| Spec that breaks any other rule, for example a disabled version or a size above the limit | It is adopted, because Argo CD applies it whatever the Portal thinks, **and** there is an indexer warning. For a file that is new to the Portal, only the rules that hold for every spec count, since it may be older than the current limits. |
 
 ---
 
@@ -3449,7 +3455,7 @@ Subcommands (cobra):
 | `portal migrate` | Apply database migrations and exit. |
 | `portal catalog export [--file f]` | Write teams, cost centers, versions, config keys, clusters (without tokens), environments and admins as YAML, to standard output by default. The file is replaced only once the new one is complete. |
 | `portal catalog import --file f` | Upsert the same from YAML (idempotent; never deletes). `-` reads standard input. |
-| `portal reindex` | Force a full re-index of the fleet repo (§13.11). |
+| `portal reindex` | Read the whole fleet repo again (§13.11) and print the number of instances and all warnings. It does the work itself, with a temporary clone in `gitops.workDir`, and needs the complete configuration. If the Portal is running, it waits for that one's indexer. |
 
 **Catalog file format** (`portal catalog export` and `import`). One YAML document. Every list is matched on a natural key, shown in the comments; import inserts missing entries and updates existing ones, and never deletes. References between sections use natural keys, never IDs, so a file exported from one database imports into an empty one.
 
@@ -3671,7 +3677,7 @@ type Resource struct {
 | `team.manage_members` | ✗ | ✓ | ✓ | ✗ |
 | `team.manage` (create, rename, deactivate) | ✗ | ✗ | ✓ | ✗ |
 | `catalog.read` (versions, environments, cost centers, config keys) | any authenticated user | | | |
-| `catalog.manage`, `cluster.manage`, `user.manage`, `audit.read` | ✗ | ✗ | ✓ | ✗ |
+| `catalog.manage`, `cluster.manage`, `fleet.manage` (status, re-index and warnings of the fleet repo), `user.manage`, `audit.read` | ✗ | ✗ | ✓ | ✗ |
 
 An instance with no team is visible and operable by platform admins only. That covers an unmanaged instance not yet assigned, and a managed instance indexed from Git whose team label did not resolve (§10.6). List endpoints filter in SQL by the caller's team IDs; they never fetch and then filter.
 
@@ -3944,6 +3950,7 @@ CREATE TABLE git_state (
   id             boolean PRIMARY KEY DEFAULT true CHECK (id),  -- single row
   indexed_commit            text,
   indexed_at                timestamptz,
+  head                      text,          -- of the target branch, when the indexer last saw it
   last_error                text,
   last_successful_push_at   timestamptz,   -- set by the worker after each successful branch push
   last_webhook_at           timestamptz,   -- set by the webhook endpoint on each verified delivery
@@ -4164,7 +4171,7 @@ Base: `{baseUrl}/rest/api/latest/projects/{projectKey}/repos/{repositorySlug}` (
 | `Merge` | `POST R/pull-requests/{id}/merge?version=<v>` with `{"version": v, "message": ..., "strategyId": <if configured>}` | Returns the PR with `state: MERGED`. Merge commit from `properties.mergeCommit.id` when present, else from a follow-up `Get`. |
 | `Decline` | `POST R/pull-requests/{id}/decline?version=<v>` with `{"version": v, "comment": ...}` | |
 | `Comment` | `POST R/pull-requests/{id}/comments` with `{"text": ...}` | |
-| `Check` | `GET R`, `GET R/default-branch` | At startup and on the admin status page. Without `gitops.branch`, the default branch is asked for once and then kept. |
+| `Check` | `GET R`, `GET R/default-branch` | At startup. The admin status page shows what the indexer and the worker have met with, and makes no calls of its own. Without `gitops.branch`, the default branch is asked for once and then kept. |
 
 Client behaviour:
 
@@ -4220,11 +4227,13 @@ A cancel that arrives while the worker is in the middle of pushing and opening t
 `merged`:
 1. Evidence check.
    - `create`/`update`: `instances.observed_change_id` equals this change request's ID, or the ID of a later-merged change request of the same instance; and, for `resource_kind = redis_instance`, the observed `observed_generation == generation`.
+   - `create`/`update` with `source = git`: the observed `nanaki.jkratz55.github.io/spec` equals `spec_after`, and the same generation check. People who edit a file, or revert a commit, leave an old change request ID in it, so the ID proves nothing.
+   - Either of them has also arrived if a change request of the same instance that was merged later is `applied`: after a revert, the ID of the reverted one never appears in the cluster.
    - `delete`: the file is absent (`instances.git_present = false`, which the transition to `merged` sets) **and** the instance has no observed resource.
 2. Evidence present → `applied`, `applied_at`, `closed_at`, audit `change_request.applied`. **For a `delete`, the same transaction also** sets `instances.deleted_at = now()` and `status = 'deleted'` (which frees the name), and sets every other `merged` change request of that instance to `superseded`.
 3. Otherwise retry in 10 seconds. (The hub also issues `NOTIFY nanaki_changes` when it ingests an update for an instance with a `merged` change request, so this is normally immediate.) There is no timeout; the UI shows a warning after `applyWarningAfter`.
 
-**The transition to `merged` updates the instance.** Whenever a change request becomes `merged`, by any path (the Portal merged it, a human merged it in Bitbucket, or step 2 of `pending`), the same guarded transaction writes to `instances`: `desired_spec = spec_after` (unchanged for a `delete`), `render_inputs`, `git_commit = merge_commit`, `git_path`, `git_present` (false for a `delete`), `manifest_drift = false`, and the denormalised `version`, `memory_mb`, `replicas`, `vcpus`, `team_id`, `cost_center_id`. The cache of desired state is therefore current the moment a merge is recorded, and the next `PUT /instances/{id}` builds on it. Waiting for the indexer to copy it from Git would leave a window in which a second change is computed from the stale spec and silently reverts the first. The indexer later sees the same commit and finds nothing to change; `NOTIFY nanaki_fleet` wakes it.
+**The transition to `merged` updates the instance.** Whenever a change request becomes `merged`, by any path (the Portal merged it, a human merged it in Bitbucket, or step 2 of `pending`), the same guarded transaction writes to `instances`: `desired_spec = spec_after` (unchanged for a `delete`), `render_inputs`, `git_commit = merge_commit`, `git_path`, `git_present` (false for a `delete`), `manifest_drift = false`, and the denormalised `version`, `memory_mb`, `replicas`, `vcpus`, `team_id`, `cost_center_id`. The cache of desired state is therefore current the moment a merge is recorded, and the next `PUT /instances/{id}` builds on it. Waiting for the indexer to copy it from Git would leave a window in which a second change is computed from the stale spec and silently reverts the first. The indexer later sees the same commit and finds nothing to change; `NOTIFY nanaki_fleet` wakes it. `merged_at` is `clock_timestamp()`, taken after the row of the instance is locked, and not the start of the transaction: the indexer relies on it (§13.6.7).
 
 **Errors and retries.** Transient failures (network errors, HTTP 5xx, 429, Git transport errors) leave the status unchanged, store the message in `error`, increment `attempts` (which a success resets), and set `next_attempt_at` by exponential backoff from 5 seconds to a 5-minute cap. They never transition to `failed`; the UI shows the stored error. Only the deterministic failures named above produce `failed`. An attempt that is interrupted because the Portal stops counts as none.
 
@@ -4263,20 +4272,29 @@ An admin cannot approve their own change request in the Portal unless `gitops.al
 
 #### 13.6.7 Indexer
 
-`gitops.Indexer` keeps `instances.desired_spec` equal to what is in Git. It runs as a singleton (advisory lock `nanaki:indexer`), triggered by: the worker after a merge, the `repo:refs_changed` webhook for the target branch, and a `pollInterval` ticker.
+`gitops.Indexer` keeps `instances.desired_spec` equal to what is in Git. It is the singleton job `git-indexer` (§13.12), triggered by: the worker after a merge, the `repo:refs_changed` webhook for the target branch, and a `pollInterval` ticker.
 
-1. `Sync`. If head equals `git_state.indexed_commit`, stop.
-2. If `indexed_commit` is null or unknown to the clone: full scan with `ListFiles(head, basePath)`. Otherwise `ChangedFiles(indexed_commit, head, basePath)`.
-3. For every path matching `<basePath>/<cluster>/(redis|dragonfly)/<name>.yaml` (others are ignored; the marker file is ignored):
-   - **Present at head:** `manifest.Parse`. Resolve the cluster by name. Then apply the rules of §10.6:
-     - Known `InstanceID`: update `desired_spec`, `git_path`, `git_commit`, `git_present = true`, team and cost center from the spec, the denormalised columns, and `manifest_drift` (via `IsCanonical`, with the render inputs chosen as §10.2 specifies; inputs resolved from current settings are stored in `instances.render_inputs` when the file is canonical). When the worker has already recorded this commit for the instance (§13.6.5, "The transition to `merged` updates the instance"), there is nothing to change and nothing is written.
-     - If `Parsed.ChangeID` is not a known Portal change request of this instance **and** the spec differs from the cached one: insert a synthetic change request (`source = git`, `status = merged`, `spec_before`, `spec_after`, `merge_commit = head`).
-     - Unknown `InstanceID` with a valid spec: insert the instance (`managed = true`, `status` derived, `created_by = NULL`) and a synthetic `create` change request.
-     - Parse failure or invalid spec: insert an `indexer_warnings` row.
-   - **Absent at head:** if a managed instance has this `git_path`: `git_present = false`; unless a Portal `delete` change request is already `merged` for it, insert a synthetic `delete` change request.
-4. Set `git_state.indexed_commit = head`, `indexed_at`. Publish `instance.updated` for each touched instance and `NOTIFY nanaki_changes`.
+A pass:
 
-All of step 3 and 4 runs in one transaction per indexing pass, so a crash never leaves a half-indexed commit.
+1. Read `git_state` and the time of the database, then `Sync`, and store the head in `git_state.head`.
+2. Collect the paths to look at. If `indexed_commit` is null or unknown to the clone: everything in `ListFiles(head, basePath)`, plus the `git_path` of every managed instance whose file should be there and is not. Otherwise `ChangedFiles(indexed_commit, head, basePath)`. In both cases also the files of instances for which a Portal change request was recorded as merged since `indexed_at`: somebody may have edited the file on top of that merge before the worker recorded it, and the worker then wrote the older state.
+3. If files are gone and **nothing at all** is left below `basePath`, the pass fails. Then the settings are wrong or somebody has made a mistake, and Argo CD does not delete everything in that case either (§10.4).
+4. For every path matching `<basePath>/<cluster>/(redis|dragonfly)/<name>.yaml` (others are ignored; the marker file is ignored), those present at head first, so that a renamed file is not taken for a deleted one:
+   - **Present at head:** `manifest.Parse`, resolve the cluster by the directory and the environment by the spec, and apply the rules of §10.6:
+     - Known `InstanceID`: update `desired_spec`, `git_path`, `git_present = true`, team and cost center from the spec, the denormalised columns, and `manifest_drift` with `render_inputs` (§10.2). `git_commit` is the head if anything of this changes. When the worker has already recorded this commit for the instance (§13.6.5, "The transition to `merged` updates the instance"), there is nothing to change and nothing is written.
+     - If the spec differs from the cached one, insert a synthetic change request (`source = git`, `status = merged`, `spec_before`, `spec_after`, `merge_commit = head`) and audit `change_request.found_in_git`. The exception is a file whose `ChangeID` is a Portal change request of this instance that is still open and has the same `spec_after`: somebody has merged it on the Git host, and the worker is about to notice. That the `ChangeID` is known is not enough, because hand edits and reverts keep it.
+     - Unknown `InstanceID` with a valid spec: insert the instance (`managed = true`, `status` derived, `created_by = NULL`) and a synthetic `create` change request. The cluster's row is locked meanwhile, which keeps its Agent from reporting the instance.
+   - **Absent at head:** if a managed instance has this `git_path`: `git_present = false`; unless a Portal `delete` change request is open or merged for it, insert a synthetic `delete` change request.
+   - What is wrong with the file becomes an `indexer_warnings` row. There is at most one unresolved warning for each path. It is resolved when the file is read again and is in order, or gone.
+5. Set `git_state.indexed_commit = head`, `indexed_at` = the time of step 1, `last_error = NULL`. If somebody has requested a re-index since step 1 (which sets `indexed_commit` to null), it stays null.
+
+If a pass fails, `last_error` says why, and the next one starts from the same `indexed_commit`.
+
+**Each file has a transaction of its own**, which also publishes `instance.updated` and does `NOTIFY nanaki_changes`. One transaction for the whole pass would hold the locks of every instance for as long as a full scan takes, and could deadlock with the Agents' reports. A pass that is interrupted is repeated from its beginning, which changes nothing for the files that were done.
+
+**The worker runs at the same time.** What it merges after step 1 may not be in the head that the indexer has. After locking the row of an instance, the indexer therefore leaves the instance alone if a Portal change request of it has `merged_at` at or after the time of step 1. The next pass, for which the worker has sent `NOTIFY nanaki_fleet`, looks at the file again (step 2).
+
+After changing `gitops.branch` or `gitops.basePath`, request a re-index: the indexer only looks at what has changed since `indexed_commit`.
 
 #### 13.6.8 Webhook endpoint
 
@@ -4466,7 +4484,7 @@ If the database is restored from an old backup, or started empty:
 
 1. `portal catalog import --file catalog.yaml` (from the most recent `catalog export`, which the Helm chart can run as a CronJob writing to a persistent volume, §19.2) restores teams, cost centers, versions, config keys, clusters and environments.
 2. Cluster tokens are not in the export. Create new tokens and update the Agents' Secrets (the Agent re-reads the token file on every connect).
-3. `portal reindex` (or simply starting the Portal with `git_state.indexed_commit` null) scans the fleet repo and recreates every managed instance from its manifest: ID from `nanaki.jkratz55.github.io/instance-id`, spec from `nanaki.jkratz55.github.io/spec`, team and cost center from the spec.
+3. Starting the Portal scans the fleet repo, because `git_state.indexed_commit` is null; `portal reindex` does the same without a running Portal. (A restored backup knows which commit was indexed when it was made, so the next pass brings it up to date.) This recreates every managed instance from its manifest: ID from `nanaki.jkratz55.github.io/instance-id`, spec from `nanaki.jkratz55.github.io/spec`, team and cost center from the spec. If this happens before step 1, there are only warnings; repeat it afterwards.
 4. Agents connect and send snapshots, restoring observed state and re-discovering unmanaged instances.
 
 Not recoverable without a backup: audit history, operation history, change request history (Git history and Bitbucket PRs remain as the record), metric samples, team memberships beyond what the catalog export holds (the export includes memberships by e-mail), admin-assigned teams of unmanaged instances.
@@ -4932,8 +4950,8 @@ All under `/admin`, all require platform admin.
 | Config keys | `GET /admin/config-keys`, `POST`, `PATCH /{id}` | A key on the hard deny-list (§6.8) is rejected with `422`. |
 | Users | `GET /admin/users`, `PATCH /admin/users/{id}` | `PATCH` body `{"isAdmin"}`. An admin cannot remove their own admin flag. |
 | Audit | `GET /admin/audit` | Paged. Filters: `actor` (e-mail substring), `action`, `targetType`, `instanceId`, `teamId`, `outcome`, `from`, `to`. |
-| Fleet repo | `GET /admin/gitops/status` | `{"provider", "repository", "branch", "head", "indexedCommit", "indexedAt", "lastError", "lastSuccessfulPushAt", "webhookEnabled", "lastWebhookAt", "lastVetoReason", "lastVetoAt"}` (all from the `git_state` row, §13.5) and unresolved indexer warnings. |
-| Fleet repo | `POST /admin/gitops/reindex`, `POST /admin/gitops/warnings/{id}/resolve` | |
+| Fleet repo | `GET /admin/gitops/status` | `{"provider", "repository", "branch", "head", "indexedCommit", "indexedAt", "lastError", "lastSuccessfulPushAt", "webhookEnabled", "lastWebhookAt", "lastVetoReason", "lastVetoAt"}` and the unresolved indexer `warnings`. Everything comes from the `git_state` row (§13.5) and the configuration. `branch` is empty for the default branch; `head` is the last commit that the indexer has seen, `indexedCommit` the one that is completely indexed. |
+| Fleet repo | `POST /admin/gitops/reindex`, `POST /admin/gitops/warnings/{id}/resolve` | `202`: the indexer reads every file as soon as it can. Resolving a warning only dismisses it (`204`, also if it was resolved already): it comes back if the file is read again and still is not in order. |
 | Dragonfly licence | `GET /admin/dragonfly-license` | §13.10. |
 
 #### 14.9.1 Admin resource fields
@@ -5444,7 +5462,7 @@ All components expose Prometheus metrics. Controller and Agent metrics are liste
 | `nanaki_portal_operation_duration_seconds` | histogram | `kind` |
 | `nanaki_portal_git_requests_total` | counter | `operation`, `result` |
 | `nanaki_portal_bitbucket_requests_total` | counter | `endpoint`, `status` |
-| `nanaki_portal_indexer_last_success_timestamp_seconds` | gauge | |
+| `nanaki_portal_indexer_last_success_timestamp_seconds` | gauge | Set by the replica that ran the job, also if there was nothing to do; alert on the maximum of all replicas |
 | `nanaki_portal_metric_samples_ingested_total` | counter | |
 | `nanaki_portal_metric_samples_rejected_total` | counter | `reason` (`timestamp`, `unknown`; §13.7.5) |
 | `nanaki_portal_sse_subscribers` | gauge | |

@@ -1462,10 +1462,25 @@ export type IndexerWarning = {
 export type GitOpsStatus = {
     provider: string;
     repository: string;
+    /**
+     * Empty for the default branch of the repository
+     */
     branch: string;
+    /**
+     * The last commit that the Portal has seen
+     */
     head: string | null;
+    /**
+     * The commit that the Portal's data is based on. Null before everything was read once, or while it is to be read again
+     */
     indexedCommit: string | null;
+    /**
+     * When the Portal last looked for changes and succeeded
+     */
     indexedAt: string | null;
+    /**
+     * Why it did not succeed the last time. Null if it did
+     */
     lastError: string | null;
     lastSuccessfulPushAt: string | null;
     webhookEnabled: boolean;

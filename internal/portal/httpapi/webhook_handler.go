@@ -36,7 +36,7 @@ type webhookHandler struct {
 
 // register adds the route, unless the endpoint is disabled.
 func (h *webhookHandler) register(router *echo.Echo) {
-	if h.settings.Provider == config.GitProviderBitbucketDataCenter && !h.settings.Bitbucket.WebhookSecret.IsEmpty() {
+	if h.settings.HasWebhook() {
 		router.POST(webhookPath, h.receive)
 	}
 }

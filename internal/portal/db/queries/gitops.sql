@@ -28,6 +28,8 @@ WHERE id = (
 
 -- name: SaveChangeRequest :one
 -- Also notes when the change request entered its status, by the clock of the database.
+-- merged_at is the time of this statement and not that of the start of the transaction, which
+-- may have waited for the indexer: that has to notice what was merged after it had looked.
 -- Returns no row if the change request is not as the worker knows it. What the API writes
 -- (approved_by, approved_at, requested_action, decided_by) is not touched, except that a
 -- request to withdraw is void once it is too late.
@@ -37,7 +39,7 @@ UPDATE change_requests SET status = @status::text, render_inputs = @render_input
   approval_source = CASE WHEN approved_at IS NULL THEN @approval_source ELSE approval_source END,
   bitbucket_approver = CASE WHEN approved_at IS NULL THEN @bitbucket_approver ELSE bitbucket_approver END,
   requested_action = CASE WHEN @status::text IN ('pending', 'pr_open', 'awaiting_approval') THEN requested_action END,
-  merged_at = CASE WHEN @status::text = 'merged' THEN now() ELSE merged_at END,
+  merged_at = CASE WHEN @status::text = 'merged' THEN clock_timestamp() ELSE merged_at END,
   applied_at = CASE WHEN @status::text = 'applied' THEN now() ELSE applied_at END,
   closed_at = CASE WHEN @status::text IN ('pending', 'pr_open', 'awaiting_approval', 'merged') THEN closed_at ELSE now() END,
   updated_at = now()
@@ -63,6 +65,13 @@ SELECT EXISTS (
 SELECT EXISTS (
   SELECT 1 FROM change_requests c JOIN change_requests l ON l.instance_id = c.instance_id
   WHERE c.id = @id AND l.id = @later AND l.merged_at >= c.merged_at
+);
+
+-- name: HasLaterApplied :one
+-- Whether a change request of the same instance has arrived that was merged after this one.
+SELECT EXISTS (
+  SELECT 1 FROM change_requests c JOIN change_requests l ON l.instance_id = c.instance_id
+  WHERE c.id = @id AND l.id <> c.id AND l.status = 'applied' AND l.merged_at >= c.merged_at
 );
 
 -- name: SupersedeMergedChanges :many
@@ -132,6 +141,92 @@ ON CONFLICT DO NOTHING RETURNING id;
 SELECT EXISTS (
   SELECT 1 FROM change_requests WHERE instance_id = @instance_id AND status IN ('pending', 'pr_open', 'awaiting_approval')
 );
+
+-- The indexer --------------------------------------------------------------
+
+-- name: BeginIndexing :one
+-- The time is that of the database, by which merged_at is measured too.
+SELECT clock_timestamp()::timestamptz AS started_at, git_state.indexed_commit, git_state.indexed_at
+FROM (SELECT 1) one LEFT JOIN git_state ON true;
+
+-- name: RecordFleetHead :exec
+INSERT INTO git_state (id, head) VALUES (true, @head::text)
+ON CONFLICT (id) DO UPDATE SET head = excluded.head;
+
+-- name: FinishIndexing :exec
+-- If somebody has asked for everything to be read again meanwhile, the commit stays empty.
+INSERT INTO git_state (id, indexed_commit, indexed_at) VALUES (true, @commit::text, @started_at::timestamptz)
+ON CONFLICT (id) DO UPDATE SET indexed_at = excluded.indexed_at, last_error = NULL,
+  indexed_commit = CASE WHEN git_state.indexed_commit IS NOT DISTINCT FROM sqlc.narg(previous_commit)::text
+    THEN excluded.indexed_commit ELSE git_state.indexed_commit END;
+
+-- name: RecordIndexingError :exec
+INSERT INTO git_state (id, last_error) VALUES (true, @error::text)
+ON CONFLICT (id) DO UPDATE SET last_error = excluded.last_error;
+
+-- name: ForgetIndexedCommit :exec
+-- Makes the indexer read the whole repository again.
+UPDATE git_state SET indexed_commit = NULL;
+
+-- name: ListPathsMergedSince :many
+-- The files of the instances whose change requests the worker has recorded as merged.
+SELECT DISTINCT i.git_path::text FROM change_requests c JOIN instances i ON i.id = c.instance_id
+WHERE c.source = 'portal' AND c.merged_at >= @since::timestamptz AND i.git_path IS NOT NULL;
+
+-- name: HasMergedSince :one
+SELECT EXISTS (
+  SELECT 1 FROM change_requests WHERE instance_id = @instance_id AND source = 'portal' AND merged_at >= @since::timestamptz
+);
+
+-- name: ListFleetPaths :many
+-- The files that should be there.
+SELECT git_path::text FROM instances
+WHERE managed AND git_present AND git_path IS NOT NULL AND status NOT IN ('deleted', 'rejected');
+
+-- name: FindInstanceByPath :one
+SELECT id FROM instances
+WHERE managed AND git_present AND git_path = @git_path::text AND status NOT IN ('deleted', 'rejected') LIMIT 1;
+
+-- name: FindPortalChange :one
+SELECT * FROM change_requests WHERE id = @id AND instance_id = @instance_id AND source = 'portal';
+
+-- name: HasOpenDeletion :one
+SELECT EXISTS (
+  SELECT 1 FROM change_requests
+  WHERE instance_id = @instance_id AND type = 'delete' AND status IN ('pending', 'pr_open', 'awaiting_approval')
+);
+
+-- name: SupersedeMergedDeletions :many
+-- For when the file of an instance is there again.
+UPDATE change_requests SET status = 'superseded', closed_at = now(), updated_at = now(), locked_by = NULL, locked_until = NULL
+WHERE instance_id = @instance_id AND type = 'delete' AND status = 'merged' RETURNING id;
+
+-- name: InsertGitChange :exec
+-- Records what somebody has changed in the fleet repository without the Portal.
+INSERT INTO change_requests (id, instance_id, type, source, status, merge_policy, spec_before, spec_after, merge_commit, merged_at)
+VALUES (@id, @instance_id, @type, 'git', 'merged', @merge_policy, @spec_before, @spec_after, @merge_commit::text, clock_timestamp());
+
+-- name: ResolveOutdatedWarnings :exec
+-- Resolves the warnings about a file, but not the one with this message.
+UPDATE indexer_warnings SET resolved_at = now() WHERE path = @path AND resolved_at IS NULL AND message <> @message;
+
+-- name: InsertIndexerWarning :execrows
+-- Does nothing if there is an unresolved warning that says the same.
+INSERT INTO indexer_warnings (id, path, commit, message)
+SELECT @id::uuid, @path::text, @commit::text, @message::text
+WHERE NOT EXISTS (
+  SELECT 1 FROM indexer_warnings w WHERE w.path = @path::text AND w.message = @message::text AND w.resolved_at IS NULL
+);
+
+-- name: ListIndexerWarnings :many
+SELECT * FROM indexer_warnings WHERE resolved_at IS NULL ORDER BY path, created_at, id;
+
+-- name: ResolveIndexerWarning :one
+-- Returns no row if there is no such warning.
+UPDATE indexer_warnings SET resolved_at = COALESCE(resolved_at, now()) WHERE id = @id RETURNING *;
+
+-- name: GetGitState :one
+SELECT * FROM git_state;
 
 -- Reading ------------------------------------------------------------------
 

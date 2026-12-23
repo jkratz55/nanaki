@@ -1590,10 +1590,19 @@ type FlushResult struct {
 
 // GitOpsStatus defines model for GitOpsStatus.
 type GitOpsStatus struct {
-	Branch               string           `json:"branch"`
-	Head                 *string          `json:"head"`
-	IndexedAt            *time.Time       `json:"indexedAt"`
-	IndexedCommit        *string          `json:"indexedCommit"`
+	// Branch Empty for the default branch of the repository
+	Branch string `json:"branch"`
+
+	// Head The last commit that the Portal has seen
+	Head *string `json:"head"`
+
+	// IndexedAt When the Portal last looked for changes and succeeded
+	IndexedAt *time.Time `json:"indexedAt"`
+
+	// IndexedCommit The commit that the Portal's data is based on. Null before everything was read once, or while it is to be read again
+	IndexedCommit *string `json:"indexedCommit"`
+
+	// LastError Why it did not succeed the last time. Null if it did
 	LastError            *string          `json:"lastError"`
 	LastSuccessfulPushAt *time.Time       `json:"lastSuccessfulPushAt"`
 	LastVetoAt           *time.Time       `json:"lastVetoAt"`

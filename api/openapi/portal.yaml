@@ -2789,11 +2789,14 @@ components:
       properties:
         provider: {type: string}
         repository: {type: string}
-        branch: {type: string}
-        head: {type: string, nullable: true}
-        indexedCommit: {type: string, nullable: true}
-        indexedAt: {type: string, format: date-time, nullable: true}
-        lastError: {type: string, nullable: true}
+        branch: {type: string, description: Empty for the default branch of the repository}
+        head: {type: string, nullable: true, description: The last commit that the Portal has seen}
+        indexedCommit:
+          type: string
+          nullable: true
+          description: The commit that the Portal's data is based on. Null before everything was read once, or while it is to be read again
+        indexedAt: {type: string, format: date-time, nullable: true, description: When the Portal last looked for changes and succeeded}
+        lastError: {type: string, nullable: true, description: Why it did not succeed the last time. Null if it did}
         lastSuccessfulPushAt: {type: string, format: date-time, nullable: true}
         webhookEnabled: {type: boolean}
         lastWebhookAt: {type: string, format: date-time, nullable: true}

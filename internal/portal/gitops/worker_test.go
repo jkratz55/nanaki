@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,8 @@ import (
 	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/instancespec/instancespectest"
+	"github.com/jkratz55/nanaki/internal/manifest"
+	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/portal/audit"
 	"github.com/jkratz55/nanaki/internal/portal/authz"
 	"github.com/jkratz55/nanaki/internal/portal/config"
@@ -88,12 +92,32 @@ func (h *fakeHost) ReadFile(_ context.Context, commit, path string) ([]byte, boo
 	return []byte(content), found, nil
 }
 
-func (h *fakeHost) ListFiles(context.Context, string, string) ([]string, error) {
-	panic("not used")
+func (h *fakeHost) ListFiles(_ context.Context, commit, dir string) (paths []string, err error) {
+	for path := range h.commits[commit] {
+		if strings.HasPrefix(path, dir+"/") {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return paths, h.enter("ListFiles")
 }
 
-func (h *fakeHost) ChangedFiles(context.Context, string, string, string) ([]FileChange, error) {
-	panic("not used")
+func (h *fakeHost) ChangedFiles(_ context.Context, from, to, dir string) (changes []FileChange, err error) {
+	before, after := h.commits[from], h.commits[to]
+	if before == nil {
+		return nil, ErrUnknownCommit
+	}
+	for path, content := range after {
+		if before[path] != content && strings.HasPrefix(path, dir+"/") {
+			changes = append(changes, FileChange{Path: path})
+		}
+	}
+	for path := range before {
+		if _, found := after[path]; !found && strings.HasPrefix(path, dir+"/") {
+			changes = append(changes, FileChange{Path: path, Deleted: true})
+		}
+	}
+	return changes, h.enter("ChangedFiles")
 }
 
 func (h *fakeHost) PushBranch(_ context.Context, request PushRequest) (string, error) {
@@ -190,6 +214,7 @@ type fixture struct {
 	dbtest.Catalog
 	host        *fakeHost
 	provisioner *instances.Provisioner
+	indexer     *Indexer
 	member      audit.Source
 	admin       audit.Source
 }
@@ -205,8 +230,9 @@ func newFixture(t *testing.T) *fixture {
 	return &fixture{
 		Worker: NewWorker(settings, store, host, host, authz.NewPolicy(false), clock.System{}, prometheus.NewRegistry(), zaptest.NewLogger(t)),
 		host:   host, Catalog: catalog, provisioner: instances.NewProvisioner(config.DragonflyConfig{}),
-		member: audit.Source{Actor: audit.Actor{UserID: catalog.MemberID, Email: "dev@example.com"}},
-		admin:  audit.Source{Actor: audit.Actor{UserID: catalog.AdminID, Email: "admin@example.com"}},
+		indexer: NewIndexer(settings.BasePath, store, host, prometheus.NewRegistry(), zaptest.NewLogger(t)),
+		member:  audit.Source{Actor: audit.Actor{UserID: catalog.MemberID, Email: "dev@example.com"}},
+		admin:   audit.Source{Actor: audit.Actor{UserID: catalog.AdminID, Email: "admin@example.com"}},
 	}
 }
 
@@ -300,6 +326,99 @@ func (f *fixture) audited(t *testing.T) (actions []string) {
 		`SELECT coalesce(array_agg(action ORDER BY id), '{}') FROM audit_log WHERE actor_email = 'system'`).Scan(&actions)
 	require.NoError(t, err)
 	return actions
+}
+
+// auditedTeam returns the team of the last audit entry about an action.
+func (f *fixture) auditedTeam(t *testing.T, action string) (id string) {
+	t.Helper()
+	connection, err := f.store.Connect(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = connection.Close(context.WithoutCancel(t.Context())) }()
+	err = connection.QueryRow(t.Context(),
+		`SELECT coalesce(team_id::text, '') FROM audit_log WHERE action = $1 ORDER BY id DESC LIMIT 1`, action).Scan(&id)
+	require.NoError(t, err)
+	return id
+}
+
+// index lets the indexer look at the fleet repository.
+func (f *fixture) index(t *testing.T) {
+	t.Helper()
+	require.NoError(t, f.indexer.Run(t.Context()))
+}
+
+// reindex makes the indexer read every file.
+func (f *fixture) reindex(t *testing.T) {
+	t.Helper()
+	require.NoError(t, f.store.ForgetIndexedCommit(t.Context()))
+	f.index(t)
+}
+
+// render returns the file of an instance as people make it who know what they do: the
+// settings and the manifest fit together.
+func (f *fixture) render(t *testing.T, spec instancespec.InstanceSpec, meta manifest.RenderMeta) string {
+	t.Helper()
+	environment, err := f.store.GetEnvironment(t.Context(), f.EnvironmentID)
+	require.NoError(t, err)
+	inputs, err := currentInputs(t.Context(), f.store.Queries, environment, spec)
+	require.NoError(t, err)
+	content, err := manifest.Render(spec, inputs.Settings, inputs.Version, meta)
+	require.NoError(t, err)
+	return string(content)
+}
+
+// edited returns the file of the Redis instance with other settings. The rest stays as it
+// is, and so does the ID of the last change request.
+func (f *fixture) edited(t *testing.T, change func(spec *instancespec.InstanceSpec)) string {
+	t.Helper()
+	parsed, err := manifest.Parse([]byte(f.host.file(redisFile)))
+	require.NoError(t, err)
+	change(parsed.Spec)
+	return f.render(t, *parsed.Spec, parsed.Meta())
+}
+
+// foundInGit returns the change requests that the indexer has made, the oldest first.
+func (f *fixture) foundInGit(t *testing.T) (changes []dbgen.ChangeRequest) {
+	t.Helper()
+	rows, err := f.store.ListChangeRequests(t.Context(), dbgen.ListChangeRequestsParams{Everything: true, OldestFirst: true, MaxRows: 100})
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.ChangeRequest.Source == "git" {
+			changes = append(changes, row.ChangeRequest)
+		}
+	}
+	return changes
+}
+
+func (f *fixture) state(t *testing.T) dbgen.GitState {
+	t.Helper()
+	state, err := f.store.GetGitState(t.Context())
+	require.NoError(t, err)
+	return state
+}
+
+// warnings returns the unresolved ones by path.
+func (f *fixture) warnings(t *testing.T) map[string]string {
+	t.Helper()
+	rows, err := f.store.ListIndexerWarnings(t.Context())
+	require.NoError(t, err)
+	found := map[string]string{}
+	for _, row := range rows {
+		require.Empty(t, found[row.Path], "there is one warning for each file")
+		found[row.Path] = row.Message
+	}
+	return found
+}
+
+// deploy pretends that an Agent has seen a file in the cluster.
+func (f *fixture) deploy(t *testing.T, id, file string) {
+	t.Helper()
+	parsed, err := manifest.Parse([]byte(file))
+	require.NoError(t, err)
+	spec, err := instancespec.CanonicalJSON(*parsed.Spec)
+	require.NoError(t, err)
+	dbtest.Execute(t, f.store, `UPDATE instances SET observed_change_id = $2, observed_at = now(), observed = jsonb_build_object(
+		'phase', 'PHASE_READY', 'generation', '3', 'observedGeneration', '3', 'annotations', jsonb_build_object($3::text, $4::text)) WHERE id = $1`,
+		id, parsed.ChangeID, naming.AnnotationSpec, string(spec))
 }
 
 func TestWorker_Run_FromRequestToDeletion(t *testing.T) {

@@ -29,6 +29,8 @@ const (
 	// The job is woken when there is something to do. This is for what was missed, and for
 	// change requests that are looked at from time to time.
 	gitOpsInterval = 5 * time.Second
+	// Named like its lock, which "portal reindex" takes too.
+	indexerJob = gitops.IndexerLock
 
 	bitbucketTimeout = 20 * time.Second
 )
@@ -109,4 +111,9 @@ func (f fleet) workerJob(
 		Reviewers: settings.GitOps.DefaultReviewers, PollInterval: settings.GitOps.PollInterval,
 	}, store, f.repo, f.pulls, authz.NewPolicy(settings.GitOps.AllowSelfApproval), clock.System{}, registry, logger)
 	return jobs.Job{Name: gitOpsJob, Every: gitOpsInterval, Run: worker.Run}
+}
+
+// indexer returns what reads the fleet repository.
+func (f fleet) indexer(settings config.Config, store *db.Store, registry *prometheus.Registry, logger *zap.Logger) *gitops.Indexer {
+	return gitops.NewIndexer(settings.GitOps.BasePath, store, f.repo, registry, logger)
 }

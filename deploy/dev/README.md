@@ -73,6 +73,14 @@ curl http://localhost:8080/dev/pull-requests
 curl -X POST 'http://localhost:8080/dev/pull-requests/1/approve?user=admin@example.com'
 ```
 
+Everything in `.dev/fleet.git` can be changed by hand as well: clone it, edit a file, and
+push. The Portal notices within `gitops.pollInterval` (30 seconds). To have it read all
+files again:
+
+```bash
+go run ./cmd/portal reindex --config deploy/dev/portal.yaml
+```
+
 Your own kubeconfig is neither used nor changed. To look into the cluster:
 
 ```bash

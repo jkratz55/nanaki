@@ -30,7 +30,7 @@ func newCatalogCommand(configFile *string) *cobra.Command {
 		Short: "Write everything to a file",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			return withStore(command.Context(), *configFile, func(ctx context.Context, store *db.Store, _ *zap.Logger) error {
+			return withStore(command.Context(), *configFile, func(ctx context.Context, _ config.Config, store *db.Store, _ *zap.Logger) error {
 				return exportCatalog(ctx, store, file, command.OutOrStdout())
 			})
 		},
@@ -42,7 +42,7 @@ func newCatalogCommand(configFile *string) *cobra.Command {
 		Short: "Add and change what a file contains, and delete nothing",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			return withStore(command.Context(), *configFile, func(ctx context.Context, store *db.Store, logger *zap.Logger) error {
+			return withStore(command.Context(), *configFile, func(ctx context.Context, _ config.Config, store *db.Store, logger *zap.Logger) error {
 				if err := importCatalog(ctx, store, file, command.InOrStdin()); err != nil {
 					return err
 				}
@@ -59,7 +59,7 @@ func newCatalogCommand(configFile *string) *cobra.Command {
 
 // withStore runs a command that needs a database whose schema is up to date.
 func withStore(
-	ctx context.Context, configFile string, run func(ctx context.Context, store *db.Store, logger *zap.Logger) error,
+	ctx context.Context, configFile string, run func(ctx context.Context, settings config.Config, store *db.Store, logger *zap.Logger) error,
 ) error {
 	settings, err := config.Load(configFile, os.Environ())
 	if err != nil {
@@ -73,7 +73,7 @@ func withStore(
 		return err
 	}
 	defer func() { _ = logger.Sync() }() // Standard error cannot be synced everywhere.
-	store, err := db.Open(ctx, db.Options{URL: settings.DB.URL, MaxConns: settings.DB.MaxConns, ApplicationName: "nanaki-catalog"})
+	store, err := db.Open(ctx, db.Options{URL: settings.DB.URL, MaxConns: settings.DB.MaxConns, ApplicationName: "nanaki-command"})
 	if err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ func withStore(
 	if err := prepareSchema(ctx, settings.DB, store, logger); err != nil {
 		return err
 	}
-	return run(ctx, store, logger)
+	return run(ctx, settings, store, logger)
 }
 
 // exportCatalog writes to path, or to output if it is empty. An existing file is

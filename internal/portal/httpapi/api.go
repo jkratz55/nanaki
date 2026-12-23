@@ -22,8 +22,6 @@ const publicOperation = "getAuthConfig"
 var laterOperations = []string{
 	// WP-50 and WP-52
 	"revealInstanceCredentials", "listInstanceOperations", "createOperation", "getOperation",
-	// WP-44
-	"getGitOpsStatus", "reindexFleetRepository", "resolveIndexerWarning",
 	// WP-53
 	"listInstanceActivity", "listAuditEntries", "getDragonflyLicense",
 }
@@ -50,6 +48,7 @@ type api struct {
 	*provisioningHandler
 	*changeRequestsHandler
 	*metricsHandler
+	*gitOpsHandler
 }
 
 func newAPI(settings config.Config, store *db.Store) api {
@@ -77,6 +76,7 @@ func newAPI(settings config.Config, store *db.Store) api {
 		metricsHandler: &metricsHandler{
 			store: store, access: allowed, interval: settings.Agents.MetricsInterval, clock: clock.System{},
 		},
+		gitOpsHandler: &gitOpsHandler{store: store, access: allowed, settings: settings.GitOps},
 	}
 }
 

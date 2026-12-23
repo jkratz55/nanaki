@@ -217,6 +217,83 @@ func (q *Queries) GetInstance(ctx context.Context, id string) (GetInstanceRow, e
 	return i, err
 }
 
+const insertIndexedInstance = `-- name: InsertIndexedInstance :one
+INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_source, status,
+  observed, observed_uid, observed_at, observed_change_id, first_ready_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, true, 'spec', 'provisioning',
+  $8, $9, $10, $11, $12)
+ON CONFLICT DO NOTHING RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at
+`
+
+type InsertIndexedInstanceParams struct {
+	ID               string
+	ClusterID        string
+	EnvironmentID    *string
+	Namespace        string
+	Name             string
+	Engine           instancespec.Engine
+	ResourceKind     string
+	Observed         []byte
+	ObservedUID      *string
+	ObservedAt       *time.Time
+	ObservedChangeID *string
+	FirstReadyAt     *time.Time
+}
+
+// For an instance whose file was found in the fleet repository. It may have been observed
+// already. Returns no row if the name is taken.
+func (q *Queries) InsertIndexedInstance(ctx context.Context, arg InsertIndexedInstanceParams) (Instance, error) {
+	row := q.db.QueryRow(ctx, insertIndexedInstance,
+		arg.ID,
+		arg.ClusterID,
+		arg.EnvironmentID,
+		arg.Namespace,
+		arg.Name,
+		arg.Engine,
+		arg.ResourceKind,
+		arg.Observed,
+		arg.ObservedUID,
+		arg.ObservedAt,
+		arg.ObservedChangeID,
+		arg.FirstReadyAt,
+	)
+	var i Instance
+	err := row.Scan(
+		&i.ID,
+		&i.ClusterID,
+		&i.EnvironmentID,
+		&i.Namespace,
+		&i.Name,
+		&i.Engine,
+		&i.ResourceKind,
+		&i.Managed,
+		&i.TeamID,
+		&i.TeamSource,
+		&i.CostCenterID,
+		&i.Status,
+		&i.DesiredSpec,
+		&i.RenderInputs,
+		&i.GitPath,
+		&i.GitCommit,
+		&i.GitPresent,
+		&i.ManifestDrift,
+		&i.Observed,
+		&i.ObservedUID,
+		&i.ObservedAt,
+		&i.ObservedChangeID,
+		&i.FirstReadyAt,
+		&i.Version,
+		&i.MemoryMb,
+		&i.Replicas,
+		&i.Vcpus,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const insertManagedInstance = `-- name: InsertManagedInstance :one
 INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source,
   cost_center_id, status, desired_spec, version, memory_mb, replicas, vcpus, created_by)
@@ -818,6 +895,65 @@ SELECT pg_advisory_xact_lock_shared(hashtextextended('nanaki:versions', 0))
 // Lets others use versions as well, but nobody change one (SPEC §14.9.1).
 func (q *Queries) LockVersionsForUse(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockVersionsForUse)
+	return err
+}
+
+const manageInstance = `-- name: ManageInstance :one
+UPDATE instances SET managed = true, environment_id = $1, updated_at = now() WHERE id = $2 RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at
+`
+
+type ManageInstanceParams struct {
+	EnvironmentID *string
+	ID            string
+}
+
+func (q *Queries) ManageInstance(ctx context.Context, arg ManageInstanceParams) (Instance, error) {
+	row := q.db.QueryRow(ctx, manageInstance, arg.EnvironmentID, arg.ID)
+	var i Instance
+	err := row.Scan(
+		&i.ID,
+		&i.ClusterID,
+		&i.EnvironmentID,
+		&i.Namespace,
+		&i.Name,
+		&i.Engine,
+		&i.ResourceKind,
+		&i.Managed,
+		&i.TeamID,
+		&i.TeamSource,
+		&i.CostCenterID,
+		&i.Status,
+		&i.DesiredSpec,
+		&i.RenderInputs,
+		&i.GitPath,
+		&i.GitCommit,
+		&i.GitPresent,
+		&i.ManifestDrift,
+		&i.Observed,
+		&i.ObservedUID,
+		&i.ObservedAt,
+		&i.ObservedChangeID,
+		&i.FirstReadyAt,
+		&i.Version,
+		&i.MemoryMb,
+		&i.Replicas,
+		&i.Vcpus,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const retireInstance = `-- name: RetireInstance :exec
+UPDATE instances SET status = 'deleted', deleted_at = now(), observed = NULL, observed_uid = NULL, observed_change_id = NULL,
+  updated_at = now()
+WHERE id = $1
+`
+
+func (q *Queries) RetireInstance(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, retireInstance, id)
 	return err
 }
 
