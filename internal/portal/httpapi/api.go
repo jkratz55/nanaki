@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"slices"
-
 	"github.com/labstack/echo/v5"
 
 	"github.com/jkratz55/nanaki/api/openapi"
@@ -19,22 +17,9 @@ const publicOperation = "getAuthConfig"
 // revealOperation hands out passwords and has a limit of its own.
 const revealOperation = "revealInstanceCredentials"
 
-// laterOperations are in the contract but do not exist yet (SPEC §21). The operation
-// streamEvents is not among them, because no route is generated for it.
-var laterOperations = []string{
-	// WP-53
-	"listInstanceActivity", "listAuditEntries", "getDragonflyLicense",
-}
-
-// later stands for the operations that do not exist yet. Its methods must not be called.
-type later struct {
-	apigen.StrictServerInterface
-}
-
-// api is the handler of all operations. Each group has its own type; their methods
-// hide those of later, which are nested more deeply.
+// api is the handler of all operations, except for the event stream. Each group has its
+// own type.
 type api struct {
-	later
 	*sessionHandler
 	*catalogHandler
 	*teamsHandler
@@ -51,6 +36,9 @@ type api struct {
 	*gitOpsHandler
 	*operationsHandler
 	*credentialsHandler
+	*activityHandler
+	*auditHandler
+	*licenceHandler
 }
 
 // newAPI returns the API. Requests that wait for something give up once stopping is closed.
@@ -84,13 +72,16 @@ func newAPI(settings config.Config, dependencies Dependencies, stopping <-chan s
 		gitOpsHandler:      &gitOpsHandler{store: store, access: allowed, settings: settings.GitOps},
 		operationsHandler:  operated,
 		credentialsHandler: &credentialsHandler{store: store, access: allowed, operations: operated},
+		activityHandler:    &activityHandler{store: store, access: allowed},
+		auditHandler:       &auditHandler{store: store, access: allowed},
+		licenceHandler:     &licenceHandler{store: store, access: allowed, limits: settings.Dragonfly},
 	}
 }
 
 // registerAPI adds a route for every operation of the contract. All but one get the
 // middleware that finds out who is calling, so that a new operation cannot lack it by
 // mistake.
-func registerAPI(router *echo.Echo, handler api, authenticate echo.MiddlewareFunc) error {
+func registerAPI(router *echo.Echo, handler api, stream *eventsHandler, authenticate echo.MiddlewareFunc) error {
 	contract, err := openapi.Document()
 	if err != nil {
 		return err
@@ -100,14 +91,11 @@ func registerAPI(router *echo.Echo, handler api, authenticate echo.MiddlewareFun
 	chains := map[string][]echo.MiddlewareFunc{}
 	for _, path := range contract.Paths.Map() {
 		for _, operation := range path.Operations() {
-			id := operation.OperationID
-			switch {
-			case id == publicOperation:
+			switch id := operation.OperationID; id {
+			case publicOperation:
 				chains[id] = []echo.MiddlewareFunc{validate}
-			case id == revealOperation:
+			case revealOperation:
 				chains[id] = []echo.MiddlewareFunc{authenticate, limit, revealLimit.middleware(byUser), validate}
-			case slices.Contains(laterOperations, id):
-				chains[id] = []echo.MiddlewareFunc{authenticate, limit, doesNotExistYet}
 			default:
 				chains[id] = []echo.MiddlewareFunc{authenticate, limit, validate}
 			}
@@ -115,10 +103,6 @@ func registerAPI(router *echo.Echo, handler api, authenticate echo.MiddlewareFun
 	}
 	apigen.RegisterHandlersWithOptions(router, apigen.NewStrictHandler(handler, nil),
 		apigen.RegisterHandlersOptions{BaseURL: basePath, OperationMiddlewares: chains})
+	router.GET(eventsRoute, stream.stream, authenticate, limit)
 	return nil
-}
-
-// doesNotExistYet answers instead of a handler.
-func doesNotExistYet(echo.HandlerFunc) echo.HandlerFunc {
-	return func(*echo.Context) error { return echo.ErrNotFound }
 }

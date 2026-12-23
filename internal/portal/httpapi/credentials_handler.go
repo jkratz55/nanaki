@@ -33,16 +33,12 @@ func (h *credentialsHandler) RevealInstanceCredentials(
 		return nil, err
 	}
 	instance := row.Instance
-	wanted := intent{
-		permission: authz.InstanceRevealCredentials, resource: resourceOf(instance), action: "credentials.reveal", target: targetOf(instance),
-	}
+	wanted := onInstance(instance, authz.InstanceRevealCredentials, "credentials.reveal")
 	by, err := h.access.toChange(ctx, wanted)
 	if err != nil {
 		return nil, err
 	}
-	entry := by.Entry(wanted.action, wanted.target)
-	entry.InstanceID, entry.ClusterID, entry.TeamID = instance.ID, instance.ClusterID, wanted.resource.TeamID
-	attempt, err := audit.Begin(ctx, h.store, entry)
+	attempt, err := audit.Begin(ctx, h.store, wanted.entry(by))
 	if err != nil {
 		return nil, err
 	}

@@ -3,11 +3,13 @@ package auth
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jkratz55/nanaki/internal/portal/auth/authtest"
+	"github.com/jkratz55/nanaki/internal/portal/config"
 )
 
 func TestAuthenticator_Middleware_CSRF(t *testing.T) {
@@ -58,6 +60,33 @@ func TestAuthenticator_Authenticate_DatabaseProblemIsNotARefusal(t *testing.T) {
 	status, _ := p.me(t, browser, nil)
 
 	assert.Equal(t, http.StatusInternalServerError, status, "a 401 would sign everybody out")
+}
+
+// A page that is left open must not keep anybody signed in.
+func TestAuthenticator_Recheck_IsNoUseOfTheSession(t *testing.T) {
+	p, browser := newPortal(t), newBrowser(t)
+	p.send(t, browser, http.MethodGet, p.url+"/auth/login", nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, p.url, nil)
+	require.NoError(t, err)
+	for _, cookie := range browser.Jar.Cookies(request.URL) {
+		request.AddCookie(cookie)
+	}
+	idle := config.Default().Auth.Session.IdleTTL
+	for range 3 {
+		caller, err := p.authenticator.Recheck(t.Context(), request)
+		require.NoError(t, err)
+		assert.Equal(t, "ada@example.com", caller.Email)
+		assert.Contains(t, caller.Key(), "session ")
+		p.clock.Advance(idle/3 + time.Second)
+	}
+	_, err = p.authenticator.Recheck(t.Context(), request)
+	assert.ErrorIs(t, err, ErrUnauthenticated)
+
+	bob := p.issuer.AccessToken(authtest.Claims{"sub": "2", "email": "bob@example.com"})
+	request.Header.Set("Authorization", "Bearer "+bob)
+	caller, err := p.authenticator.Recheck(t.Context(), request)
+	require.NoError(t, err)
+	assert.Equal(t, "bob@example.com", caller.Email)
 }
 
 func TestAuthenticator_Logout_IsNotForBearerTokens(t *testing.T) {

@@ -6,7 +6,7 @@ Kubernetes. [PROJECT.md](PROJECT.md) is the original brief and [SPEC.md](SPEC.md
 is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
-WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-52 of SPEC §21 are
+WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53 of SPEC §21 are
 done: the foundations, the API contracts, and a Controller that creates,
 upgrades, resizes, restarts, scales and deletes Redis instances, with TLS and
 network policies, and grows their volumes. It also rotates the passwords of
@@ -27,8 +27,11 @@ through the API, which the Agent does in the cluster, also for releases that
 Nanaki did not create. In the same way it looks into them: slow commands,
 latency, memory, clients, configuration, Sentinels, events and logs. Whoever may
 do so can look at the password of an instance, and replace it if Nanaki manages
-it. Dragonfly instances use a renewed certificate without a restart. There is no
-web UI yet, and the CLI only answers `--version`.
+it. Dragonfly instances use a renewed certificate without a restart. An event
+stream tells clients at once what has changed, every instance has a timeline of
+what happened to it, and administrators can search the audit log and see how
+much of the Dragonfly licence is in use. There is no web UI yet, and the CLI
+only answers `--version`.
 
 ## Layout
 

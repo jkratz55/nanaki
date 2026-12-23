@@ -711,14 +711,21 @@ type ActiveOperation struct {
 
 // Activity defines model for Activity.
 type Activity struct {
+	// Actor For a change made in the fleet repository, the e-mail is empty and the name is Git
 	Actor struct {
 		Email string `json:"email"`
 		Name  string `json:"name"`
 	} `json:"actor"`
-	At  time.Time `json:"at"`
+
+	// At When it was requested
+	At time.Time `json:"at"`
+
+	// Ref Names the change request, the operation or the entry of the audit log
 	Ref struct {
 		ID openapi_types.UUID `json:"id"`
 	} `json:"ref"`
+
+	// Summary What was requested and how it stands
 	Summary string       `json:"summary"`
 	Type    ActivityType `json:"type"`
 }

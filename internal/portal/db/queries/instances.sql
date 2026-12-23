@@ -185,10 +185,12 @@ WHERE id = @id;
 -- name: ListDragonflyUsage :many
 -- What live Dragonfly instances take of the licence. One that is only requested is left
 -- out, because ListPendingDragonflyChanges has it.
-SELECT instances.id, instances.version, instances.vcpus FROM instances
+SELECT instances.id, instances.name, instances.version, instances.vcpus, instances.managed, clusters.name AS cluster_name
+FROM instances JOIN clusters ON clusters.id = instances.cluster_id
 WHERE instances.engine = 'dragonfly' AND instances.vcpus IS NOT NULL AND instances.status NOT IN ('deleted', 'rejected')
   AND NOT EXISTS (SELECT 1 FROM change_requests c
-    WHERE c.instance_id = instances.id AND c.type = 'create' AND c.status IN ('pending', 'pr_open', 'awaiting_approval'));
+    WHERE c.instance_id = instances.id AND c.type = 'create' AND c.status IN ('pending', 'pr_open', 'awaiting_approval'))
+ORDER BY instances.vcpus DESC, instances.name, instances.id;
 
 -- name: ListPendingDragonflyChanges :many
 SELECT c.spec_before, c.spec_after FROM change_requests c JOIN instances i ON i.id = c.instance_id

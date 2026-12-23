@@ -18,6 +18,9 @@ const (
 	ChangeRequestUpdated Type = "change_request.updated"
 	OperationUpdated     Type = "operation.updated"
 	ClusterUpdated       Type = "cluster.updated"
+	// SessionEnded says that somebody has signed out. The ID is what auth.Caller.Key
+	// returns. It ends event streams and is not for clients.
+	SessionEnded Type = "session.ended"
 	// Resync is never published. The Broker's subscribers receive it when events may
 	// have been missed, so that anything could have changed.
 	Resync Type = "resync"

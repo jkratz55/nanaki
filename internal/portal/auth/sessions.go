@@ -59,24 +59,34 @@ func (s *sessions) create(ctx context.Context, tx *db.Tx, userID, idToken string
 // find returns the caller to whom the session belongs, or ErrUnauthenticated if it does
 // not exist or has expired.
 func (s *sessions) find(ctx context.Context, token string) (Caller, error) {
+	caller, lastSeen, err := s.look(ctx, token)
+	if err != nil {
+		return Caller{}, err
+	}
+	if now := s.clock.Now(); now.Sub(lastSeen) >= touchInterval {
+		if err := s.store.TouchSession(ctx, dbgen.TouchSessionParams{IDHash: caller.session, Now: now}); err != nil {
+			return Caller{}, err
+		}
+	}
+	return caller, nil
+}
+
+// look is find without counting as a use of the session. It also returns when that was
+// last used.
+func (s *sessions) look(ctx context.Context, token string) (caller Caller, lastSeen time.Time, err error) {
 	now, key := s.clock.Now(), hash(token)
 	row, err := s.store.GetIdentityBySession(ctx, dbgen.GetIdentityBySessionParams{
 		IDHash: key, Now: now, IdleSince: now.Add(-s.settings.IdleTTL),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Caller{}, ErrUnauthenticated
+		return Caller{}, time.Time{}, ErrUnauthenticated
 	}
 	if err != nil {
-		return Caller{}, err
-	}
-	if now.Sub(row.LastSeenAt) >= touchInterval {
-		if err := s.store.TouchSession(ctx, dbgen.TouchSessionParams{IDHash: key, Now: now}); err != nil {
-			return Caller{}, err
-		}
+		return Caller{}, time.Time{}, err
 	}
 	return Caller{
 		Identity: newIdentity(row.User, row.TeamIds, row.Roles, ViaSession), CSRFToken: row.CSRFToken, session: key,
-	}, nil
+	}, row.LastSeenAt, nil
 }
 
 // cookie returns the cookie for a session, or the one that removes it if token is

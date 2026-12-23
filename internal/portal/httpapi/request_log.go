@@ -76,7 +76,9 @@ func (m *requestMetrics) observeRequests(logger *zap.Logger) echo.MiddlewareFunc
 			}
 			route, method := routeOf(c)
 			m.total.WithLabelValues(route, method, strconv.Itoa(status)).Inc()
-			m.duration.WithLabelValues(route, method).Observe(elapsed.Seconds())
+			if route != eventsRoute { // How long somebody has a page open says nothing about the Portal.
+				m.duration.WithLabelValues(route, method).Observe(elapsed.Seconds())
+			}
 
 			fields := []zap.Field{
 				zap.String("method", request.Method), zap.String("path", request.URL.Path), zap.String("route", route),

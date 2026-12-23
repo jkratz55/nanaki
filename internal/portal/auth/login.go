@@ -16,6 +16,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/audit"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
+	"github.com/jkratz55/nanaki/internal/portal/events"
 )
 
 const (
@@ -163,7 +164,15 @@ func (h *LoginHandler) logout(c *echo.Context) error {
 	if !ok || caller.session == nil {
 		return ErrUnauthenticated // An access token cannot be signed out.
 	}
-	idToken, err := h.store.DeleteSession(c.Request().Context(), caller.session)
+	ctx := c.Request().Context()
+	idToken, err := db.InTx(ctx, h.store, func(tx *db.Tx) (string, error) {
+		idToken, err := tx.DeleteSession(ctx, caller.session)
+		if err != nil {
+			return "", err
+		}
+		// Any replica can have event streams of this session.
+		return idToken, events.Publish(ctx, tx, events.Event{Type: events.SessionEnded, ID: caller.Key()})
+	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) { // Another tab may have been faster.
 		return err
 	}

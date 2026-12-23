@@ -155,10 +155,9 @@ func (h *changeRequestsHandler) decide(
 	if err != nil {
 		return apigen.ChangeRequestResponseJSONResponse{}, err
 	}
-	by, err := h.access.toChange(ctx, intent{
-		permission: permission, resource: view.resource(), action: string(permission),
-		target: audit.Target{Type: "change_request", ID: id.String(), Name: view.Instance.Name},
-	})
+	wanted := onInstance(view.Instance, permission, string(permission))
+	wanted.resource, wanted.target = view.resource(), audit.Target{Type: "change_request", ID: id.String(), Name: view.Instance.Name}
+	by, err := h.access.toChange(ctx, wanted)
 	if err != nil {
 		return apigen.ChangeRequestResponseJSONResponse{}, err
 	}

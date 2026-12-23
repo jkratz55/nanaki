@@ -43,6 +43,28 @@ func TestRequestMetrics_ObserveRequests(t *testing.T) {
 	}
 }
 
+// Streams last for hours, which would make the Portal look slow.
+func TestRequestMetrics_DoNotTimeEventStreams(t *testing.T) {
+	r := start(t)
+	r.follow(t, http.DefaultClient, r.url+"/api/v1/events", ada)
+	r.userID(t, ada)
+	r.stop() // Ends the stream.
+	routes := map[string][]string{}
+	families, err := r.metrics.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "route" {
+					routes[label.GetValue()] = append(routes[label.GetValue()], family.GetName())
+				}
+			}
+		}
+	}
+	assert.Equal(t, []string{"nanaki_portal_http_requests_total"}, routes[eventsRoute])
+	assert.Len(t, routes["/api/v1/me"], 2)
+}
+
 func TestRequestMetrics_LabelsAreLimited(t *testing.T) {
 	r := start(t)
 	r.call(t, administrator, http.MethodGet, "/me", nil, nil)

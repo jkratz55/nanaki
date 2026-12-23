@@ -76,7 +76,8 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 	}
 	(&webhookHandler{settings: settings.GitOps, store: dependencies.Store, logger: logger}).register(router)
 	stopping := make(chan struct{})
-	if err := registerAPI(router, newAPI(settings, dependencies, stopping), dependencies.Authenticator.Middleware); err != nil {
+	handler, stream := newAPI(settings, dependencies, stopping), newEventsHandler(dependencies, stopping)
+	if err := registerAPI(router, handler, stream, dependencies.Authenticator.Middleware); err != nil {
 		return nil, err
 	}
 

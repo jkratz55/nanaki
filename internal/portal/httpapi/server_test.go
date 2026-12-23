@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -52,6 +54,7 @@ type running struct {
 	store    *db.Store
 	events   *events.Broker // hears nothing from the database
 	metrics  *prometheus.Registry
+	callers  *auth.Authenticator
 	logs     *observer.ObservedLogs
 	contract routers.Router
 	answered map[string]bool // operations that succeeded
@@ -101,7 +104,7 @@ func startWith(t *testing.T, change func(*config.Config)) running {
 	})
 	t.Cleanup(end)
 	return running{
-		url: "http://" + server.Address(), issuer: issuer, store: store, events: broker, metrics: metrics, logs: logs,
+		url: "http://" + server.Address(), issuer: issuer, store: store, events: broker, metrics: metrics, callers: authenticator, logs: logs,
 		contract: contract, answered: map[string]bool{}, stop: end,
 	}
 }
@@ -248,6 +251,70 @@ func (r running) provision(t *testing.T, email string, body object) apigen.Insta
 	return change
 }
 
+// follow opens an event stream. Without an address, the client identifies itself.
+func (r running) follow(t *testing.T, client *http.Client, url, email string) streamed {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	require.NoError(t, err)
+	if email != "" {
+		request.Header.Set("Authorization", "Bearer "+r.token(email))
+	}
+	response, err := client.Do(request)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = response.Body.Close() })
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	messages := make(chan string, 1000)
+	go func() {
+		defer close(messages)
+		lines, message := bufio.NewScanner(response.Body), []string{}
+		for lines.Scan() {
+			if lines.Text() != "" {
+				message = append(message, lines.Text())
+				continue
+			}
+			messages <- strings.Join(message, " ")
+			message = nil
+		}
+	}()
+	require.Equal(t, ": connected", <-messages)
+	return streamed{messages, response.Header}
+}
+
+// quick returns the address of event streams that look every few milliseconds whether
+// their callers still have access.
+func (r running) quick(t *testing.T) (*eventsHandler, string) {
+	t.Helper()
+	handler := newEventsHandler(Dependencies{
+		Events: r.events, Authenticator: r.callers, Metrics: prometheus.NewRegistry(), Logger: zaptest.NewLogger(t),
+	}, make(chan struct{}))
+	handler.keepalive = 20 * time.Millisecond
+	router := echo.New()
+	router.GET("/", handler.stream, r.callers.Middleware)
+	server := httptest.NewServer(router)
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		server.Close()
+	})
+	return handler, server.URL
+}
+
+// listen passes on what is published in the database. It returns when that works.
+func (r running) listen(t *testing.T) {
+	t.Helper()
+	listener := events.NewListener(r.store.Connect, r.events, zaptest.NewLogger(t))
+	ctx, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		listener.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-stopped
+	})
+	require.Eventually(t, listener.Connected, 10*time.Second, 10*time.Millisecond)
+}
+
 // answer is a response whose body has been read.
 type answer struct {
 	status int
@@ -310,9 +377,11 @@ func TestServer_Me(t *testing.T) {
 	assert.Equal(t, apigen.TeamRole("owner"), me.Teams[0].Role)
 }
 
-func TestServer_Me_AfterBrowserLogin(t *testing.T) {
-	r := start(t)
-	r.issuer.SetUser(authtest.Claims{"sub": "1", "email": "ada@example.com"})
+// signIn returns a browser in which ada@example.com has signed in, and what the Portal
+// says about her.
+func (r running) signIn(t *testing.T) (*http.Client, apigen.Me) {
+	t.Helper()
+	r.issuer.SetUser(authtest.Claims{"sub": "ada@example.com", "email": "ada@example.com", "email_verified": true})
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)
 	// The public URL of this Portal is not where it listens, as behind a gateway.
@@ -328,6 +397,11 @@ func TestServer_Me_AfterBrowserLogin(t *testing.T) {
 
 	var me apigen.Me
 	require.Equal(t, http.StatusOK, r.get(t, browser, "/api/v1/me", nil, &me).status)
+	return browser, me
+}
+
+func TestServer_Me_AfterBrowserLogin(t *testing.T) {
+	_, me := start(t).signIn(t)
 	assert.Equal(t, "ada@example.com", me.User.Email)
 	require.NotNil(t, me.CsrfToken)
 	assert.NotEmpty(t, *me.CsrfToken)

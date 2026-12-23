@@ -36,6 +36,24 @@ type intent struct {
 	resource   authz.Resource
 	action     string       // as the audit log calls it
 	target     audit.Target // as far as it is known
+	// The instance that it is about, and its cluster. Empty if there is none.
+	instanceID, clusterID string
+}
+
+// onInstance returns the intent to change something about an instance.
+func onInstance(instance dbgen.Instance, permission authz.Action, action string) intent {
+	return intent{
+		permission: permission, resource: resourceOf(instance), action: action,
+		target:     audit.Target{Type: "instance", ID: instance.ID, Name: instance.Name},
+		instanceID: instance.ID, clusterID: instance.ClusterID,
+	}
+}
+
+// entry returns what the audit log should say about it.
+func (i intent) entry(by audit.Source) audit.Entry {
+	entry := by.Entry(i.action, i.target)
+	entry.InstanceID, entry.ClusterID, entry.TeamID = i.instanceID, i.clusterID, i.resource.TeamID
+	return entry
 }
 
 // toRead returns an error unless the caller has the permission.
@@ -98,9 +116,7 @@ func (a *access) toChange(ctx context.Context, wanted intent) (audit.Source, err
 	if refused == nil {
 		return by, nil
 	}
-	entry := by.Entry(wanted.action, wanted.target)
-	entry.TeamID = wanted.resource.TeamID
-	if err := audit.RecordFailure(ctx, a.store, entry, audit.Denied); err != nil {
+	if err := audit.RecordFailure(ctx, a.store, wanted.entry(by), audit.Denied); err != nil {
 		return by, err
 	}
 	return by, a.conceal(caller, wanted.resource, refused)

@@ -802,8 +802,8 @@ paths:
         - {name: instanceId, in: query, schema: {type: string, format: uuid}}
         - {name: teamId, in: query, schema: {type: string, format: uuid}}
         - {name: outcome, in: query, schema: {$ref: "#/components/schemas/AuditOutcome"}}
-        - {name: from, in: query, schema: {type: string, format: date-time}}
-        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: from, in: query, description: Inclusive, schema: {type: string, format: date-time}}
+        - {name: to, in: query, description: Exclusive, schema: {type: string, format: date-time}}
       responses:
         "200":
           description: One page of entries
@@ -1694,16 +1694,18 @@ components:
       required: [type, at, actor, summary, ref]
       properties:
         type: {type: string, enum: [change_request, operation, audit]}
-        at: {type: string, format: date-time}
+        at: {type: string, format: date-time, description: When it was requested}
         actor:
           type: object
+          description: For a change made in the fleet repository, the e-mail is empty and the name is Git
           required: [email, name]
           properties:
             email: {type: string}
             name: {type: string}
-        summary: {type: string}
+        summary: {type: string, description: What was requested and how it stands}
         ref:
           type: object
+          description: Names the change request, the operation or the entry of the audit log
           required: [id]
           properties: {id: {type: string, format: uuid}}
     ActivityList:
@@ -2821,16 +2823,18 @@ components:
         limit: {type: integer, description: 0 when usage is not tracked}
         used: {type: integer}
         reserved: {type: integer, description: Needed by changes that are not merged yet}
-        enforced: {type: boolean}
+        enforced: {type: boolean, description: Whether changes that exceed the limit are refused}
         instances:
           type: array
-          items:
-            type: object
-            required: [id, name, cluster, version, vcpus, managed]
-            properties:
-              id: {type: string, format: uuid}
-              name: {type: string}
-              cluster: {type: string}
-              version: {type: string}
-              vcpus: {type: integer}
-              managed: {type: boolean}
+          description: Those whose version the licence limits, the largest first
+          items: {$ref: "#/components/schemas/LicensedInstance"}
+    LicensedInstance:
+      type: object
+      required: [id, name, cluster, version, vcpus, managed]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        cluster: {type: string}
+        version: {type: string}
+        vcpus: {type: integer}
+        managed: {type: boolean}

@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The browser receives the same document.
+// Replicas of different versions have to understand each other during an update.
 func TestEvent_JSON(t *testing.T) {
 	encoded, err := json.Marshal(Event{Type: ClusterUpdated, ID: "a", ClusterID: "b"})
 	require.NoError(t, err)

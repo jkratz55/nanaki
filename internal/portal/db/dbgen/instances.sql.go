@@ -463,16 +463,21 @@ func (q *Queries) IsInstanceNameTaken(ctx context.Context, arg IsInstanceNameTak
 }
 
 const listDragonflyUsage = `-- name: ListDragonflyUsage :many
-SELECT instances.id, instances.version, instances.vcpus FROM instances
+SELECT instances.id, instances.name, instances.version, instances.vcpus, instances.managed, clusters.name AS cluster_name
+FROM instances JOIN clusters ON clusters.id = instances.cluster_id
 WHERE instances.engine = 'dragonfly' AND instances.vcpus IS NOT NULL AND instances.status NOT IN ('deleted', 'rejected')
   AND NOT EXISTS (SELECT 1 FROM change_requests c
     WHERE c.instance_id = instances.id AND c.type = 'create' AND c.status IN ('pending', 'pr_open', 'awaiting_approval'))
+ORDER BY instances.vcpus DESC, instances.name, instances.id
 `
 
 type ListDragonflyUsageRow struct {
-	ID      string
-	Version *string
-	Vcpus   *int32
+	ID          string
+	Name        string
+	Version     *string
+	Vcpus       *int32
+	Managed     bool
+	ClusterName string
 }
 
 // What live Dragonfly instances take of the licence. One that is only requested is left
@@ -486,7 +491,14 @@ func (q *Queries) ListDragonflyUsage(ctx context.Context) ([]ListDragonflyUsageR
 	items := []ListDragonflyUsageRow{}
 	for rows.Next() {
 		var i ListDragonflyUsageRow
-		if err := rows.Scan(&i.ID, &i.Version, &i.Vcpus); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Version,
+			&i.Vcpus,
+			&i.Managed,
+			&i.ClusterName,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

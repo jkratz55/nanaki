@@ -661,12 +661,24 @@ export type InstanceMetrics = {
 
 export type Activity = {
     type: 'change_request' | 'operation' | 'audit';
+    /**
+     * When it was requested
+     */
     at: string;
+    /**
+     * For a change made in the fleet repository, the e-mail is empty and the name is Git
+     */
     actor: {
         email: string;
         name: string;
     };
+    /**
+     * What was requested and how it stands
+     */
     summary: string;
+    /**
+     * Names the change request, the operation or the entry of the audit log
+     */
     ref: {
         id: string;
     };
@@ -1519,15 +1531,23 @@ export type DragonflyLicense = {
      * Needed by changes that are not merged yet
      */
     reserved: number;
+    /**
+     * Whether changes that exceed the limit are refused
+     */
     enforced: boolean;
-    instances: Array<{
-        id: string;
-        name: string;
-        cluster: string;
-        version: string;
-        vcpus: number;
-        managed: boolean;
-    }>;
+    /**
+     * Those whose version the licence limits, the largest first
+     */
+    instances: Array<LicensedInstance>;
+};
+
+export type LicensedInstance = {
+    id: string;
+    name: string;
+    cluster: string;
+    version: string;
+    vcpus: number;
+    managed: boolean;
 };
 
 export type Id = string;
@@ -3170,7 +3190,13 @@ export type ListAuditEntriesData = {
         instanceId?: string;
         teamId?: string;
         outcome?: AuditOutcome;
+        /**
+         * Inclusive
+         */
         from?: string;
+        /**
+         * Exclusive
+         */
         to?: string;
     };
     url: '/admin/audit';

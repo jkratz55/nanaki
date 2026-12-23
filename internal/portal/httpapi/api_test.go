@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -72,6 +71,7 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 		"/catalog/config-keys", "/teams", "/teams/" + team, "/admin/clusters", "/admin/clusters/" + cluster,
 		"/admin/clusters/" + cluster + "/tokens", "/admin/environments", "/admin/environments/" + environment,
 		"/admin/versions", "/admin/cost-centers", "/admin/config-keys?pageSize=100", "/admin/users", "/admin/gitops/status",
+		instance + "/activity", "/admin/audit", "/admin/dragonfly-license",
 	} {
 		ok(http.MethodGet, path, nil, http.StatusOK)
 	}
@@ -101,7 +101,7 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	ok(http.MethodDelete, "/admin/clusters/"+unused, nil, http.StatusNoContent)
 
 	for _, id := range operationIDs(t) {
-		assert.Equal(t, !slices.Contains(laterOperations, id), r.answered[id], id)
+		assert.True(t, r.answered[id], id)
 	}
 }
 
@@ -141,7 +141,7 @@ func TestRegisterAPI_ProtectsEverythingButTheAuthConfig(t *testing.T) {
 	require.NoError(t, err)
 	for path, item := range document.Paths.Map() {
 		for method, operation := range item.Operations() {
-			if operation.OperationID == publicOperation || operation.OperationID == "streamEvents" {
+			if operation.OperationID == publicOperation {
 				continue
 			}
 			request, err := http.NewRequestWithContext(t.Context(), method, r.url+"/api/v1"+path, nil)
@@ -151,13 +151,6 @@ func TestRegisterAPI_ProtectsEverythingButTheAuthConfig(t *testing.T) {
 			_ = response.Body.Close()
 			assert.Equal(t, http.StatusUnauthorized, response.StatusCode, "%s %s", method, path)
 		}
-	}
-}
-
-func TestRegisterAPI_LaterOperationsDoNotExist(t *testing.T) {
-	r := start(t)
-	for _, path := range []string{"/instances/" + uuid.NewString() + "/activity", "/events", "/admin/audit"} {
-		r.refused(t, administrator, http.MethodGet, path, nil, http.StatusNotFound)
 	}
 }
 
@@ -171,6 +164,8 @@ func TestRegisterAPI_AdministrationIsForAdministrators(t *testing.T) {
 		body         any
 		action       string // in the audit log
 	}{
+		{http.MethodGet, "/admin/audit", nil, ""},
+		{http.MethodGet, "/admin/dragonfly-license", nil, ""},
 		{http.MethodGet, "/admin/clusters", nil, ""},
 		{http.MethodGet, "/admin/clusters/" + id, nil, ""},
 		{http.MethodGet, "/admin/clusters/" + id + "/tokens", nil, ""},

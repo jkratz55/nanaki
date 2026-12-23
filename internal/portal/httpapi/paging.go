@@ -46,6 +46,14 @@ func parseID(id string) uuid.UUID {
 	return uuid.MustParse(id)
 }
 
+// parseOptionalID is parseID for an ID that may be missing.
+func parseOptionalID(id *string) *uuid.UUID {
+	if id == nil {
+		return nil
+	}
+	return new(parseID(*id))
+}
+
 // optionalID converts an ID from a request that may not contain it.
 func optionalID(id *uuid.UUID) *string {
 	if id == nil {

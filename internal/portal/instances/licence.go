@@ -53,6 +53,44 @@ func (l licence) added(before, after *instancespec.InstanceSpec) int {
 	return max(0, l.vcpusOf(after)-l.vcpusOf(before))
 }
 
+// LicenceUsage is what the licence limits.
+type LicenceUsage struct {
+	Used      int                           // vCPUs of the instances
+	Reserved  int                           // vCPUs that change requests are going to add
+	Instances []dbgen.ListDragonflyUsageRow // those that count, the largest first
+}
+
+// ReadLicenceUsage returns how many vCPUs count toward the limit, and whose.
+func ReadLicenceUsage(ctx context.Context, queries *dbgen.Queries) (LicenceUsage, error) {
+	counts, err := readLicence(ctx, queries)
+	if err != nil {
+		return LicenceUsage{}, err
+	}
+	return counts.measure(ctx, queries)
+}
+
+func (l licence) measure(ctx context.Context, queries *dbgen.Queries) (LicenceUsage, error) {
+	usage := LicenceUsage{}
+	running, err := queries.ListDragonflyUsage(ctx)
+	if err != nil {
+		return usage, err
+	}
+	for _, instance := range running {
+		if l.limits(value(instance.Version)) {
+			usage.Used += int(*instance.Vcpus)
+			usage.Instances = append(usage.Instances, instance)
+		}
+	}
+	pending, err := queries.ListPendingDragonflyChanges(ctx)
+	if err != nil {
+		return usage, err
+	}
+	for _, change := range pending {
+		usage.Reserved += l.added(change.SpecBefore, change.SpecAfter)
+	}
+	return usage, nil
+}
+
 // checkLicence returns what to tell people if a change takes more vCPUs than the licence
 // allows, and otherwise "". The total includes what other change requests are going to
 // add, so whoever acts on the answer needs the lock of LockDragonflyLicence.
@@ -70,23 +108,11 @@ func checkLicence(
 	if more == 0 {
 		return "", nil
 	}
-	total := 0
-	running, err := queries.ListDragonflyUsage(ctx)
+	usage, err := counts.measure(ctx, queries)
 	if err != nil {
 		return "", err
 	}
-	for _, instance := range running {
-		if counts.limits(value(instance.Version)) {
-			total += int(*instance.Vcpus)
-		}
-	}
-	pending, err := queries.ListPendingDragonflyChanges(ctx)
-	if err != nil {
-		return "", err
-	}
-	for _, change := range pending {
-		total += counts.added(change.SpecBefore, change.SpecAfter)
-	}
+	total := usage.Used + usage.Reserved
 	if total+more <= limits.LicenseVCPULimit {
 		return "", nil
 	}

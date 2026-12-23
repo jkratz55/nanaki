@@ -8,7 +8,65 @@ package dbgen
 import (
 	"context"
 	"net/netip"
+	"time"
 )
+
+const countAuditEntries = `-- name: CountAuditEntries :one
+SELECT count(*) FROM audit_log
+WHERE position(lower($1::text) IN lower(actor_email)) > 0
+  AND ($2::text IS NULL OR action = $2)
+  AND ($3::text IS NULL OR target_type = $3)
+  AND ($4::uuid IS NULL OR instance_id = $4)
+  AND ($5::uuid IS NULL OR team_id = $5)
+  AND ($6::text IS NULL OR outcome = $6)
+  AND ($7::timestamptz IS NULL OR at >= $7)
+  AND ($8::timestamptz IS NULL OR at < $8)
+`
+
+type CountAuditEntriesParams struct {
+	Actor      string
+	Action     *string
+	TargetType *string
+	InstanceID *string
+	TeamID     *string
+	Outcome    *string
+	FromTime   *time.Time
+	ToTime     *time.Time
+}
+
+// The filters are those of ListAuditEntries.
+func (q *Queries) CountAuditEntries(ctx context.Context, arg CountAuditEntriesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAuditEntries,
+		arg.Actor,
+		arg.Action,
+		arg.TargetType,
+		arg.InstanceID,
+		arg.TeamID,
+		arg.Outcome,
+		arg.FromTime,
+		arg.ToTime,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countInstanceActivity = `-- name: CountInstanceActivity :one
+SELECT (
+  (SELECT count(*) FROM change_requests c WHERE c.instance_id = $1)
+  + (SELECT count(*) FROM operations o WHERE o.instance_id = $1 AND o.kind <> 'reveal_credentials')
+  + (SELECT count(*) FROM audit_log a
+     WHERE a.instance_id = $1 AND a.action IN ('credentials.reveal', 'instance.assign_team') AND a.outcome <> 'denied')
+)::bigint
+`
+
+// Counts what ListInstanceActivity lists.
+func (q *Queries) CountInstanceActivity(ctx context.Context, instanceID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countInstanceActivity, instanceID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
 
 const finishAuditEntry = `-- name: FinishAuditEntry :execrows
 UPDATE audit_log SET outcome = $1, details = details - 'pending'
@@ -73,4 +131,148 @@ func (q *Queries) InsertAuditEntry(ctx context.Context, arg InsertAuditEntryPara
 		arg.UserAgent,
 	)
 	return err
+}
+
+const listAuditEntries = `-- name: ListAuditEntries :many
+SELECT id, at, actor_id, actor_email, action, target_type, target_id, target_name, instance_id, team_id, cluster_id, outcome, details, request_id, source_ip, user_agent FROM audit_log
+WHERE position(lower($1::text) IN lower(actor_email)) > 0
+  AND ($2::text IS NULL OR action = $2)
+  AND ($3::text IS NULL OR target_type = $3)
+  AND ($4::uuid IS NULL OR instance_id = $4)
+  AND ($5::uuid IS NULL OR team_id = $5)
+  AND ($6::text IS NULL OR outcome = $6)
+  AND ($7::timestamptz IS NULL OR at >= $7)
+  AND ($8::timestamptz IS NULL OR at < $8)
+ORDER BY at DESC, id DESC LIMIT $10 OFFSET $9
+`
+
+type ListAuditEntriesParams struct {
+	Actor      string
+	Action     *string
+	TargetType *string
+	InstanceID *string
+	TeamID     *string
+	Outcome    *string
+	FromTime   *time.Time
+	ToTime     *time.Time
+	Skip       int32
+	MaxRows    int32
+}
+
+func (q *Queries) ListAuditEntries(ctx context.Context, arg ListAuditEntriesParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, listAuditEntries,
+		arg.Actor,
+		arg.Action,
+		arg.TargetType,
+		arg.InstanceID,
+		arg.TeamID,
+		arg.Outcome,
+		arg.FromTime,
+		arg.ToTime,
+		arg.Skip,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditLog{}
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.ActorID,
+			&i.ActorEmail,
+			&i.Action,
+			&i.TargetType,
+			&i.TargetID,
+			&i.TargetName,
+			&i.InstanceID,
+			&i.TeamID,
+			&i.ClusterID,
+			&i.Outcome,
+			&i.Details,
+			&i.RequestID,
+			&i.SourceIP,
+			&i.UserAgent,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstanceActivity = `-- name: ListInstanceActivity :many
+SELECT entries.type::text AS type, entries.id::uuid AS id, entries.at::timestamptz AS at, entries.action::text AS action,
+  entries.status::text AS status, entries.details::jsonb AS details, entries.is_from_git::boolean AS is_from_git,
+  coalesce(users.email::text, entries.actor_email)::text AS actor_email, coalesce(users.display_name, '')::text AS actor_name
+FROM (
+  SELECT 'change_request' AS type, c.id, c.created_at AS at, c.requested_by AS actor_id, '' AS actor_email,
+    c.type AS action, c.status, '{}'::jsonb AS details, c.source = 'git' AS is_from_git
+  FROM change_requests c WHERE c.instance_id = $1
+  UNION ALL
+  SELECT 'operation', o.id, o.created_at, o.requested_by, '', o.kind, o.status, o.params, false
+  FROM operations o WHERE o.instance_id = $1 AND o.kind <> 'reveal_credentials'
+  UNION ALL
+  SELECT 'audit', a.id, a.at, a.actor_id, a.actor_email, a.action, a.outcome, a.details, false
+  FROM audit_log a
+  WHERE a.instance_id = $1 AND a.action IN ('credentials.reveal', 'instance.assign_team') AND a.outcome <> 'denied'
+) AS entries LEFT JOIN users ON users.id = entries.actor_id
+ORDER BY entries.at DESC, entries.id DESC LIMIT $3 OFFSET $2
+`
+
+type ListInstanceActivityParams struct {
+	InstanceID string
+	Skip       int32
+	MaxRows    int32
+}
+
+type ListInstanceActivityRow struct {
+	Type       string
+	ID         string
+	At         time.Time
+	Action     string
+	Status     string
+	Details    []byte
+	IsFromGit  bool
+	ActorEmail string
+	ActorName  string
+}
+
+// Everything that happened to an instance, once (SPEC §14.4). Change requests and operations
+// are there as they are now, so of the audit log only what is neither counts. That somebody
+// has looked at the password is an operation too, but the log knows how it ended for them.
+func (q *Queries) ListInstanceActivity(ctx context.Context, arg ListInstanceActivityParams) ([]ListInstanceActivityRow, error) {
+	rows, err := q.db.Query(ctx, listInstanceActivity, arg.InstanceID, arg.Skip, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListInstanceActivityRow{}
+	for rows.Next() {
+		var i ListInstanceActivityRow
+		if err := rows.Scan(
+			&i.Type,
+			&i.ID,
+			&i.At,
+			&i.Action,
+			&i.Status,
+			&i.Details,
+			&i.IsFromGit,
+			&i.ActorEmail,
+			&i.ActorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

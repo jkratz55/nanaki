@@ -26,7 +26,6 @@ func TestOperationsHandler_CreateOperation(t *testing.T) {
 	r := start(t)
 	recordSome(t, r)
 	r.execute(t, `UPDATE clusters SET connected = true`)
-	const ada = "ada@example.com"
 	created := operate(t, r, ada, "a", object{"kind": "flush", "params": object{"db": 3}, "confirmName": "a"})
 	assert.Equal(t, apigen.OperationStatus("queued"), created.Status)
 	assert.Equal(t, apigen.OperationKind("flush"), created.Kind)

@@ -49,11 +49,26 @@ func NewAuthenticator(
 }
 
 // Authenticate returns the caller, or ErrUnauthenticated. Any other error means that
-// the answer is not known. Long-lived requests call it again now and then, because
-// access can end at any time.
+// the answer is not known.
 //
 // An access token takes precedence over a session, even if it is not valid.
 func (a *Authenticator) Authenticate(ctx context.Context, request *http.Request) (Caller, error) {
+	return a.identify(ctx, request, a.sessions.find)
+}
+
+// Recheck is Authenticate for a request that takes long, during which access can end or
+// change. It does not count as a use of the session. Otherwise, a page that somebody has
+// left open would keep them signed in.
+func (a *Authenticator) Recheck(ctx context.Context, request *http.Request) (Caller, error) {
+	return a.identify(ctx, request, func(ctx context.Context, token string) (Caller, error) {
+		caller, _, err := a.sessions.look(ctx, token)
+		return caller, err
+	})
+}
+
+func (a *Authenticator) identify(
+	ctx context.Context, request *http.Request, find func(ctx context.Context, token string) (Caller, error),
+) (Caller, error) {
 	if token, found := bearerToken(request); found {
 		return a.authenticateBearer(ctx, token)
 	}
@@ -61,7 +76,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, request *http.Request)
 	if err != nil || cookie.Value == "" {
 		return Caller{}, ErrUnauthenticated
 	}
-	return a.sessions.find(ctx, cookie.Value)
+	return find(ctx, cookie.Value)
 }
 
 func bearerToken(request *http.Request) (token string, found bool) {

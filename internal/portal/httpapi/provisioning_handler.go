@@ -116,9 +116,7 @@ func (h *provisioningHandler) UpdateInstance(
 	if err != nil {
 		return nil, err
 	}
-	wanted := intent{
-		permission: authz.InstanceUpdate, resource: resourceOf(row.Instance), action: "instance.update", target: targetOf(row.Instance),
-	}
+	wanted := onInstance(row.Instance, authz.InstanceUpdate, "instance.update")
 	by, err := h.access.toChange(ctx, wanted)
 	if err != nil {
 		return nil, err
@@ -146,10 +144,6 @@ func (h *provisioningHandler) UpdateInstance(
 	return apigen.UpdateInstance202JSONResponse(change), nil
 }
 
-func targetOf(instance dbgen.Instance) audit.Target {
-	return audit.Target{Type: "instance", ID: instance.ID, Name: instance.Name}
-}
-
 // newOwner returns the team that an instance is to be given to, if there is one.
 func newOwner(instance dbgen.Instance, body apigen.UpdateInstanceRequest) (authz.Resource, bool) {
 	if body.TeamID == nil || body.TeamID.String() == orZero(instance.TeamID) {
@@ -166,9 +160,7 @@ func (h *provisioningHandler) DeleteInstance(
 	if err != nil {
 		return nil, err
 	}
-	by, err := h.access.toChange(ctx, intent{
-		permission: authz.InstanceDelete, resource: resourceOf(row.Instance), action: "instance.delete", target: targetOf(row.Instance),
-	})
+	by, err := h.access.toChange(ctx, onInstance(row.Instance, authz.InstanceDelete, "instance.delete"))
 	if err != nil {
 		return nil, err
 	}
@@ -193,10 +185,7 @@ func (h *provisioningHandler) AssignInstance(
 	if err != nil {
 		return nil, err
 	}
-	by, err := h.access.toChange(ctx, intent{
-		permission: authz.InstanceAssignTeam, resource: resourceOf(row.Instance), action: string(authz.InstanceAssignTeam),
-		target: targetOf(row.Instance),
-	})
+	by, err := h.access.toChange(ctx, onInstance(row.Instance, authz.InstanceAssignTeam, string(authz.InstanceAssignTeam)))
 	if err != nil {
 		return nil, err
 	}

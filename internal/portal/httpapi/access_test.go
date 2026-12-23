@@ -22,6 +22,16 @@ func TestAccess_WithoutCaller(t *testing.T) {
 	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
+// Whoever looks for an instance in the audit log also finds what was refused.
+func TestAccess_ToChange_RefusalNamesTheInstance(t *testing.T) {
+	r := start(t)
+	cluster, _, team := recordSome(t, r)
+	id := r.instance(t, "a").ID.String()
+	r.refused(t, ada, http.MethodPut, "/instances/"+id+"/assignment", object{"teamId": nil}, http.StatusForbidden)
+	assert.Equal(t, []string{id + " " + cluster + " " + team + " a"}, r.query(t, `SELECT
+		instance_id || ' ' || cluster_id || ' ' || team_id || ' ' || target_name FROM audit_log WHERE outcome = 'denied'`))
+}
+
 func TestAccess_ToChange_IsAudited(t *testing.T) {
 	r := start(t)
 	team := r.create(t, "/teams", object{"slug": "payments", "name": "Payments"})

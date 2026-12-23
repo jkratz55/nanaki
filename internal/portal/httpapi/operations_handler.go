@@ -35,9 +35,7 @@ func (h *operationsHandler) CreateOperation(
 		return nil, err
 	}
 	kind := engine.Operation(request.Body.Kind)
-	wanted := intent{
-		permission: authz.InstanceOperate, resource: resourceOf(row.Instance), action: "operation." + string(kind), target: targetOf(row.Instance),
-	}
+	wanted := onInstance(row.Instance, authz.InstanceOperate, "operation."+string(kind))
 	if kind == engine.OperationRotateCredentials {
 		wanted.permission = authz.InstanceRotateCredentials
 	}

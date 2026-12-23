@@ -766,14 +766,21 @@ type ActiveOperation struct {
 
 // Activity defines model for Activity.
 type Activity struct {
+	// Actor For a change made in the fleet repository, the e-mail is empty and the name is Git
 	Actor struct {
 		Email string `json:"email"`
 		Name  string `json:"name"`
 	} `json:"actor"`
-	At  time.Time `json:"at"`
+
+	// At When it was requested
+	At time.Time `json:"at"`
+
+	// Ref Names the change request, the operation or the entry of the audit log
 	Ref struct {
 		ID openapi_types.UUID `json:"id"`
 	} `json:"ref"`
+
+	// Summary What was requested and how it stands
 	Summary string       `json:"summary"`
 	Type    ActivityType `json:"type"`
 }
@@ -1374,15 +1381,11 @@ type DiagnosticResult struct {
 
 // DragonflyLicense defines model for DragonflyLicense.
 type DragonflyLicense struct {
-	Enforced  bool `json:"enforced"`
-	Instances []struct {
-		Cluster string             `json:"cluster"`
-		ID      openapi_types.UUID `json:"id"`
-		Managed bool               `json:"managed"`
-		Name    string             `json:"name"`
-		Vcpus   int                `json:"vcpus"`
-		Version string             `json:"version"`
-	} `json:"instances"`
+	// Enforced Whether changes that exceed the limit are refused
+	Enforced bool `json:"enforced"`
+
+	// Instances Those whose version the licence limits, the largest first
+	Instances []LicensedInstance `json:"instances"`
 
 	// Limit 0 when usage is not tracked
 	Limit int `json:"limit"`
@@ -2006,6 +2009,16 @@ type LatencyDiagnostic struct {
 	Pod *string `json:"pod"`
 }
 
+// LicensedInstance defines model for LicensedInstance.
+type LicensedInstance struct {
+	Cluster string             `json:"cluster"`
+	ID      openapi_types.UUID `json:"id"`
+	Managed bool               `json:"managed"`
+	Name    string             `json:"name"`
+	Vcpus   int                `json:"vcpus"`
+	Version string             `json:"version"`
+}
+
 // LogsDiagnostic defines model for LogsDiagnostic.
 type LogsDiagnostic struct {
 	CollectedAt time.Time `json:"collectedAt"`
@@ -2537,8 +2550,12 @@ type ListAuditEntriesParams struct {
 	InstanceID *openapi_types.UUID `form:"instanceId,omitempty" json:"instanceId,omitempty"`
 	TeamID     *openapi_types.UUID `form:"teamId,omitempty" json:"teamId,omitempty"`
 	Outcome    *AuditOutcome       `form:"outcome,omitempty" json:"outcome,omitempty"`
-	From       *time.Time          `form:"from,omitempty" json:"from,omitempty"`
-	To         *time.Time          `form:"to,omitempty" json:"to,omitempty"`
+
+	// From Inclusive
+	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Exclusive
+	To *time.Time `form:"to,omitempty" json:"to,omitempty"`
 }
 
 // ListClustersParams defines parameters for ListClusters.
