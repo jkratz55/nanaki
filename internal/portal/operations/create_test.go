@@ -1,6 +1,7 @@
 package operations
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,29 @@ func TestCreate(t *testing.T) {
 	flush, err := f.create(t, f.sessions, Request{Kind: engine.OperationFlush, ConfirmName: "sessions"})
 	require.NoError(t, err)
 	assert.Equal(t, 2*time.Minute, flush.Deadline.Sub(flush.CreatedAt))
+}
+
+func TestCreate_Diagnostic(t *testing.T) {
+	f := newFixture(t)
+	slowlog := Params{Diagnostic: engine.DiagnosticSlowlog, DiagnosticParams: engine.DiagnosticParams{Count: new(5)}}
+	for range 2 { // They change nothing, so there may be several.
+		operation, err := f.create(t, f.orders, Request{Kind: engine.OperationDiagnostic, Params: slowlog})
+		require.NoError(t, err)
+		assert.Equal(t, 30*time.Second, operation.Deadline.Sub(operation.CreatedAt))
+		assert.JSONEq(t, `{"diagnostic": "slowlog", "count": 5}`, string(operation.Params))
+	}
+	f.restart(t, f.orders)
+	assert.Contains(t, strings.Join(f.audited(t), "\n"), `"diagnostic": "slowlog"`)
+
+	for diagnostic, want := range map[engine.Diagnostic]problem.Code{
+		"": problem.CodeInvalid, "exec": problem.CodeNoSuchDiagnostic, engine.DiagnosticLogs: problem.CodeInvalid,
+	} {
+		_, err := f.create(t, f.orders, Request{Kind: engine.OperationDiagnostic, Params: Params{Diagnostic: diagnostic}})
+		requireProblem(t, want, err)
+	}
+	f.execute(t, `UPDATE instances SET engine = 'dragonfly' WHERE id = $1`, f.orders)
+	_, err := f.create(t, f.orders, Request{Kind: engine.OperationDiagnostic, Params: Params{Diagnostic: engine.DiagnosticSentinel}})
+	requireProblem(t, problem.CodeNoSuchDiagnostic, err)
 }
 
 func TestCreate_OneChangeAtATime(t *testing.T) {
@@ -69,7 +93,7 @@ func TestCreate_NeedsAnInstanceInAConnectedCluster(t *testing.T) {
 
 func TestCreate_OnlyWhatIsPossible(t *testing.T) {
 	f := newFixture(t)
-	for _, kind := range []engine.Operation{engine.OperationDiagnostic, engine.OperationRotateCredentials, engine.OperationRevealCredentials, "", "x"} {
+	for _, kind := range []engine.Operation{engine.OperationRotateCredentials, engine.OperationRevealCredentials, "", "x"} {
 		_, err := f.create(t, f.orders, Request{Kind: kind, ConfirmName: "orders"})
 		requireProblem(t, problem.CodeInvalid, err)
 	}

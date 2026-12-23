@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"errors"
-	"net"
 	"strconv"
 	"testing"
 	"time"
@@ -21,30 +20,10 @@ import (
 	"github.com/jkratz55/nanaki/internal/testutil/enginetest"
 )
 
-type fakeResolver struct {
-	access access.Access
-	err    error
-}
-
-func (r *fakeResolver) Resolve(context.Context, *agentpb.Instance) (access.Access, error) {
-	return r.access, r.err
-}
-
 // newTestFlusher returns a flusher for an instance whose master has the address.
 func newTestFlusher(t *testing.T, address string, passwords ...string) *flusher {
 	t.Helper()
-	host, port, err := net.SplitHostPort(address)
-	require.NoError(t, err)
-	number, err := strconv.Atoi(port)
-	require.NoError(t, err)
-	master := access.PodTarget{Name: "orders-redis-ha-server-1", IP: host, Ordinal: 1}
-	target := access.Access{Kind: agentpb.ResourceKind_RESOURCE_KIND_REDIS_INSTANCE, Port: number, Pods: []access.PodTarget{master}}
-	if len(passwords) > 0 {
-		target.Password = secret.New(passwords[0])
-	}
-	f := newFlusher(&fakeResolver{access: target})
-	f.askRoles = func(context.Context, access.Access, time.Duration) access.Roles { return access.Roles{Master: &master} }
-	return f
+	return &flusher{servers: newTestServers(t, address, passwords...)}
 }
 
 // executeFlush runs a command that empties a database, or all of them.
@@ -105,14 +84,14 @@ func TestFlusher_Execute_EmptiesOnlyWhatItShould(t *testing.T) {
 
 			result, err := executeFlush(t, f, new(int32(3)))
 			require.NoError(t, err)
-			assert.Equal(t, map[string]any{"masterPod": "orders-redis-ha-server-1", "db": int32(3), "keysBefore": int64(3)}, result)
+			assert.Equal(t, map[string]any{"masterPod": testMaster, "db": int32(3), "keysBefore": int64(3)}, result)
 			assert.Equal(t, [2]int64{2, 0}, count())
 			assert.Equal(t, agentpb.CommandResult_STATUS_SUCCEEDED, newResult(result, nil, false).GetStatus(), "it can be sent")
 
 			count = fill(t, address, password)
 			result, err = executeFlush(t, f, nil)
 			require.NoError(t, err)
-			assert.Equal(t, map[string]any{"masterPod": "orders-redis-ha-server-1", "db": nil, "keysBefore": int64(5)}, result)
+			assert.Equal(t, map[string]any{"masterPod": testMaster, "db": nil, "keysBefore": int64(5)}, result)
 			assert.Equal(t, [2]int64{0, 0}, count())
 		})
 	}
@@ -171,14 +150,4 @@ func TestFlusher_Execute_NeedsAMasterAndAPassword(t *testing.T) {
 	f.resolver = &fakeResolver{err: apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "orders", nil)}
 	_, err = executeFlush(t, f, nil)
 	assert.Equal(t, agentpb.CommandResult_ERROR_CODE_KUBERNETES_ERROR, codeOf(t, err))
-}
-
-func TestFlusher_FindMaster_BelievesTheDragonflyOperator(t *testing.T) {
-	f := newFlusher(nil)
-	target := access.Access{Kind: agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY, Pods: []access.PodTarget{
-		{Name: "sessions-0", Role: agentpb.Role_ROLE_REPLICA}, {Name: "sessions-1", Role: agentpb.Role_ROLE_MASTER},
-	}}
-	assert.Equal(t, "sessions-1", f.findMaster(t.Context(), target).Name)
-	target.Pods = target.Pods[:1]
-	assert.Nil(t, f.findMaster(t.Context(), target))
 }

@@ -23,6 +23,7 @@ const (
 	CodeManifestDrift        Code = "manifest_drift"
 	CodeNotManaged           Code = "not_managed"
 	CodeConfirmationMismatch Code = "confirmation_mismatch"
+	CodeNoSuchDiagnostic     Code = "diagnostic_not_supported"
 	CodeLicenceExceeded      Code = "dragonfly_vcpu_limit_exceeded"
 	CodePreconditionRequired Code = "precondition_required"
 	CodePreconditionFailed   Code = "precondition_failed"

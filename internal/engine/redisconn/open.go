@@ -57,6 +57,7 @@ func newClient(options Options, password secret.Value) *redis.Client {
 		ContextTimeoutEnabled: true,
 		PoolSize:              1,
 		MaxRetries:            -1, // The caller decides whether to try again.
+		DialerRetries:         1,  // By default there are five attempts, each with the full timeout.
 		DisableIdentity:       true,
 		MaintNotificationsConfig: &maintnotifications.Config{
 			Mode: maintnotifications.ModeDisabled,

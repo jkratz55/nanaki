@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -98,7 +99,7 @@ func newTestDispatcher(t *testing.T, instances ...string) *testDispatcher {
 	d.Dispatcher = New(config.CommandsConfig{Concurrency: 1, ResultCacheSize: 10, ResultCacheMaxBytes: 1000}, Dependencies{
 		Inventory: inventory, Outbox: d.outbox, Metrics: prometheus.NewRegistry(), Logger: zap.NewNop(),
 	})
-	d.restarter, d.flusher = d.executor, d.executor
+	d.restarter, d.flusher, d.diagnoser = d.executor, d.executor, d.executor
 	ctx, stop := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() {
@@ -188,6 +189,13 @@ func TestDispatcher_Run_ExplainsFailures(t *testing.T) {
 }
 
 // The Portal sends a command again if it is not sure that it has arrived.
+func TestNewResult_KeepsWhatIsTooLargeFromEndingTheConnection(t *testing.T) {
+	result := newResult(map[string]any{"name": strings.Repeat("x", maxResultBytes)}, nil, false)
+	assert.Equal(t, agentpb.CommandResult_STATUS_FAILED, result.GetStatus())
+	assert.Contains(t, result.GetErrorMessage(), "too large")
+	assert.Nil(t, result.GetResult())
+}
+
 func TestDispatcher_Handle_RunsNoCommandTwice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newTestDispatcher(t, "orders")

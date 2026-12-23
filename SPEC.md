@@ -1960,7 +1960,7 @@ After a successful `Failover`, the old master is an outdated **non-master** pod,
 
 #### 8.7.3 Building the snapshot
 
-`internal/engine/sentinel` and `internal/engine/redisconn` provide the engine access:
+`internal/engine/sentinel` and `internal/engine/redisconn` provide the engine access. A connection is attempted once within the given timeout (go-redis makes five attempts by default, each with the full timeout, so a pod on a lost node would take 25 s to give up on instead of 5):
 
 - **StatefulSet and pods** are read from the API server and not from the cache, in the same reconcile, after step 12 has applied the StatefulSet. A cached copy could still be the one from before the change, in which generation and observed generation agree and no pod is outdated.
 - **Pods**: list pods with labels `nanaki.jkratz55.github.io/instance=<name>`, `nanaki.jkratz55.github.io/component=redis`. Ordinal from the pod name suffix.
@@ -2948,7 +2948,7 @@ Cross-cutting rules:
 - **Idempotency.** The Dispatcher keeps an LRU of finished command IDs with their results, bounded both by count (`resultCacheSize`) and by total size (`resultCacheMaxBytes`, 16 MiB; a single `logs` result can be 256 KiB). When an entry is evicted for size only its result body is dropped: the ID and final status are kept, so a redelivery is still recognised and answered with the status and `error_message = "result no longer cached"`. A redelivered command ID returns the cached result without re-executing. A command ID that is currently running is acknowledged again and otherwise ignored.
 - **Mutual exclusion.** At most one mutating command (`restart`, `flush`, `rotate_credentials`) runs per instance. A second one is rejected with `REJECTED / BUSY`. Diagnostics and reveal are not serialised.
 - **Not found.** If the target does not exist (by kind, namespace, name **and** uid): `REJECTED / NOT_FOUND`.
-- **Results** are JSON objects carried as `google.protobuf.Struct`. Shapes are specified per command below and mirrored as TypeScript types generated from the OpenAPI document (§14.6).
+- **Results** are JSON objects carried as `google.protobuf.Struct`. Shapes are specified per command below and mirrored as TypeScript types generated from the OpenAPI document (§14.6). The tests validate the results of real servers against that document. A result above 3 MiB is `FAILED / INTERNAL` instead of being sent: a message above the limit of 4 MiB (§12) would end the connection, and clients can influence the size, for example with a long client name.
 
 #### 11.8.1 `restart`
 
@@ -2974,21 +2974,23 @@ Result: `{"masterPod": "...", "db": null | n, "keysBefore": 123456}`.
 
 #### 11.8.3 `diagnostic`
 
-Each kind returns `{"kind": "<kind>", "collectedAt": "...", "pod": "<target pod or null>", "data": <kind-specific>}`. Unless stated, the command runs on the master; the optional `pod` parameter selects another engine pod.
+Each kind returns `{"kind": "<kind>", "collectedAt": "...", "pod": "<target pod or null>", "data": <kind-specific>}`. Unless stated, the command runs on the master; the optional `pod` parameter selects another engine pod, which works without a master too. `sentinel`, `ping` and `events` concern the whole instance and take no `pod`; `pod` in the result of `sentinel` is the one whose Sentinel has answered. A pod that does not belong to the instance, a proxy where a server is needed, and a parameter that is unknown or out of range are `REJECTED / INVALID_ARGUMENT`; a kind that the engine does not have is `REJECTED / UNSUPPORTED`.
+
+Each kind is answered by one source: the server (all commands on a connection), the Sentinels, all pods (`ping`), the Kubernetes events, or a container's log. Results pass through JSON in the Agent, which replaces bytes that are not valid text (keys and arguments are arbitrary bytes, and Protobuf refuses them).
 
 | Kind | `data` shape |
 |---|---|
 | `info` | `{"sections": {"<section>": {"<key>": "<value>"}}, "raw": "<text>"}` |
-| `slowlog` | `{"length": n, "entries": [{"id", "timestamp", "durationMicros", "command": ["..."], "clientAddr", "clientName"}]}`. Command arguments longer than 128 bytes are truncated with a marker. **Credentials are redacted:** for entries whose command is `AUTH`, `HELLO`, `ACL`, `MIGRATE`, or `CONFIG SET` of a secret-bearing key (the patterns of the `config` row), every argument after the command name and subcommand is replaced with `[REDACTED]`. Recent Redis versions redact some of these themselves; Dragonfly and older unmanaged Redis may not. |
+| `slowlog` | `{"length": n, "entries": [{"id", "timestamp", "durationMicros", "command": ["..."], "clientAddr", "clientName"}]}`. Command arguments longer than 128 bytes are truncated with a marker. **Credentials are redacted:** for entries whose command is `AUTH`, `HELLO`, `ACL`, `MIGRATE`, or `CONFIG SET` of a secret-bearing key (the patterns of the `config` row), every argument after the command name and subcommand is replaced with `[REDACTED]`. Recent Redis versions redact some of these themselves; Dragonfly and older unmanaged Redis may not. Entries of commands that Redis' own modules have run have no `clientAddr`. |
 | `latency` | `{"latest": [{"event", "timestamp", "latestMs", "maxMs"}], "doctor": "<text>", "history": [{"timestamp", "ms"}] \| null}` |
-| `memory_stats` | `{"stats": {"<key>": <number or nested object>}}` (flat for Dragonfly) |
+| `memory_stats` | `{"stats": {"<key>": <number or nested object>}}` (flat for Dragonfly). RESP 2 carries fractions as text; they become numbers, except those JSON does not have (`nan`, `inf`). |
 | `memory_doctor` | `{"report": "<text>"}` |
 | `client_list` | `{"clients": [{"id", "addr", "name", "ageSeconds", "idleSeconds", "db", "cmd", "flags", ...}], "total": n}`. Parsed tolerantly as `key=value` pairs; at most 1000 entries returned, sorted by idle time ascending. |
 | `config` | `{"config": {"<key>": "<value>"}}` with secret-bearing keys removed: any key matching, case-insensitively, `requirepass`, `masterauth`, `masteruser`, `*pass*`, `*secret*`, `*auth*`, `*token*` or `*key-file-pass*` |
-| `sentinel` | `{"master": {...}, "replicas": [{...}], "sentinels": [{...}], "quorumOk": bool}`. Runs against the Sentinel of the first reachable pod. |
-| `ping` | `{"pods": [{"pod", "role", "reachable", "latencyMicros"}]}` |
-| `events` | `{"events": [{"type", "reason", "message", "object", "count", "firstSeen", "lastSeen"}]}`. Events are not cached by an informer; the executor lists them from the Kubernetes API on demand. It first builds the exact set of object UIDs that belong to the instance (the primary resource, its StatefulSet and Deployment, its pods, its PVCs, and for managed instances its `InstanceCredential` and `Certificate`), then lists the namespace's events and keeps only those whose `involvedObject.uid` is in that set. Filtering by name prefix is not allowed: in a shared namespace it would leak a sibling instance's events. |
-| `logs` | `{"pod", "container", "lines": ["..."], "truncated": bool}` from the Kubernetes API. The pod must be one of the instance's engine or proxy pods and the container must exist in that pod's spec (defaults in §6.11); otherwise `REJECTED / INVALID_ARGUMENT`. Total size capped at 256 KiB. |
+| `sentinel` | `{"master": {...}, "replicas": [{...}], "sentinels": [{...}], "quorumOk": bool}`. Runs against the Sentinel of the first reachable pod, each of which gets 5 seconds. `quorumOk` is the answer to `SENTINEL CKQUORUM`. A Sentinel that wants a password: `FAILED / AUTH_FAILED`. |
+| `ping` | `{"pods": [{"pod", "role", "reachable", "latencyMicros"}]}` for every engine pod, all asked at once with 5 seconds each. The time is that of a `PING` on a connection that exists already. A pod that does not run or does not answer is not reachable, has no role and no latency; that is not a failure of the diagnostic. |
+| `events` | `{"events": [{"type", "reason", "message", "object", "count", "firstSeen", "lastSeen"}]}`. Events are not cached by an informer; the executor lists them from the Kubernetes API on demand. It first builds the exact set of object UIDs that belong to the instance (the primary resource, its StatefulSet and Deployment, its pods, its PVCs, and for managed instances its `InstanceCredential` and `Certificate`), then lists the namespace's events and keeps only those whose `involvedObject.uid` is in that set. Filtering by name prefix is not allowed: in a shared namespace it would leak a sibling instance's events. The set also has the controllers of the pods, because only the ReplicaSet of the proxies says why it cannot create one. Whether a Dragonfly resource is managed is decided by Nanaki's instance label: for others, a `Certificate` of the derived name could be somebody else's. Kubernetes has two forms of events; `count`, `firstSeen` and `lastSeen` are taken from whichever fields are filled (`series`, `eventTime`). |
+| `logs` | `{"pod", "container", "lines": ["..."], "truncated": bool}` from the Kubernetes API. The pod must be one of the instance's engine or proxy pods and the container must exist in that pod's spec (defaults in §6.11); otherwise `REJECTED / INVALID_ARGUMENT`. Total size capped at 256 KiB, of which the end is kept: the API server's own limit would keep the oldest lines. `truncated` says that this has happened. A container that has not started, or has no previous run: `FAILED / KUBERNETES_ERROR` with the reason, as after 20 s without a log, which the API server fetches from the pod's node. |
 
 A reply of `unknown command` or `unknown subcommand` (`redisconn.IsUnsupported`) maps to `FAILED / UNSUPPORTED` (defence in depth; the Portal already filters by §6.11). Dragonfly 2.2.1 accepts `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `SLOWLOG`, `CLIENT LIST`, `CONFIG GET` and `MEMORY STATS` on its admin port; the tests of `engine/dragonfly` check this against a real server.
 
@@ -3046,8 +3048,10 @@ Cluster-wide when `watchNamespaces` is empty, otherwise a Role per namespace.
 | `nanaki.jkratz55.github.io` | `redisinstances`, `instancecredentials` | get, list, watch, patch | Inventory; restart and rotate annotations |
 | `dragonflydb.io` | `dragonflies` | get, list, watch, patch | Inventory; restart annotation; TLS reload marker |
 | `apps` | `statefulsets` | get, list, watch, patch | Inventory; restart of unmanaged redis-ha |
+| `apps` | `deployments` | get | `events` diagnostic (UID of the proxy's Deployment) |
 | `""` | `pods`, `services` | get, list, watch | Inventory |
 | `""` | `configmaps`, `events` | get, list | Sentinel group of a release; diagnostics |
+| `""` | `persistentvolumeclaims` | get | `events` diagnostic (UIDs of the pods' claims) |
 | `""` | `pods/log` | get | `logs` diagnostic |
 | `""` | `secrets` | get | Access resolver, reveal. **No** list or watch. |
 | `cert-manager.io` | `certificates` | get, list, watch | Certificate expiry, and noticing renewals without watching Secrets (§11.9) |
@@ -4398,7 +4402,7 @@ Package `internal/portal/operations`.
 4. Insert the row with `status = queued` and `deadline = now() + default` (§6.11). A unique-index violation on `operations_one_mutating_per_instance` → `409 operation_in_progress`.
 5. Write the audit row. `NOTIFY nanaki_ops` with the cluster ID.
 
-**Kinds that do not exist yet** (diagnostics until WP-51, rotation until WP-52) are refused with `422` on the field `kind`. A parameter that does not belong to the kind is refused too, rather than ignored.
+**Kinds that do not exist yet** (rotation until WP-52) are refused with `422` on the field `kind`. A parameter that does not belong to the kind of operation or diagnostic is refused too, rather than ignored. The rules for the parameters of diagnostics are in `internal/engine/diagnostic_params.go`, which the Portal and the Agent share.
 
 **Dispatch.** Each session of the hub hands out the operations of its own cluster, in the goroutine that also handles the Agent's messages. It looks for them when it begins, when `NOTIFY nanaki_ops` names its cluster (or none, after the listener was away), and every 2 seconds. In one statement (`ClaimOperations`) it locks the `clusters` row `FOR SHARE`, checks that its `connection_id` is still the present one, takes the 10 oldest `queued` operations before their deadline with `FOR UPDATE SKIP LOCKED`, and sets `status = 'dispatched'`, `dispatched_by`, `agent_session_id` and `dispatched_at`. If it finds 10 it looks again at once.
 

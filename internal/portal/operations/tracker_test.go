@@ -87,13 +87,11 @@ func (f *fixture) restart(t *testing.T, instance string) string {
 	return operation.ID
 }
 
-// diagnose creates a diagnostic, for which there is no request yet.
 func (f *fixture) diagnose(t *testing.T, instance string) string {
 	t.Helper()
-	id := naming.NewID()
-	f.execute(t, `INSERT INTO operations (id, instance_id, cluster_id, kind, status, deadline)
-		VALUES ($1, $2, $3, 'diagnostic', 'queued', now() + interval '1 minute')`, id, instance, f.cluster)
-	return id
+	operation, err := f.create(t, instance, Request{Kind: engine.OperationDiagnostic, Params: Params{Diagnostic: engine.DiagnosticInfo}})
+	require.NoError(t, err)
+	return operation.ID
 }
 
 func (f *fixture) claim(t *testing.T) (ids []string) {
@@ -428,4 +426,20 @@ func TestTracker_NewCommand_NeverFlushesMoreThanWasAskedFor(t *testing.T) {
 	assert.Nil(t, command(`{}`).GetFlush().Db)
 	assert.EqualValues(t, 0, *command(`{"db": 0}`).GetFlush().Db)
 	assert.Nil(t, command(`{"db": "three"}`).GetAction())
+}
+
+func TestTracker_NewCommand_Diagnostic(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.create(t, f.orders, Request{Kind: engine.OperationDiagnostic, Params: Params{
+		Diagnostic: engine.DiagnosticLogs, DiagnosticParams: engine.DiagnosticParams{Pod: "orders-server-1", TailLines: new(5), Previous: new(false)},
+	}})
+	require.NoError(t, err)
+	commands, err := f.Claim(t.Context(), f.cluster, f.connection)
+	require.NoError(t, err)
+	require.Len(t, commands, 1)
+	command := commands[0].GetDiagnostic()
+	assert.Equal(t, "logs", command.GetKind())
+	assert.Equal(t, "orders-server-1", command.GetPod())
+	assert.Equal(t, map[string]any{"tailLines": 5.0, "previous": false}, command.GetParams().AsMap())
+	assert.Nil(t, f.newCommand(dbgen.ClaimOperationsRow{Operation: dbgen.Operation{Kind: "diagnostic", Params: []byte(`{"count": "x"}`)}}).GetAction())
 }

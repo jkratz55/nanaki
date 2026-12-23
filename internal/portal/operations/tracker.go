@@ -93,6 +93,13 @@ func (t *Tracker) newCommand(row dbgen.ClaimOperationsRow) *agentpb.Command {
 			flush.Db = new(int32(*params.DB)) //nolint:gosec // It is at most 15.
 		}
 		command.Action = &agentpb.Command_Flush{Flush: flush}
+	case engine.OperationDiagnostic:
+		diagnostic, err := newDiagnosticCommand(row.Operation.Params)
+		if err != nil {
+			t.logger.Error("cannot read the parameters", logging.OperationID(row.Operation.ID), zap.Error(err))
+			return command
+		}
+		command.Action = &agentpb.Command_Diagnostic{Diagnostic: diagnostic}
 	default: // Others cannot be created yet.
 	}
 	return command

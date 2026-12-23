@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -62,6 +63,8 @@ func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engi
 	require.NoError(t, err)
 	live, err := client.New(cluster, client.Options{Scheme: inventory.NewScheme()})
 	require.NoError(t, err)
+	pods, err := corev1client.NewForConfig(cluster)
+	require.NoError(t, err)
 	servers := redirect{Resolver: access.NewResolver(live, instances.Cached(), "cluster.local")}
 	if engine != "" {
 		host, port, err := net.SplitHostPort(engine)
@@ -74,7 +77,7 @@ func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engi
 		Inventory: instances, Outbox: outbox, Resolver: servers, Metrics: registry, Logger: logger,
 	})
 	dispatcher := commands.New(settings.Commands, commands.Dependencies{
-		Inventory: instances, Outbox: outbox, Resolver: servers, Kubernetes: live, Metrics: registry, Logger: logger,
+		Inventory: instances, Outbox: outbox, Resolver: servers, Kubernetes: live, Pods: pods, Metrics: registry, Logger: logger,
 	})
 	portal := agentconfig.PortalConfig{Address: address, TokenFile: tokenFile}
 	connection := stream.NewClient(portal, &agentpb.Hello{ClusterName: clusterName, AgentVersion: "test"}, stream.Dependencies{

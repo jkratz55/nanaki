@@ -2,33 +2,22 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"net"
-	"slices"
 	"strconv"
-	"time"
 
-	"github.com/redis/go-redis/v9"
-
-	"github.com/jkratz55/nanaki/internal/agent/access"
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/engine/redisconn"
 )
 
-const (
-	maxDatabase = 15
-	// serverTimeout limits connecting to a server, and each command.
-	serverTimeout = 10 * time.Second
-)
+const maxDatabase = 15
 
 // flusher deletes all keys of an instance, or of one of its databases (SPEC §11.8.2).
 type flusher struct {
-	resolver Resolver
-	askRoles func(ctx context.Context, target access.Access, timeout time.Duration) access.Roles
+	servers
 }
 
 func newFlusher(resolver Resolver) *flusher {
-	return &flusher{resolver: resolver, askRoles: access.AskRoles}
+	return &flusher{servers: newServers(resolver)}
 }
 
 // execute implements executor.
@@ -37,12 +26,9 @@ func (f *flusher) execute(ctx context.Context, work work) (map[string]any, error
 	if database != nil && (*database < 0 || *database > maxDatabase) {
 		return nil, newRejection(agentpb.CommandResult_ERROR_CODE_INVALID_ARGUMENT, "The database must be from 0 to %d.", maxDatabase)
 	}
-	target, err := f.resolver.Resolve(ctx, work.instance)
-	if errors.Is(err, access.ErrNoPassword) {
-		return nil, newFailure(agentpb.CommandResult_ERROR_CODE_NO_CREDENTIALS, "The Secret with the instance's password cannot be found.")
-	}
+	target, err := f.resolve(ctx, work.instance)
 	if err != nil {
-		return nil, newKubernetesFailure(err)
+		return nil, err
 	}
 	master := f.findMaster(ctx, target)
 	if master == nil {
@@ -58,19 +44,6 @@ func (f *flusher) execute(ctx context.Context, work work) (map[string]any, error
 		result["db"] = *database
 	}
 	return result, nil
-}
-
-// findMaster returns the pod that is the master, or nil if that is not certain.
-func (f *flusher) findMaster(ctx context.Context, target access.Access) *access.PodTarget {
-	if target.Kind != agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY {
-		return f.askRoles(ctx, target, serverTimeout).Master
-	}
-	// The operator labels the master, and the server refuses if it is a replica.
-	i := slices.IndexFunc(target.Pods, func(pod access.PodTarget) bool { return pod.Role == agentpb.Role_ROLE_MASTER })
-	if i < 0 {
-		return nil
-	}
-	return &target.Pods[i]
 }
 
 // flush empties a database, or all of them if there is none given, and returns how many keys
@@ -98,22 +71,4 @@ func flush(ctx context.Context, options redisconn.Options, database *int32) (key
 		return 0, err
 	}
 	return info.Keys(), server.FlushAllAsync(ctx).Err()
-}
-
-// explainServer says what the error of a Redis or Dragonfly server means.
-func explainServer(err error) *failure {
-	switch {
-	case redisconn.IsUnsupported(err):
-		return newFailure(agentpb.CommandResult_ERROR_CODE_COMMAND_DISABLED, "The instance has this command disabled.")
-	case redisconn.IsInvalidDatabase(err):
-		return newFailure(agentpb.CommandResult_ERROR_CODE_INVALID_ARGUMENT, "The instance does not have this database.")
-	case redisconn.IsReadOnly(err):
-		return newFailure(agentpb.CommandResult_ERROR_CODE_NO_MASTER, "The master has just changed. Try again.")
-	case redisconn.IsAuthError(err):
-		return newFailure(agentpb.CommandResult_ERROR_CODE_AUTH_FAILED, "The instance does not accept the password in its Secret.")
-	}
-	if reply, ok := errors.AsType[redis.Error](err); ok {
-		return newFailure(agentpb.CommandResult_ERROR_CODE_INTERNAL, "The instance has refused: %v", reply)
-	}
-	return newFailure(agentpb.CommandResult_ERROR_CODE_ENGINE_UNREACHABLE, "The instance does not answer: %v", err)
 }

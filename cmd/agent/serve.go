@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"go.uber.org/zap"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/internal/agent/access"
@@ -49,12 +50,16 @@ func serve(
 	if err != nil {
 		return err
 	}
+	clientset, err := corev1client.NewForConfig(cluster.config)
+	if err != nil {
+		return err
+	}
 	resolver := access.NewResolver(live, instances.Cached(), settings.ClusterDomain)
 	samples := sampler.New(settings.Sampler, sampler.Dependencies{
 		Inventory: instances, Outbox: outbox, Resolver: resolver, Metrics: registry, Logger: logger,
 	})
 	dispatcher := commands.New(settings.Commands, commands.Dependencies{
-		Inventory: instances, Outbox: outbox, Resolver: resolver, Kubernetes: live, Metrics: registry, Logger: logger,
+		Inventory: instances, Outbox: outbox, Resolver: resolver, Kubernetes: live, Pods: clientset, Metrics: registry, Logger: logger,
 	})
 	portal := stream.NewClient(settings.Portal, newHello(settings, cluster.capabilities), stream.Dependencies{
 		Outbox: outbox, Inventory: instances, Sampler: samples, Commands: dispatcher, Metrics: registry, Logger: logger,

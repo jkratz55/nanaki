@@ -1,6 +1,7 @@
 package sentinel
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -46,6 +47,14 @@ func TestConnection_WorksWithRealSentinels(t *testing.T) {
 	assert.Len(t, view.Servers, 3)
 	assert.True(t, view.Servers[1].LinkUp)
 
+	description, err := sentinel(1).Describe(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, set.Announced[0], description.Master["ip"])
+	assert.Len(t, description.Replicas, 2)
+	assert.Len(t, description.Sentinels, 2)
+	assert.True(t, description.HasQuorum)
+	assert.NotContains(t, fmt.Sprint(description), set.Password)
+
 	limits := FailoverLimits{PauseWrites: 15 * time.Second, CatchUp: 5 * time.Second, Failover: 30 * time.Second}
 	require.NoError(t, CoordinatedFailover(t.Context(), cluster, *view.Master, limits))
 	view = Observe(t.Context(), cluster)
@@ -72,4 +81,25 @@ func TestConnection_WorksWithRealSentinels(t *testing.T) {
 	require.NoError(t, sentinel(0).Reset(t.Context()))
 	settle()
 	assert.Equal(t, willing, Observe(t.Context(), cluster).Master.Ordinal)
+}
+
+func TestConnection_Describe_NoticesTheLossOfTheQuorum(t *testing.T) {
+	connection, err := Open(t.Context(), enginetest.StartSentinel(t, 2), "mymaster", 5*time.Second)
+	require.NoError(t, err)
+	defer func() { _ = connection.Close() }()
+	description, err := connection.Describe(t.Context())
+	require.NoError(t, err)
+	assert.False(t, description.HasQuorum)
+	assert.Empty(t, description.Sentinels)
+
+	connection.group = "another"
+	_, err = connection.Describe(t.Context())
+	assert.Error(t, err)
+}
+
+func TestOpen_TriesOnlyOnce(t *testing.T) {
+	began := time.Now()
+	_, err := Open(t.Context(), "192.0.2.1:26379", "mymaster", 300*time.Millisecond) // see TestOpen in redisconn
+	require.Error(t, err)
+	assert.Less(t, time.Since(began), 600*time.Millisecond)
 }

@@ -98,4 +98,10 @@ func TestOpen_AndEverythingElseWorksWithRedis(t *testing.T) {
 func TestOpen_GivesUpOnAServerThatIsNotThere(t *testing.T) {
 	_, err := Open(t.Context(), Options{Address: "127.0.0.1:1", Timeout: timeout})
 	assert.ErrorContains(t, err, "connect to 127.0.0.1:1")
+
+	// Nobody has this address, and most networks do not even say so (RFC 5737).
+	began := time.Now()
+	_, err = Open(t.Context(), Options{Address: "192.0.2.1:6379", Timeout: 300 * time.Millisecond})
+	require.Error(t, err)
+	assert.Less(t, time.Since(began), 600*time.Millisecond, "there is a single attempt")
 }

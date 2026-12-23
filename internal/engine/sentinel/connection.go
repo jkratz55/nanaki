@@ -33,6 +33,7 @@ func Open(ctx context.Context, address, group string, timeout time.Duration) (*C
 		ContextTimeoutEnabled: true,
 		PoolSize:              1,
 		MaxRetries:            -1,
+		DialerRetries:         1, // see redisconn.Open
 		DisableIdentity:       true,
 		MaintNotificationsConfig: &maintnotifications.Config{
 			Mode: maintnotifications.ModeDisabled,
@@ -115,6 +116,35 @@ func (c *Connection) Membership(ctx context.Context) (Membership, error) {
 		Master:      Address{Host: master["ip"], Port: master["port"]},
 		FailingOver: strings.Contains(master["flags"], "failover_in_progress"),
 	}, nil
+}
+
+// Description is everything a Sentinel knows about the group, by the names it uses.
+type Description struct {
+	Master    map[string]string
+	Replicas  []map[string]string
+	Sentinels []map[string]string // the others
+	HasQuorum bool                // enough Sentinels are there to carry out a failover
+}
+
+// Describe returns everything the Sentinel knows about the group.
+func (c *Connection) Describe(ctx context.Context) (Description, error) {
+	var description Description
+	var err error
+	if description.Master, err = c.client.Master(ctx, c.group).Result(); err != nil {
+		return description, fmt.Errorf("SENTINEL MASTER: %w", err)
+	}
+	if description.Replicas, err = c.client.Replicas(ctx, c.group).Result(); err != nil {
+		return description, fmt.Errorf("SENTINEL REPLICAS: %w", err)
+	}
+	if description.Sentinels, err = c.client.Sentinels(ctx, c.group).Result(); err != nil {
+		return description, fmt.Errorf("SENTINEL SENTINELS: %w", err)
+	}
+	err = c.client.CkQuorum(ctx, c.group).Err()
+	if err != nil && !redis.HasErrorPrefix(err, "NOQUORUM") {
+		return description, fmt.Errorf("SENTINEL CKQUORUM: %w", err)
+	}
+	description.HasQuorum = err == nil
+	return description, nil
 }
 
 // Reset makes the Sentinel forget every replica and Sentinel and discover them

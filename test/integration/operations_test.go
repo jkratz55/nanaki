@@ -2,6 +2,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -25,6 +28,8 @@ import (
 	"github.com/jkratz55/nanaki/internal/testutil/kubetest"
 )
 
+const password = "first-password"
+
 // operationsTest is an instance in a cluster on which a Portal carries out operations.
 type operationsTest struct {
 	store      *db.Store
@@ -37,7 +42,7 @@ type operationsTest struct {
 	address    string // of portal-1
 }
 
-func newOperationsTest(t *testing.T, password string) *operationsTest {
+func newOperationsTest(t *testing.T) *operationsTest {
 	t.Helper()
 	o := &operationsTest{store: dbtest.NewStore(t), cluster: kubetest.StartServer(t, "api/crds"), tokenFile: filepath.Join(t.TempDir(), "token")}
 	o.kube = kubetest.NewClient(t, o.cluster, inventory.NewScheme())
@@ -78,7 +83,6 @@ func (o *operationsTest) await(t *testing.T, id string, want operations.Status) 
 }
 
 func TestOperations_Flush(t *testing.T) {
-	const password = "first-password"
 	address := enginetest.StartRedis(t, "--requirepass", password)
 	server := func(database int) *redis.Client {
 		connection := redis.NewClient(&redis.Options{Addr: address, Password: password, DB: database})
@@ -88,7 +92,7 @@ func TestOperations_Flush(t *testing.T) {
 	for database := range 2 {
 		require.NoError(t, server(database).Set(t.Context(), "greeting", "hello", 0).Err())
 	}
-	o := newOperationsTest(t, password)
+	o := newOperationsTest(t)
 	startInventory(t, o.cluster, o.address, o.tokenFile, address, false)
 
 	id := o.create(t, operations.Request{Kind: engine.OperationFlush, Params: operations.Params{DB: new(1)}})
@@ -104,10 +108,45 @@ func TestOperations_Flush(t *testing.T) {
 	assert.Zero(t, server(0).DBSize(t.Context()).Val())
 }
 
+func TestOperations_Diagnostic(t *testing.T) {
+	o := newOperationsTest(t)
+	startInventory(t, o.cluster, o.address, o.tokenFile, enginetest.StartRedis(t, "--requirepass", password, "--slowlog-log-slower-than", "0"), false)
+	ask := func(params operations.Params) (result struct {
+		Kind string
+		Pod  *string
+		Data map[string]any
+	}) {
+		id := o.create(t, operations.Request{Kind: engine.OperationDiagnostic, Params: params})
+		require.NoError(t, json.Unmarshal(o.await(t, id, operations.StatusSucceeded).Result, &result))
+		return result
+	}
+	result := ask(operations.Params{Diagnostic: engine.DiagnosticSlowlog, DiagnosticParams: engine.DiagnosticParams{Count: new(3)}})
+	assert.Equal(t, "slowlog", result.Kind)
+	require.NotNil(t, result.Pod)
+	assert.Len(t, result.Data["entries"], 3)
+	assert.NotContains(t, fmt.Sprint(result.Data), password)
+
+	event := &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Namespace: o.instance.Namespace, Name: "event"},
+		InvolvedObject: corev1.ObjectReference{Namespace: o.instance.Namespace, Kind: "RedisInstance", Name: o.instance.Name, UID: o.instance.UID},
+		Reason:         "Tested", Message: "with a \x00 that PostgreSQL does not like", LastTimestamp: metav1.Now(),
+	}
+	require.NoError(t, o.kube.Create(t.Context(), event))
+	result = ask(operations.Params{Diagnostic: engine.DiagnosticEvents})
+	assert.Nil(t, result.Pod)
+	require.Len(t, result.Data["events"], 1)
+	assert.Contains(t, fmt.Sprint(result.Data), "with a \ufffd that")
+
+	id := o.create(t, operations.Request{Kind: engine.OperationDiagnostic, Params: operations.Params{
+		Diagnostic: engine.DiagnosticConfig, DiagnosticParams: engine.DiagnosticParams{Pod: "somebody-elses-server-0"},
+	}})
+	assert.Equal(t, "invalid_argument", *o.await(t, id, operations.StatusFailed).ErrorCode)
+}
+
 // The Agent finishes a command while it is connected to another replica than the one that
 // has sent it.
 func TestOperations_SurviveTheReplacementOfAPortal(t *testing.T) {
-	o := newOperationsTest(t, "first-password")
+	o := newOperationsTest(t)
 	startInventory(t, o.cluster, o.address, o.tokenFile, "", false)
 	id := o.create(t, operations.Request{Kind: engine.OperationRestart})
 	o.await(t, id, operations.StatusRunning)
@@ -134,7 +173,7 @@ func TestOperations_SurviveTheReplacementOfAPortal(t *testing.T) {
 
 // What another process of the Agent had begun has failed. It must not begin a second time.
 func TestOperations_FailWhenTheAgentRestarts(t *testing.T) {
-	o := newOperationsTest(t, "first-password")
+	o := newOperationsTest(t)
 	stopAgent := startInventory(t, o.cluster, o.address, o.tokenFile, "", false)
 	id := o.create(t, operations.Request{Kind: engine.OperationRestart})
 	o.await(t, id, operations.StatusRunning)

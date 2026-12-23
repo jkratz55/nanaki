@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -36,6 +37,9 @@ func newKubernetesFailure(err error) *failure {
 	}
 	if apierrors.IsNotFound(err) {
 		return newFailure(agentpb.CommandResult_ERROR_CODE_NOT_FOUND, "The instance does not exist any more.")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return newFailure(agentpb.CommandResult_ERROR_CODE_KUBERNETES_ERROR, "Kubernetes has not answered in time.")
 	}
 	return newFailure(agentpb.CommandResult_ERROR_CODE_KUBERNETES_ERROR, "Kubernetes has refused: %v", err)
 }

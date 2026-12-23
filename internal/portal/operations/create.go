@@ -22,11 +22,13 @@ import (
 var timeLimits = map[engine.Operation]time.Duration{
 	engine.OperationRestart: 30 * time.Minute,
 	engine.OperationFlush:   2 * time.Minute,
+
+	engine.OperationDiagnostic: 30 * time.Second,
 }
 
-// available are the kinds of operations that exist so far. Diagnostics come with WP-51, and
-// the operations on credentials with WP-52.
-var available = []engine.Operation{engine.OperationRestart, engine.OperationFlush}
+// available are the kinds of operations that exist so far. Those on credentials come with
+// WP-52.
+var available = []engine.Operation{engine.OperationRestart, engine.OperationFlush, engine.OperationDiagnostic}
 
 // Request is a request for an operation.
 type Request struct {
@@ -62,6 +64,9 @@ func Create(ctx context.Context, tx *db.Tx, by audit.Source, instanceID string, 
 	if request.Params.DB != nil {
 		details = append(details, audit.Value("db", *request.Params.DB))
 	}
+	if request.Kind == engine.OperationDiagnostic {
+		details = append(details, audit.Value("diagnostic", request.Params.Diagnostic))
+	}
 	entry := by.Entry("operation."+string(request.Kind), audit.Target{Type: "instance", ID: instance.ID, Name: instance.Name}, details...)
 	entry.InstanceID, entry.ClusterID = instance.ID, instance.ClusterID
 	if instance.TeamID != nil {
@@ -84,6 +89,11 @@ func check(ctx context.Context, queries *dbgen.Queries, row dbgen.GetInstanceRow
 	}
 	if !engine.SupportsOperation(engine.ResourceKind(instance.ResourceKind), instance.Managed, request.Kind) {
 		return nil, problem.Invalid(instancespec.FieldError{Field: "kind", Code: problem.FieldInvalid, Message: "is not possible for this instance"})
+	}
+	diagnostic := request.Params.Diagnostic
+	if request.Kind == engine.OperationDiagnostic && diagnostic != "" &&
+		!engine.SupportsDiagnostic(instancespec.Engine(instance.Engine), diagnostic) {
+		return nil, problem.New(problem.CodeNoSuchDiagnostic, "This diagnostic does not exist for this instance.")
 	}
 	params, err := request.Params.encode(request.Kind)
 	if err != nil {

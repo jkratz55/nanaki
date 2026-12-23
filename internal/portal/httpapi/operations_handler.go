@@ -66,8 +66,10 @@ func (h *operationsHandler) CreateOperation(
 
 func newOperationParams(given apigen.OperationParams) operations.Params {
 	return operations.Params{
-		DB: given.DB, Diagnostic: engine.Diagnostic(orZero(given.Diagnostic)), Pod: orZero(given.Pod), Count: given.Count,
-		Event: orZero(given.Event), Container: orZero(given.Container), TailLines: given.TailLines, Previous: given.Previous,
+		DB: given.DB, Diagnostic: engine.Diagnostic(orZero(given.Diagnostic)), DiagnosticParams: engine.DiagnosticParams{
+			Pod: orZero(given.Pod), Count: given.Count, Event: orZero(given.Event),
+			Container: orZero(given.Container), TailLines: given.TailLines, Previous: given.Previous,
+		},
 	}
 }
 

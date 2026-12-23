@@ -9,8 +9,10 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/internal/agent/access"
@@ -19,6 +21,10 @@ import (
 	"github.com/jkratz55/nanaki/internal/engine"
 	"github.com/jkratz55/nanaki/internal/logging"
 )
+
+// maxResultBytes keeps results well below the size of a message that would end the connection
+// to the Portal. Some of what clients of an instance send to it appears in results.
+const maxResultBytes = 3 << 20
 
 // Inventory knows the instances in the cluster.
 type Inventory interface {
@@ -43,6 +49,7 @@ type Dependencies struct {
 	Outbox     Outbox
 	Resolver   Resolver
 	Kubernetes client.Client // asks the API server and not a cache
+	Pods       corev1client.PodsGetter
 	Metrics    prometheus.Registerer
 	Logger     *zap.Logger
 }
@@ -87,6 +94,7 @@ type Dispatcher struct {
 	outbox    Outbox
 	restarter executor
 	flusher   executor
+	diagnoser executor
 	metrics   metrics
 	logger    *zap.Logger
 
@@ -104,7 +112,8 @@ func New(settings config.CommandsConfig, dependencies Dependencies) *Dispatcher 
 	return &Dispatcher{
 		inventory: dependencies.Inventory, outbox: dependencies.Outbox,
 		restarter: newRestarter(dependencies.Kubernetes), flusher: newFlusher(dependencies.Resolver),
-		metrics: newMetrics(dependencies.Metrics), logger: dependencies.Logger.Named("commands"),
+		diagnoser: newDiagnoser(dependencies.Resolver, dependencies.Kubernetes, dependencies.Pods),
+		metrics:   newMetrics(dependencies.Metrics), logger: dependencies.Logger.Named("commands"),
 		arrivals: make(chan *agentpb.Command), workers: make(chan struct{}, settings.Concurrency),
 		running: map[string]bool{}, changing: map[instanceKey]bool{},
 		results: newResultCache(settings.ResultCacheSize, settings.ResultCacheMaxBytes),
@@ -208,8 +217,8 @@ func (d *Dispatcher) typeOf(command *agentpb.Command) commandType {
 		return commandType{operation: engine.OperationRestart, executor: d.restarter, onlyWaits: true}
 	case *agentpb.Command_Flush:
 		return commandType{operation: engine.OperationFlush, executor: d.flusher}
-	case *agentpb.Command_Diagnostic: // comes with WP-51
-		return commandType{operation: engine.OperationDiagnostic}
+	case *agentpb.Command_Diagnostic:
+		return commandType{operation: engine.OperationDiagnostic, executor: d.diagnoser}
 	case *agentpb.Command_Reveal: // comes with WP-52
 		return commandType{operation: engine.OperationRevealCredentials}
 	case *agentpb.Command_Rotate: // comes with WP-52
@@ -296,10 +305,14 @@ func (d *Dispatcher) endChange(key instanceKey) {
 func newResult(content map[string]any, err error, isLate bool) *agentpb.CommandResult {
 	if err == nil {
 		encoded, invalid := structpb.NewStruct(content)
-		if invalid == nil {
+		switch {
+		case invalid != nil:
+			err = invalid // which would be a mistake in the executor
+		case proto.Size(encoded) > maxResultBytes:
+			err = newFailure(agentpb.CommandResult_ERROR_CODE_INTERNAL, "The result is too large for the Portal.")
+		default:
 			return &agentpb.CommandResult{Status: agentpb.CommandResult_STATUS_SUCCEEDED, Result: encoded}
 		}
-		err = invalid // which would be a mistake in the executor
 	}
 	failure := asFailure(err)
 	result := &agentpb.CommandResult{ErrorCode: failure.code, ErrorMessage: failure.message}

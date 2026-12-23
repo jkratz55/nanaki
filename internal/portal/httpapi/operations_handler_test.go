@@ -42,6 +42,17 @@ func TestOperationsHandler_CreateOperation(t *testing.T) {
 	assert.EqualValues(t, "operation_in_progress", r.refused(t, ada, http.MethodPost, mine, object{"kind": "restart"}, http.StatusConflict).Code)
 	assert.EqualValues(t, "confirmation_mismatch", r.refused(t, ada, http.MethodPost, mine, object{"kind": "flush"}, http.StatusUnprocessableEntity).Code)
 	r.refused(t, ada, http.MethodPost, mine, object{"kind": "diagnostic"}, http.StatusUnprocessableEntity)
+	diagnostic := operate(t, r, ada, "a", object{"kind": "diagnostic", "params": object{
+		"diagnostic": "logs", "pod": "a-server-0", "container": "sentinel", "tailLines": 5, "previous": true,
+	}})
+	assert.EqualValues(t, "logs", *diagnostic.Params.Diagnostic)
+	assert.Equal(t, "a-server-0", *diagnostic.Params.Pod)
+	assert.Equal(t, "sentinel", *diagnostic.Params.Container)
+	assert.Equal(t, 5, *diagnostic.Params.TailLines)
+	assert.True(t, *diagnostic.Params.Previous)
+	r.execute(t, `UPDATE instances SET engine = 'dragonfly' WHERE name = 'a'`)
+	assert.EqualValues(t, "diagnostic_not_supported", r.refused(t, ada, http.MethodPost, mine,
+		object{"kind": "diagnostic", "params": object{"diagnostic": "latency"}}, http.StatusUnprocessableEntity).Code)
 	r.refused(t, ada, http.MethodPost, mine, object{"kind": "rotate_credentials", "confirmName": "a"}, http.StatusUnprocessableEntity)
 	r.execute(t, `UPDATE clusters SET connected = false`)
 	assert.EqualValues(t, "cluster_offline", r.refused(t, administrator, http.MethodPost, others, object{"kind": "restart"}, http.StatusConflict).Code)

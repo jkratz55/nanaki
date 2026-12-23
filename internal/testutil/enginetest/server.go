@@ -25,6 +25,15 @@ func StartRedis(t *testing.T, arguments ...string) (address string) {
 	return endpoint(t, container, "6379/tcp")
 }
 
+// StartSentinel runs a Sentinel that knows no other, and returns its address. It watches a
+// server that is not there, in the group "mymaster".
+func StartSentinel(t *testing.T, quorum int) (address string) {
+	t.Helper()
+	script := fmt.Sprintf("printf 'port 26379\\nprotected-mode no\\nsentinel monitor mymaster 127.0.0.1 6379 %d\\n' > /data/sentinel.conf\n"+
+		"exec redis-sentinel /data/sentinel.conf", quorum)
+	return endpoint(t, start(t, redisImage, []string{"sh", "-c", script}, "26379/tcp"), "26379/tcp")
+}
+
 // StartDragonfly runs a Dragonfly server as the operator does, and returns the
 // address clients use and that of the admin port, which wants no password.
 func StartDragonfly(t *testing.T, password string) (clientAddress, adminAddress string) {
