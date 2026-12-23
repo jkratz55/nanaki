@@ -1,0 +1,57 @@
+{
+  "production": false,
+  "mergePolicy": "auto",
+  "networkPolicy": {
+    "enabled": true,
+    "monitoringNamespaces": ["monitoring"],
+    "nanakiNamespace": "nanaki-system",
+    "dragonflyOperatorNamespace": "dragonfly-operator-system"
+  },
+  "tls": {
+    "issuerKind": "ClusterIssuer",
+    "issuerName": "",
+    "issuerGroup": "cert-manager.io",
+    "duration": "8760h",
+    "renewBefore": "720h",
+    "clusterDomain": "cluster.local"
+  },
+  "keyVault": {
+    "vaultUrl": "",
+    "secretNamePrefix": "nanaki-",
+    "deletionPolicy": "Delete"
+  },
+  "scheduling": {},
+  "redis": {
+    "enabled": true,
+    "namespace": "redis",
+    "storageClassName": "managed-csi-premium",
+    "minMemoryMb": 256,
+    "maxMemoryMb": 65536,
+    "memoryStepMb": 256,
+    "allowedReplicas": [3, 5],
+    "defaultReplicas": 3,
+    "grafanaUrlTemplate": "",
+    "storageFactor": 2,
+    "maxMemoryPercent": 75,
+    "cpuRequestMillis": 500,
+    "cpuLimitMillis": null,
+    "proxyReplicas": 3
+  },
+  "dragonfly": {
+    "enabled": true,
+    "namespace": "dragonfly",
+    "storageClassName": "managed-csi-premium",
+    "minMemoryMb": 512,
+    "maxMemoryMb": 131072,
+    "memoryStepMb": 256,
+    "allowedReplicas": [1, 2, 3],
+    "defaultReplicas": 2,
+    "grafanaUrlTemplate": "",
+    "snapshotStorageFactor": 2,
+    "maxShards": 16,
+    "minMemoryPerShardMb": 512,
+    "tieringEnabled": false,
+    "tieringStorageClassName": "managed-csi-premium",
+    "maxTieringStorageGb": 1024
+  }
+}

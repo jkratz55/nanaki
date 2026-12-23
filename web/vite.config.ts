@@ -13,6 +13,11 @@ export default defineConfig({
     // The browser sees one origin, so the session cookie works as it does in production.
     proxy: { '/api': portal, '/auth': portal, '/webhooks': portal },
   },
+  optimizeDeps: {
+    // Those of the pages as well, which are loaded separately. Otherwise the server finds them
+    // when somebody opens a page for the first time, and reloads the application.
+    entries: ['index.html', 'src/**/*.{ts,tsx}', '!src/**/*.test.{ts,tsx}', '!src/test/**'],
+  },
   build: {
     // The Content-Security-Policy does not allow fonts in data: URLs (SPEC §13.15).
     assetsInlineLimit: 0,

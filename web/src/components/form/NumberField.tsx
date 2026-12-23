@@ -1,12 +1,11 @@
 import { useId } from 'react';
 import InputAdornment from '@mui/material/InputAdornment';
 import TextField from '@mui/material/TextField';
-import type { FieldPathByValue } from 'react-hook-form';
-import type { InstanceValues } from './instanceValues';
-import { useInstanceField } from './useInstanceField';
+import type { FieldPathByValue, FieldValues } from 'react-hook-form';
+import { useFormField } from './useFormField';
 
-interface NumberFieldProps {
-  name: FieldPathByValue<InstanceValues, number | null>;
+interface NumberFieldProps<Values extends FieldValues> {
+  name: FieldPathByValue<Values, number | null>;
   label: string;
   unit?: string;
   min?: number | undefined;
@@ -20,7 +19,7 @@ interface NumberFieldProps {
 }
 
 /** A number, or null while the field is empty. */
-export function NumberField({
+export function NumberField<Values extends FieldValues>({
   name,
   label,
   unit,
@@ -30,9 +29,9 @@ export function NumberField({
   fallback,
   helperText,
   isDisabled = false,
-}: NumberFieldProps) {
+}: NumberFieldProps<Values>) {
   const id = useId();
-  const { field, error } = useInstanceField(name);
+  const { field, error } = useFormField<number | null>(name);
   return (
     <TextField
       type="number"

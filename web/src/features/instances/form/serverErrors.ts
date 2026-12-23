@@ -1,13 +1,6 @@
 import type { FieldError } from '@/api/generated';
+import { toSentence, type AssignedErrors } from '@/components/form/assignErrors';
 import type { InstanceValues } from './instanceValues';
-
-/** What the Portal has found wrong. */
-export interface ServerErrors {
-  /** By the name of the field in the form. */
-  fields: ReadonlyMap<string, string>;
-  /** What belongs to no field of the form. */
-  others: readonly string[];
-}
 
 /** The names in the form of those fields that are called something else in requests. */
 const formFields: Record<string, string> = {
@@ -23,7 +16,7 @@ const configPrefix = 'config.';
 export function toServerErrors(
   problems: readonly FieldError[],
   values: InstanceValues,
-): ServerErrors {
+): AssignedErrors {
   const fields = new Map<string, string>();
   const others: string[] = [];
   for (const { field, message } of problems) {
@@ -57,9 +50,4 @@ function isBlank(name: string, values: InstanceValues): boolean {
     ]),
   ];
   return inputs.some(([field, value]) => field === name && value === '');
-}
-
-/** The Portal's messages continue the name of the field. */
-function toSentence(message: string): string {
-  return message.charAt(0).toUpperCase() + message.slice(1);
 }

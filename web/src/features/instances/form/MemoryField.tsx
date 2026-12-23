@@ -2,9 +2,10 @@ import Box from '@mui/material/Box';
 import Slider from '@mui/material/Slider';
 import Stack from '@mui/material/Stack';
 import type { EngineLimits } from '@/api/generated';
+import { NumberField } from '@/components/form/NumberField';
 import { formatMemory } from '@/lib/format';
 import { memoryRange, usualMemorySizes } from './formCatalog';
-import { NumberField } from './NumberField';
+import type { InstanceValues } from './instanceValues';
 import { useInstanceField } from './useInstanceField';
 
 interface MemoryFieldProps {
@@ -17,7 +18,7 @@ export function MemoryField({ limits }: MemoryFieldProps) {
   const { field } = useInstanceField('memoryMb');
   if (limits === undefined) {
     return (
-      <NumberField
+      <NumberField<InstanceValues>
         name="memoryMb"
         label="Memory per pod"
         unit="MiB"
@@ -57,7 +58,7 @@ export function MemoryField({ limits }: MemoryFieldProps) {
         />
       </Box>
       <Box sx={{ width: (theme) => theme.spacing(26) }}>
-        <NumberField
+        <NumberField<InstanceValues>
           name="memoryMb"
           label="Memory per pod"
           unit="MiB"

@@ -1,8 +1,8 @@
 import Typography from '@mui/material/Typography';
 import type { InstanceDetail } from '@/api/generated';
-import { KeyValueGrid } from '@/components/KeyValueGrid';
 import { engineNames } from '@/components/engineNames';
-import { FormSection } from '../form/FormSection';
+import { FormSection } from '@/components/form/FormSection';
+import { KeyValueGrid } from '@/components/KeyValueGrid';
 
 interface FixedFieldsProps {
   instance: InstanceDetail;

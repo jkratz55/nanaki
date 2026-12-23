@@ -12,8 +12,6 @@ export interface InstanceForm {
   before: InstanceValues | undefined;
   /** What the Portal makes of the request. */
   derived: DerivedSpec | null;
-  /** What the Portal has found wrong, by field of the form. */
-  serverErrors: ReadonlyMap<string, string>;
 }
 
 /** Provided by the forms for new and for existing instances. */

@@ -17,6 +17,9 @@ describe('StatusChip', () => {
     ['awaiting_approval', 'Warning', 'WarningIcon'],
     ['succeeded', 'Success', 'CheckCircleIcon'],
     ['timed_out', 'Error', 'ErrorIcon'],
+    ['disconnected', 'Error', 'ErrorIcon'],
+    ['denied', 'Warning', 'WarningIcon'],
+    ['revoked', 'Default', 'BlockIcon'],
   ])('shows %s in the colour %s with the icon %s', (status, colour, icon) => {
     const { container } = renderWithProviders(<StatusChip status={status} />);
     expect(container.querySelector('.MuiChip-root')?.className).toContain(`color${colour}`);

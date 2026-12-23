@@ -1,9 +1,8 @@
 import { useId, type ReactNode } from 'react';
 import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
-import type { FieldPathByValue } from 'react-hook-form';
-import type { InstanceValues } from './instanceValues';
-import { useInstanceField } from './useInstanceField';
+import type { FieldPathByValue, FieldValues } from 'react-hook-form';
+import { useFormField } from './useFormField';
 
 /** Something that can be chosen. */
 export interface Choice {
@@ -12,8 +11,8 @@ export interface Choice {
   isDisabled?: boolean;
 }
 
-interface ChoiceFieldProps {
-  name: FieldPathByValue<InstanceValues, string>;
+interface ChoiceFieldProps<Values extends FieldValues> {
+  name: FieldPathByValue<Values, string>;
   label: string;
   choices: readonly Choice[];
   /** Shown as long as nothing is wrong. */
@@ -24,16 +23,16 @@ interface ChoiceFieldProps {
 }
 
 /** Chooses one of several values. */
-export function ChoiceField({
+export function ChoiceField<Values extends FieldValues>({
   name,
   label,
   choices,
   helperText,
   isDisabled = false,
   onChoose,
-}: ChoiceFieldProps) {
+}: ChoiceFieldProps<Values>) {
   const id = useId();
-  const { field, error, choose } = useInstanceField(name);
+  const { field, error, choose } = useFormField<string>(name);
   return (
     <TextField
       select
@@ -50,6 +49,10 @@ export function ChoiceField({
       disabled={isDisabled}
       error={error !== undefined}
       helperText={error ?? helperText}
+      // Something like "None" is a choice too, and has to be readable below the label.
+      {...(choices.some(({ value }) => value === '') && {
+        slotProps: { inputLabel: { shrink: true }, select: { displayEmpty: true } },
+      })}
     >
       {choices.map((choice) => (
         <MenuItem key={choice.value} value={choice.value} disabled={choice.isDisabled ?? false}>

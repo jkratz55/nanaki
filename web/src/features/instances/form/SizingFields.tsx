@@ -1,9 +1,10 @@
 import type { Engine } from '@/api/generated';
+import { FormSection } from '@/components/form/FormSection';
+import { NumberField } from '@/components/form/NumberField';
 import { limitsOf } from './formCatalog';
-import { FormSection } from './FormSection';
 import { useInstanceForm } from './InstanceFormContext';
+import type { InstanceValues } from './instanceValues';
 import { MemoryField } from './MemoryField';
-import { NumberField } from './NumberField';
 import { ReplicasField } from './ReplicasField';
 import { VersionField } from './VersionField';
 
@@ -25,7 +26,7 @@ export function SizingFields({ engine }: SizingFieldsProps) {
       <MemoryField limits={limits} />
       <ReplicasField engine={engine} allowed={[...allowed].sort((a, b) => a - b)} />
       {engine === 'dragonfly' && (
-        <NumberField
+        <NumberField<InstanceValues>
           name="shards"
           label="Shards"
           min={1}

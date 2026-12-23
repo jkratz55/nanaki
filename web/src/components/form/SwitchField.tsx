@@ -3,12 +3,11 @@ import FormControl from '@mui/material/FormControl';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import FormHelperText from '@mui/material/FormHelperText';
 import Switch from '@mui/material/Switch';
-import type { FieldPathByValue } from 'react-hook-form';
-import type { InstanceValues } from './instanceValues';
-import { useInstanceField } from './useInstanceField';
+import type { FieldPathByValue, FieldValues } from 'react-hook-form';
+import { useFormField } from './useFormField';
 
-interface SwitchFieldProps {
-  name: FieldPathByValue<InstanceValues, boolean>;
+interface SwitchFieldProps<Values extends FieldValues> {
+  name: FieldPathByValue<Values, boolean>;
   label: string;
   /** Shown as long as nothing is wrong. */
   helperText: string;
@@ -16,9 +15,14 @@ interface SwitchFieldProps {
 }
 
 /** Something that is on or off. */
-export function SwitchField({ name, label, helperText, isDisabled = false }: SwitchFieldProps) {
+export function SwitchField<Values extends FieldValues>({
+  name,
+  label,
+  helperText,
+  isDisabled = false,
+}: SwitchFieldProps<Values>) {
   const id = useId();
-  const { field, error, choose } = useInstanceField(name);
+  const { field, error, choose } = useFormField<boolean>(name);
   return (
     <FormControl error={error !== undefined} disabled={isDisabled}>
       <FormControlLabel

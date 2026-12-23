@@ -5036,7 +5036,6 @@ web/src/
 │   ├── SignedInApp.tsx          Session, EventStream and AppShell: around every page but /signed-out
 │   ├── router.tsx               Route table, lazy route modules
 │   ├── AppShell.tsx             Top bar, navigation drawer, <Outlet/>; with Navigation.tsx, UserMenu.tsx, ...
-│   ├── ComingSoonPage.tsx       Stands in for pages that WP-61 to WP-64 add; goes away with the last of them
 │   ├── queryClient.ts           TanStack Query defaults
 │   ├── theme/                   theme.ts, palettes.ts, ColorModeToggle.tsx
 │   ├── session/                 SessionProvider.tsx, useSession.ts, RequireAdmin.tsx, login.ts, logout.ts,
@@ -5059,7 +5058,7 @@ web/src/
 │   │   │                        listView.ts (what the address says about the list)
 │   │   ├── form/                What provisioning and editing share: instanceValues.ts (the values, and the
 │   │   │                        requests made of them), instanceSchema.ts, fitValues.ts, serverErrors.ts,
-│   │   │                        useValidation.ts, useSubmission.ts, SizingFields.tsx, DurabilityFields.tsx,
+│   │   │                        useValidation.ts, SizingFields.tsx, DurabilityFields.tsx,
 │   │   │                        SecurityFields.tsx, OwnerFields.tsx, ConfigEditor.tsx, ...
 │   │   ├── provision/           ProvisionPage.tsx, ProvisionForm.tsx, EnginePicker.tsx, BasicsFields.tsx,
 │   │   │                        ProvisionSummary.tsx
@@ -5080,13 +5079,20 @@ web/src/
 │   ├── changes/                 ChangeRequestsPage.tsx, ChangeRequestPage.tsx, SpecDiff.tsx, ApprovalActions.tsx,
 │   │                            changesView.ts (what the address says about the list), changeSteps.ts,
 │   │                            ChangeDecision.tsx (approve or reject, for the instance's page)
-│   ├── teams/                   TeamsPage.tsx, TeamPage.tsx, AddMemberDialog.tsx
-│   └── admin/                   clusters/, environments/, versions/, costCenters/, configKeys/, users/,
-│                                audit/, fleetRepo/, license/
+│   ├── teams/                   TeamsPage.tsx, TeamPage.tsx, TeamDialog.tsx (create and edit), MembersCard.tsx,
+│   │                            {AddMember,ChangeRole,RemoveMember}Dialog.tsx
+│   └── admin/                   One folder per page: clusters/, versions/, costCenters/, configKeys/, users/,
+│       │                        audit/, fleetRepo/, license/, and
+│       └── environments/        EnvironmentsPage.tsx, NewEnvironmentPage.tsx, EnvironmentPage.tsx,
+│                                EnvironmentForm.tsx (both of them), JsonSettings.tsx, one component per group of
+│                                settings, settingsDocument.ts (the document of §6.12), environmentValues.ts (the
+│                                same as the form has it), environmentSchema.ts, defaultSettings.json
 ├── components/                  Shared presentational components (15.5)
-├── lib/                         format.ts, cron.ts, time.ts, addressParams.ts, useDebounced.ts, ...
-└── test/                        setup.ts, server.ts (MSW), handlers/, renderWithProviders.tsx, FakeEventSource.ts,
-                                 fixtures/
+│   └── form/                    The fields and dialogs of all forms (15.9)
+├── lib/                         format.ts, cron.ts, time.ts, addressParams.ts, useAddress.ts, useDialog.ts,
+│                                fieldRules.ts, changedFields.ts, personName.ts, ...
+└── test/                        setup.ts, server.ts (MSW), handlers/, renderWithProviders.tsx, record.ts (what a
+                                 form sends), FakeEventSource.ts, fixtures/
 ```
 
 The browser suite (§15.11) is next to it, in `web/e2e/`.
@@ -5167,7 +5173,7 @@ Every route except `/signed-out` requires a session. `SessionProvider` wraps tho
 | `/changes/:id` | Change request detail | team |
 | `/teams`, `/teams/:id` | Teams, team members | member |
 | `/admin/clusters`, `/admin/clusters/:id` | Clusters and tokens | admin |
-| `/admin/environments`, `/admin/environments/:id` | Environments | admin |
+| `/admin/environments`, `/admin/environments/new`, `/admin/environments/:id` | Environments. `new?cluster=<id>` begins with that cluster | admin |
 | `/admin/versions`, `/admin/cost-centers`, `/admin/config-keys`, `/admin/users` | Catalog and users | admin |
 | `/admin/audit` | Audit log | admin |
 | `/admin/fleet-repo` | GitOps status and indexer warnings | admin |
@@ -5182,7 +5188,7 @@ Navigation drawer (permanent ≥ `lg`, temporary below): **Instances**, **Change
 | Component | Purpose |
 |---|---|
 | `PageHeader` | Title, optional breadcrumbs, right-aligned actions |
-| `StatusChip` | Instance, change request and operation status (15.3) |
+| `StatusChip` | The status of anything: instances, change requests and operations (15.3), catalog entries, tokens, the connection of a cluster, and the outcome in the audit log |
 | `EngineIcon`, `EngineLabel` | Redis and Dragonfly marks with accessible names |
 | `ManagedBadge` | "Unmanaged" outlined chip with an explanatory tooltip |
 | `StaleBadge` | Shown when `stale` is true, which means the instance's cluster is not connected: "Cluster disconnected since <cluster.disconnectedAt>; showing last known state". It is never derived from `observedAt`, which legitimately grows old on a healthy, unchanging instance (§6.9) |
@@ -5191,6 +5197,8 @@ Navigation drawer (permanent ≥ `lg`, temporary below): **Instances**, **Change
 | `CopyButton` | Copies a text, for `CopyField`, `SecretField` and `CodeBlock` |
 | `ConfirmDialog` | Simple confirmation. It cannot be closed or confirmed twice while the action is running |
 | `TypedConfirmDialog` | Confirmation of something serious: the action button is enabled only when the user types the instance name |
+| `ConfirmRequestDialog` | One of the two around a single request. It closes when the request has succeeded, and stays open to say why it failed |
+| `FormDialog` | Creates or changes something with a form (15.9) |
 | `DetailCard` | A titled part of a detail page |
 | `KeyValueGrid` | Definition-list layout for detail cards |
 | `EnvironmentChip` | The environment's display name; production is filled and says "PROD" |
@@ -5203,6 +5211,8 @@ Navigation drawer (permanent ≥ `lg`, temporary below): **Instances**, **Change
 | `LoadingPage` | Fills the window until the session is known |
 | `CodeBlock` | Monospace block with copy, optional wrapping. Prose, such as what the doctors of Redis write, is wrapped from the start |
 | `DataTable` | Thin wrapper over the community `DataGrid` configured for server-side pagination and sorting. The grid must get the same `sortModel` object until the order changes: it goes to the first page for every new one, which would happen at every live update |
+| `PagedTable` | A `DataTable` with the page of a list that a query returns, its loading and its errors |
+| `PlainTable` | A short table that is there as a whole, such as the members of a team |
 | `TimeSeriesChart` | Wrapper over MUI X `LineChart` with shared axis formatting, null gaps and a common tooltip. An axis for bytes has its lines at powers of two, one for a number of things at whole numbers. A measurement without neighbours is a dot, because a line needs two points. Times are in UTC, like everywhere in the UI, and a range longer than a day has one label per day |
 | `useNotify` + `Notifier` | Snackbar queue for success and error toasts |
 
@@ -5319,19 +5329,20 @@ After confirmation, mutating dialogs switch to `OperationProgress`: status, prog
 #### 15.7.5 Teams
 
 - List of the caller's teams (all teams for admins) with member and instance counts; admins can create a team.
-- Team page: details, members table (name, e-mail, role, pending), add member by e-mail with role, change role, remove. Owners and admins see the controls.
+- Team page: details, members table (name, e-mail, role, pending), add member by e-mail with role, change role, remove. Owners and admins see the controls. Only admins edit the team itself. Whoever has never signed in has no name yet; the UI shows their e-mail address instead.
+- Whoever takes a role away from themselves is told what they lose. The add dialog refuses somebody who is in the team already, because the API would change their role (§14.8).
 
 #### 15.7.6 Administration
 
 Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-validated form):
 
-- **Clusters**: table with connection state (connected chip, last heartbeat, agent version, Kubernetes version, capabilities), instance counts. Detail: tokens table (description, created, last used, revoked) and "Create token", which shows the token once in a dialog with a copy button, the exact command for the Agent, `kubectl -n nanaki-system create secret generic nanaki-agent-token --from-literal=token=<token>` (namespace, Secret name and key are the `nanaki-cluster` chart's defaults, §19.3), and an explicit "I have stored this token" confirmation before it closes. The cluster page also shows the warnings of §14.9.1, for example an engine namespace the Agent does not watch.
-- **Environments**: table (name, cluster, merge policy, production). Editor: a structured form covering every field of §6.12 grouped into General, Network policy, TLS, Key Vault, Scheduling, Redis, Dragonfly; plus an "Edit as JSON" toggle for the whole settings document. A notice explains that changes apply to future renders only. The two engine namespace fields are read-only while the environment has managed instances of that engine (§14.9.1). The Network policy group recommends setting a monitoring pod selector whenever Dragonfly is enabled, and explains why (§9.4).
+- **Clusters**: table with connection state (connected chip, last heartbeat, agent version, Kubernetes version, capabilities), instance counts. Detail: tokens table (description, created, last used, revoked) and "Create token", which shows the token once in a dialog with a copy button, the exact command for the Agent, `kubectl -n nanaki-system create secret generic nanaki-agent-token --from-literal=token=<token>` (namespace, Secret name and key are the `nanaki-cluster` chart's defaults, §19.3), and an explicit "I have stored this token" confirmation before it closes; neither the Escape key nor a click next to it closes it. The token exists only in the state of the component: like a revealed password (§15.8), it goes into no cache. "Delete", which asks for the cluster's name, is offered only while the cluster has no environment and no managed instances. The cluster page also shows the warnings of §14.9.1, for example an engine namespace the Agent does not watch.
+- **Environments**: table (name, cluster, merge policy, production). Editor: a structured form covering every field of §6.12 grouped into General, Network policy, TLS, Key Vault, Scheduling, Redis, Dragonfly; plus an "Edit the settings as JSON" toggle for the whole settings document. The fields and the JSON are two views of the same values: whatever is valid JSON of the right shape goes into the form at once, and what is not can neither be saved nor left. Both begin with the defaults of §6.12 in `defaultSettings.json`; a Go test compares that file with the Portal's. If somebody else changes the environment meanwhile, the page says so and offers to load it again, because saving replaces the whole document. The limits of an engine that is not offered are hidden and not checked. A notice explains that changes apply to future renders only. The two engine namespace fields are read-only while the environment has managed instances of that engine (§14.9.1). The Network policy group recommends setting a monitoring pod selector whenever Dragonfly is enabled, and explains why (§9.4). It warns when network policies are off.
 - **Versions**: per engine; status, default, image, licence note, "counts toward vCPU limit".
-- **Cost centers**, **Config keys** (with the Dragonfly flag warning of §6.8), **Users** (admin toggle).
-- **Audit**: filterable table; a row expands to show `details` as formatted JSON.
-- **Fleet repo**: status card from `/admin/gitops/status`, "Re-index now", indexer warnings with Resolve.
-- **Licence**: used versus limit as a progress bar, and the table of contributing instances.
+- **Cost centers**, **Config keys** (with the Dragonfly flag warning of §6.8, which has to be confirmed before a flag is allowed), **Users** (search by name or e-mail; admin toggle with a confirmation, disabled for oneself).
+- **Audit**: filterable table; a row expands to show `details` as formatted JSON, the IDs, the request ID and the address of the client, with links to the instance, team and cluster. The address contains the filters: `actor`, `action`, `about` (the target's type), `outcome`, `team`, `instance`, and the days `from` and `until` in UTC, both included. The community grid has no detail rows, so this is a plain MUI table.
+- **Fleet repo**: status card from `/admin/gitops/status`, which no event reports, so it is fetched every 30 s, and every 3 s while the Portal reads the whole repository; "Re-index now", indexer warnings with Resolve.
+- **Licence**: used and reserved versus limit as a progress bar, and the table of contributing instances.
 
 ### 15.8 Data fetching
 
@@ -5346,7 +5357,9 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 
 ### 15.9 Forms and validation
 
-`react-hook-form` with `zod` resolvers. `form/instanceSchema.ts` builds the schema for both forms from the selected environment's bounds and the config-key catalog, mirroring §6.5 so most errors appear instantly. `zod` must run with `jitless: true` (set in `main.tsx`): otherwise it compiles its checks with `new Function`, which the Content-Security-Policy forbids (§13.15). The server remains authoritative: `POST /instances/validate` runs on every debounced change, and its field errors override client results. Error text is rendered next to the field and linked with `aria-describedby`.
+`react-hook-form` with `zod` resolvers. `components/form/` has what all forms share: the fields (`TextInput`, `NumberField`, `ChoiceField`, `SwitchField`, `CheckboxField`), which find their value and their error by name; `useValues` (the form and its current values), `useSubmission` (sends it and maps the errors), `assignErrors` (assigns the API's field errors to fields; what no field can show is listed at the end) and `FormDialog`. A `FormDialog` trims all texts, sends only what has changed when it edits something, has nothing to save until something has changed, and is closed only by its buttons.
+
+`form/instanceSchema.ts` builds the schema for both forms from the selected environment's bounds and the config-key catalog, mirroring §6.5 so most errors appear instantly. `zod` must run with `jitless: true` (set in `main.tsx`): otherwise it compiles its checks with `new Function`, which the Content-Security-Policy forbids (§13.15). The server remains authoritative: `POST /instances/validate` runs on every debounced change, and its field errors override client results. Error text is rendered next to the field and linked with `aria-describedby`.
 
 ### 15.10 Accessibility and responsiveness
 
@@ -5357,7 +5370,7 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 ### 15.11 Frontend testing
 
 - **Unit and component** (Vitest + Testing Library + MSW): every form (validation, server-error mapping, submit payload), `StatusChip` mapping, `SpecDiff`, `TypedConfirmDialog`, `SecretField` auto-hide, each diagnostics view with fixture results, `EventStreamProvider` invalidation logic.
-- **End to end** (Playwright, run by `make test-ui-e2e` against the local dev stack of §19.6): sign in; provision Redis and reach ready; reveal credentials; run a diagnostic; edit memory and see the change request; approve as admin; restart; delete with typed confirmation. The suite switches the environment's `mergePolicy` as it needs it and restores it afterwards. Each run uses an instance name of its own. It also empties the instance, watches a restart from the window of a second user, and waits until the charts have something to show.
+- **End to end** (Playwright, run by `make test-ui-e2e` against the local dev stack of §19.6): sign in; provision Redis and reach ready; reveal credentials; run a diagnostic; edit memory and see the change request; approve as admin; restart; delete with typed confirmation. The suite switches the environment's `mergePolicy` as it needs it and restores it afterwards. Each run uses an instance name of its own. It also empties the instance, watches a restart from the window of a second user, and waits until the charts have something to show. A second file goes through the administration: a team and its members, a cluster whose token is shown exactly once, an environment in both views, and the audit log.
 - `npm run lint` (ESLint flat config with `typescript-eslint` strict type-checked rules, `react-hooks`, `react-refresh`) and `npm run typecheck` run in `make lint`.
 
 ---

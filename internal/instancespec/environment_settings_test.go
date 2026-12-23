@@ -2,6 +2,7 @@ package instancespec
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,19 @@ func TestParseEnvironmentSettings_EmptyDocumentIsAllDefaults(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, DefaultEnvironmentSettings(), got)
+}
+
+// The form of the web application begins with a copy of the defaults.
+func TestDefaultEnvironmentSettings_AreThoseOfTheWebApplication(t *testing.T) {
+	written, err := os.ReadFile("../../web/src/features/admin/environments/defaultSettings.json")
+	require.NoError(t, err)
+
+	want := DefaultEnvironmentSettings()
+	want.TLS = new(defaultTLSSettings())
+	want.KeyVault = new(defaultKeyVaultSettings())
+	document, err := json.Marshal(want)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(document), string(written))
 }
 
 func TestParseEnvironmentSettings_OverridesOnlyWhatIsPresent(t *testing.T) {

@@ -1,7 +1,8 @@
 import type { Engine } from '@/api/generated';
-import { ChoiceField } from './ChoiceField';
+import { ChoiceField } from '@/components/form/ChoiceField';
 import { activeVersions } from './formCatalog';
 import { useInstanceForm } from './InstanceFormContext';
+import type { InstanceValues } from './instanceValues';
 import { useInstanceField } from './useInstanceField';
 
 interface VersionFieldProps {
@@ -28,7 +29,7 @@ export function VersionField({ engine }: VersionFieldProps) {
     (entry) => entry.engine === engine && entry.version === field.value,
   );
   return (
-    <ChoiceField
+    <ChoiceField<InstanceValues>
       name="version"
       label="Version"
       choices={choices}

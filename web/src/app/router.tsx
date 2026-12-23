@@ -11,8 +11,6 @@ function page(load: () => Promise<{ default: ComponentType }>): Pick<RouteObject
   return { lazy: async () => ({ Component: (await load()).default }) };
 }
 
-const comingSoon = page(() => import('./ComingSoonPage'));
-
 /** All addresses of the application (SPEC §15.4). */
 export const routes: RouteObject[] = [
   {
@@ -48,23 +46,54 @@ export const routes: RouteObject[] = [
                 path: 'changes/:id',
                 ...page(() => import('@/features/changes/ChangeRequestPage')),
               },
-              { path: 'teams', ...comingSoon },
-              { path: 'teams/:id', ...comingSoon },
+              { path: 'teams', ...page(() => import('@/features/teams/TeamsPage')) },
+              { path: 'teams/:id', ...page(() => import('@/features/teams/TeamPage')) },
               {
                 path: 'admin',
                 Component: RequireAdmin,
                 children: [
-                  { path: 'clusters', ...comingSoon },
-                  { path: 'clusters/:id', ...comingSoon },
-                  { path: 'environments', ...comingSoon },
-                  { path: 'environments/:id', ...comingSoon },
-                  { path: 'versions', ...comingSoon },
-                  { path: 'cost-centers', ...comingSoon },
-                  { path: 'config-keys', ...comingSoon },
-                  { path: 'users', ...comingSoon },
-                  { path: 'audit', ...comingSoon },
-                  { path: 'fleet-repo', ...comingSoon },
-                  { path: 'license', ...comingSoon },
+                  {
+                    path: 'clusters',
+                    ...page(() => import('@/features/admin/clusters/ClustersPage')),
+                  },
+                  {
+                    path: 'clusters/:id',
+                    ...page(() => import('@/features/admin/clusters/ClusterPage')),
+                  },
+                  {
+                    path: 'environments',
+                    ...page(() => import('@/features/admin/environments/EnvironmentsPage')),
+                  },
+                  {
+                    path: 'environments/new',
+                    ...page(() => import('@/features/admin/environments/NewEnvironmentPage')),
+                  },
+                  {
+                    path: 'environments/:id',
+                    ...page(() => import('@/features/admin/environments/EnvironmentPage')),
+                  },
+                  {
+                    path: 'versions',
+                    ...page(() => import('@/features/admin/versions/VersionsPage')),
+                  },
+                  {
+                    path: 'cost-centers',
+                    ...page(() => import('@/features/admin/costCenters/CostCentersPage')),
+                  },
+                  {
+                    path: 'config-keys',
+                    ...page(() => import('@/features/admin/configKeys/ConfigKeysPage')),
+                  },
+                  { path: 'users', ...page(() => import('@/features/admin/users/UsersPage')) },
+                  { path: 'audit', ...page(() => import('@/features/admin/audit/AuditPage')) },
+                  {
+                    path: 'fleet-repo',
+                    ...page(() => import('@/features/admin/fleetRepo/FleetRepoPage')),
+                  },
+                  {
+                    path: 'license',
+                    ...page(() => import('@/features/admin/license/LicensePage')),
+                  },
                 ],
               },
               { path: '*', Component: NotFoundPage },

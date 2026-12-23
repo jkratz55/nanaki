@@ -1,10 +1,10 @@
 import { useWatch } from 'react-hook-form';
-import { FormSection } from './FormSection';
+import { FormSection } from '@/components/form/FormSection';
+import { NumberField } from '@/components/form/NumberField';
+import { SwitchField } from '@/components/form/SwitchField';
 import { useInstanceForm } from './InstanceFormContext';
 import { defaultTieringStorageGb, type InstanceValues } from './instanceValues';
-import { NumberField } from './NumberField';
 import { ScheduleField } from './ScheduleField';
-import { SwitchField } from './SwitchField';
 
 /** What Dragonfly keeps on disk. The volumes themselves cannot be changed later. */
 export function DurabilityFields() {
@@ -21,7 +21,7 @@ export function DurabilityFields() {
     memoryMb === null ? undefined : defaultTieringStorageGb(memoryMb, maxTiering);
   return (
     <FormSection title="Durability">
-      <SwitchField
+      <SwitchField<InstanceValues>
         name="hasSnapshots"
         label="Snapshots"
         isDisabled={isExisting}
@@ -30,7 +30,7 @@ export function DurabilityFields() {
       {hasSnapshots && (
         <>
           <ScheduleField />
-          <NumberField
+          <NumberField<InstanceValues>
             name="snapshotStorageGb"
             label="Snapshot storage per pod"
             unit="GiB"
@@ -42,7 +42,7 @@ export function DurabilityFields() {
         </>
       )}
       {(isExisting ? hasTiering : environment?.dragonfly.tieringEnabled === true) && (
-        <SwitchField
+        <SwitchField<InstanceValues>
           name="hasTiering"
           label="Tiering"
           isDisabled={isExisting}
@@ -50,7 +50,7 @@ export function DurabilityFields() {
         />
       )}
       {hasTiering && (
-        <NumberField
+        <NumberField<InstanceValues>
           name="tieringStorageGb"
           label="Tiering storage per pod"
           unit="GiB"

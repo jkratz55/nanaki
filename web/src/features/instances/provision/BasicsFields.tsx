@@ -2,10 +2,11 @@ import { useId } from 'react';
 import TextField from '@mui/material/TextField';
 import type { CatalogEnvironment, Engine } from '@/api/generated';
 import { engineNames } from '@/components/engineNames';
-import { ChoiceField } from '../form/ChoiceField';
-import { FormSection } from '../form/FormSection';
+import { ChoiceField } from '@/components/form/ChoiceField';
+import { FormSection } from '@/components/form/FormSection';
 import { useInstanceForm } from '../form/InstanceFormContext';
 import { nameRules } from '../form/instanceSchema';
+import type { InstanceValues } from '../form/instanceValues';
 import { OwnerFields } from '../form/OwnerFields';
 import { useInstanceField } from '../form/useInstanceField';
 
@@ -34,7 +35,7 @@ export function BasicsFields({ engine, onEnvironmentChange }: BasicsFieldsProps)
           htmlInput: { autoComplete: 'off', autoCapitalize: 'off', spellCheck: false },
         }}
       />
-      <ChoiceField
+      <ChoiceField<InstanceValues>
         name="environmentId"
         label="Environment"
         choices={catalog.environments.map((each) => ({

@@ -1,7 +1,8 @@
 import Typography from '@mui/material/Typography';
-import { FormSection } from './FormSection';
+import { FormSection } from '@/components/form/FormSection';
+import { SwitchField } from '@/components/form/SwitchField';
 import { useInstanceForm } from './InstanceFormContext';
-import { SwitchField } from './SwitchField';
+import type { InstanceValues } from './instanceValues';
 
 /** How the instance is protected. */
 export function SecurityFields() {
@@ -10,7 +11,7 @@ export function SecurityFields() {
   const secret = derived?.keyVaultSecretName ?? null;
   return (
     <FormSection title="Security">
-      <SwitchField
+      <SwitchField<InstanceValues>
         name="tls"
         label="TLS"
         isDisabled={!isAvailable}

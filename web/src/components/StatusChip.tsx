@@ -22,7 +22,7 @@ interface StatusChipProps {
   status: Status;
 }
 
-/** The status of an instance, a change request or an operation, as colour, icon and text. */
+/** The status of something, as colour, icon and text. */
 export function StatusChip({ status }: StatusChipProps) {
   const { label, tone } = statuses[status];
   const { color, icon } = looks[tone];

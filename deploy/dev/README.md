@@ -99,13 +99,14 @@ instances back, but without their data.
 
 ## Browser tests
 
-With the cluster, the Portal and `devsync` running, this provisions an instance in the web
-application, looks into it, empties and restarts it, changes it with an approval and deletes
-it again:
+With the cluster, the Portal and `devsync` running, this goes through the administration in
+the web application. It also provisions an instance there, looks into it, empties and
+restarts it, changes it with an approval and deletes it again:
 
 ```bash
 make test-ui-e2e
 ```
 
 It needs Google Chrome and takes about ten minutes. Meanwhile it changes the environment's
-`mergePolicy`, and restores it at the end.
+`mergePolicy`, and restores it at the end. Each run leaves behind an inactive team, because
+teams cannot be deleted.

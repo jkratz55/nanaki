@@ -13,12 +13,14 @@ import {
   type UpdateInstanceRequest,
 } from '@/api/generated';
 import { queryKeys } from '@/api/queryKeys';
+import { FormProblems } from '@/components/form/FormProblems';
+import { FormSection } from '@/components/form/FormSection';
+import { ServerErrorsContext } from '@/components/form/ServerErrorsContext';
+import { useSubmission } from '@/components/form/useSubmission';
 import { useNotify } from '@/components/useNotify';
 import { ConfigEditor } from '../form/ConfigEditor';
 import { DurabilityFields } from '../form/DurabilityFields';
 import type { FormCatalog } from '../form/formCatalog';
-import { FormProblems } from '../form/FormProblems';
-import { FormSection } from '../form/FormSection';
 import { InstanceFormContext, type InstanceForm } from '../form/InstanceFormContext';
 import {
   toUpdateRequest,
@@ -31,7 +33,6 @@ import { SecurityFields } from '../form/SecurityFields';
 import { toServerErrors } from '../form/serverErrors';
 import { SizingFields } from '../form/SizingFields';
 import { useInstanceValues } from '../form/useInstanceValues';
-import { useSubmission } from '../form/useSubmission';
 import { useValidation } from '../form/useValidation';
 import { Consequences } from './Consequences';
 import { FixedFields } from './FixedFields';
@@ -105,7 +106,6 @@ export function EditInstanceForm({
     environment,
     before,
     derived,
-    serverErrors: problems.fields,
   };
   const isOutdated = submission.error instanceof ApiError && submission.error.status === 412;
   const consequences = derived?.changes.map(({ code }) => code) ?? [];
@@ -116,75 +116,77 @@ export function EditInstanceForm({
   return (
     <FormProvider {...form}>
       <InstanceFormContext value={context}>
-        <form
-          noValidate
-          aria-label={`Edit ${name}`}
-          onSubmit={(event) => {
-            void form.handleSubmit(submission.submit)(event);
-          }}
-          // Between the dialog and its content, which scrolls.
-          style={{ display: 'contents' }}
-        >
-          <DialogContent dividers>
-            <Stack sx={{ gap: 2 }}>
-              <FixedFields instance={instance} />
-              <SizingFields engine={values.engine} />
-              {values.engine === 'dragonfly' && <DurabilityFields />}
-              <SecurityFields />
-              <ConfigEditor engine={values.engine} />
-              <FormSection title="Ownership">
-                <OwnerFields
-                  current={{
-                    team: instance.team?.name,
-                    costCenter:
-                      instance.costCenter === null
-                        ? undefined
-                        : `${instance.costCenter.code} · ${instance.costCenter.name}`,
-                  }}
+        <ServerErrorsContext value={problems.fields}>
+          <form
+            noValidate
+            aria-label={`Edit ${name}`}
+            onSubmit={(event) => {
+              void form.handleSubmit(submission.submit)(event);
+            }}
+            // Between the dialog and its content, which scrolls.
+            style={{ display: 'contents' }}
+          >
+            <DialogContent dividers>
+              <Stack sx={{ gap: 2 }}>
+                <FixedFields instance={instance} />
+                <SizingFields engine={values.engine} />
+                {values.engine === 'dragonfly' && <DurabilityFields />}
+                <SecurityFields />
+                <ConfigEditor engine={values.engine} />
+                <FormSection title="Ownership">
+                  <OwnerFields
+                    current={{
+                      team: instance.team?.name,
+                      costCenter:
+                        instance.costCenter === null
+                          ? undefined
+                          : `${instance.costCenter.code} · ${instance.costCenter.name}`,
+                    }}
+                  />
+                </FormSection>
+                <FormSection title="Reason">
+                  <ReasonField />
+                </FormSection>
+                <Consequences
+                  derived={derived}
+                  acknowledged={acknowledged}
+                  onAcknowledge={setAcknowledged}
                 />
-              </FormSection>
-              <FormSection title="Reason">
-                <ReasonField />
-              </FormSection>
-              <Consequences
-                derived={derived}
-                acknowledged={acknowledged}
-                onAcknowledge={setAcknowledged}
-              />
-              <FormProblems
-                error={submission.error ?? validation.error}
-                others={problems.others}
-                warnings={result?.warnings ?? []}
-                action={
-                  isOutdated && (
-                    <Button color="inherit" size="small" onClick={onReload}>
-                      Reload
-                    </Button>
-                  )
+                <FormProblems
+                  error={submission.error ?? validation.error}
+                  others={problems.others}
+                  warnings={result?.warnings ?? []}
+                  action={
+                    isOutdated && (
+                      <Button color="inherit" size="small" onClick={onReload}>
+                        Reload
+                      </Button>
+                    )
+                  }
+                />
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onClose} disabled={submission.isPending}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="contained"
+                loading={submission.isPending}
+                // What must be agreed to is known only when the Portal has answered.
+                disabled={
+                  derived === null ||
+                  validation.isOutdated ||
+                  isMissingConsent ||
+                  problems.fields.size + problems.others.length > 0
                 }
-              />
-            </Stack>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={onClose} disabled={submission.isPending}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="contained"
-              loading={submission.isPending}
-              // What must be agreed to is known only when the Portal has answered.
-              disabled={
-                derived === null ||
-                validation.isOutdated ||
-                isMissingConsent ||
-                problems.fields.size + problems.others.length > 0
-              }
-            >
-              Submit change
-            </Button>
-          </DialogActions>
-        </form>
+              >
+                Submit change
+              </Button>
+            </DialogActions>
+          </form>
+        </ServerErrorsContext>
       </InstanceFormContext>
     </FormProvider>
   );

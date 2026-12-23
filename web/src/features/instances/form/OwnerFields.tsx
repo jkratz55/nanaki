@@ -1,6 +1,6 @@
 import Grid from '@mui/material/Grid';
 import { useFormContext } from 'react-hook-form';
-import { ChoiceField } from './ChoiceField';
+import { ChoiceField } from '@/components/form/ChoiceField';
 import { defaultCostCenter } from './fitValues';
 import { useInstanceForm } from './InstanceFormContext';
 import type { InstanceValues } from './instanceValues';
@@ -30,7 +30,7 @@ export function OwnerFields({ current }: OwnerFieldsProps) {
   return (
     <Grid container spacing={3}>
       <Grid size={half}>
-        <ChoiceField
+        <ChoiceField<InstanceValues>
           name="teamId"
           label="Team"
           choices={withCurrent(
@@ -43,7 +43,7 @@ export function OwnerFields({ current }: OwnerFieldsProps) {
         />
       </Grid>
       <Grid size={half}>
-        <ChoiceField
+        <ChoiceField<InstanceValues>
           name="costCenterId"
           label="Cost center"
           choices={withCurrent(

@@ -4,7 +4,7 @@ import FormControlLabel from '@mui/material/FormControlLabel';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import type { DerivedSpec } from '@/api/generated';
-import { FormSection } from '../form/FormSection';
+import { FormSection } from '@/components/form/FormSection';
 import type { Acknowledgements } from '../form/instanceValues';
 
 interface ConsequencesProps {
