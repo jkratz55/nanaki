@@ -59,7 +59,13 @@ func TestRedis_Lifecycle(t *testing.T) {
 		require.NoError(t, err)
 		return answer
 	}
-	require.Equal(t, "OK", run(primary, "SET greeting hello"))
+	stack.Await(t, 10*time.Second, "the master takes a value", func(context.Context) error {
+		if answer := run(primary, "SET greeting hello"); answer != "OK" { // A single connection may be cut.
+			t.Logf("the first answer was %q", answer)
+			return errors.New(answer)
+		}
+		return nil
+	})
 	assert.Contains(t, run(readOnly, "SET greeting bye"), "READONLY")
 	stack.Await(t, 10*time.Second, "the replicas have the value", func(context.Context) error {
 		if answer := run(readOnly, "GET greeting"); answer != "hello" {
@@ -138,12 +144,14 @@ func startWriter(t *testing.T, s *stack.Suite, access stack.Access) writer {
 	t.Helper()
 	w := writer{suite: s, access: access, directory: "/tmp/" + strings.ReplaceAll(strings.ToLower(t.Name()), "/", "-")}
 	// Each value needs a connection of its own, like in an application that connects again after
-	// an error.
+	// an error. The pod has 28,000 ports for connections to one address, and each is blocked for a
+	// minute, so without a pause it runs out of them on a fast machine.
 	script := fmt.Sprintf(`rm -rf %[1]s && mkdir -p %[1]s && cat > %[1]s/run.sh <<'END'
 i=0
 while [ ! -e %[1]s/stop ]; do
 	i=$((i+1))
 	[ "$(%[2]s SET written:$i $i 2>&1)" = OK ] && echo "$i $(date +%%s)" >> %[1]s/acknowledged
+	sleep 0.005
 done
 END
 nohup sh %[1]s/run.sh > /dev/null 2>&1 &`, w.directory, access.Command())
