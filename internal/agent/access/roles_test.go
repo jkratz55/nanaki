@@ -36,7 +36,10 @@ func TestNewRoles(t *testing.T) {
 	says := func(role redisconn.Role) redisconn.Replication { return redisconn.Replication{Role: role} }
 	second := &sentinel.Member{Ordinal: 1}
 
-	roles := newRoles(pods, sentinel.View{
+	release := Access{Kind: agentpb.ResourceKind_RESOURCE_KIND_REDIS_HA_RELEASE, Pods: pods}
+	managed := Access{Kind: agentpb.ResourceKind_RESOURCE_KIND_REDIS_INSTANCE, Pods: pods}
+
+	roles := newRoles(managed, sentinel.View{
 		Servers: map[int]redisconn.Replication{0: says("slave"), 1: says("master")}, Elected: second, Master: second, MastersReported: 1,
 	})
 	assert.Equal(t, map[Pod]agentpb.Role{key(0): replica, key(1): master}, roles.ByPod)
@@ -44,15 +47,17 @@ func TestNewRoles(t *testing.T) {
 	assert.Equal(t, PodTarget{Name: "p-1", IP: "10.0.0.2", Ordinal: 1, Role: master}, *roles.Master)
 
 	for name, test := range map[string]struct {
-		view sentinel.View
-		want bool
+		access Access
+		view   sentinel.View
+		want   bool
 	}{
-		"no word from the Sentinels": {sentinel.View{MastersReported: 1}, true},
-		"two masters":                {sentinel.View{MastersReported: 2}, false},
-		"the Sentinels name another": {sentinel.View{MastersReported: 1, Elected: second}, false},
+		"no word from the Sentinels of a release":   {release, sentinel.View{MastersReported: 1}, true},
+		"no word from the Sentinels of an instance": {managed, sentinel.View{MastersReported: 1}, false},
+		"two masters":                {release, sentinel.View{MastersReported: 2}, false},
+		"the Sentinels name another": {release, sentinel.View{MastersReported: 1, Elected: second}, false},
 	} {
 		test.view.Servers = map[int]redisconn.Replication{0: says("master"), 1: says("slave")}
-		roles := newRoles(pods, test.view)
+		roles := newRoles(test.access, test.view)
 		assert.Equal(t, test.want, roles.Master != nil, name)
 		assert.Equal(t, master, roles.ByPod[key(0)], name)
 	}

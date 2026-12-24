@@ -185,7 +185,7 @@ func newSnapshot(instance *v1alpha1.RedisInstance, observed Observation, now tim
 		ObservedGeneration: observed.StatefulSet.Status.ObservedGeneration,
 		UpdateRevision:     observed.StatefulSet.Status.UpdateRevision,
 		MastersReported:    observed.Roles.MastersReported,
-		WasReady:           instance.Status.FirstReadyAt != nil,
+		MayHoldData:        instance.MayHoldData(),
 	}
 	if elected := observed.Roles.Elected; elected != nil {
 		snapshot.Elected = naming.RedisPod(instance.Name, elected.Ordinal)

@@ -175,7 +175,9 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name"]
+        "required": [
+          "name"
+        ]
       }
     },
     "gateway": {
@@ -237,6 +239,29 @@
             "secretName": {
               "type": "string"
             }
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "gateway": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "minProperties": 1
+          }
+        },
+        "monitoringNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
           }
         }
       }

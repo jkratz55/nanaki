@@ -439,6 +439,10 @@ func (in *RedisInstanceStatus) DeepCopyInto(out *RedisInstanceStatus) {
 		in, out := &in.FirstReadyAt, &out.FirstReadyAt
 		*out = (*in).DeepCopy()
 	}
+	if in.FirstAvailableAt != nil {
+		in, out := &in.FirstAvailableAt, &out.FirstAvailableAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Inventory != nil {
 		in, out := &in.Inventory, &out.Inventory
 		*out = make([]InventoryEntry, len(*in))

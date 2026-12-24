@@ -46,6 +46,9 @@ func summarise(instance *v1alpha1.RedisInstance, observed observation, now time.
 	summariseReadiness(instance, observed)
 
 	status := &instance.Status
+	if meta.IsStatusConditionTrue(status.Conditions, v1alpha1.ConditionAvailable) && status.FirstAvailableAt == nil {
+		status.FirstAvailableAt = new(metav1.NewTime(now))
+	}
 	if meta.IsStatusConditionTrue(status.Conditions, v1alpha1.ConditionReady) && status.FirstReadyAt == nil {
 		status.FirstReadyAt = new(metav1.NewTime(now))
 	}

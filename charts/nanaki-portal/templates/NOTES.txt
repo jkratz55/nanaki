@@ -7,4 +7,8 @@ time: docs/install.md says what that takes with yours.
 {{- if not .Values.config.http.trustedProxyCidrs }}
 
 config.http.trustedProxyCidrs is empty, so all users share one rate limit for signing in.
+{{- else if not .Values.networkPolicy.enabled }}
+
+Whoever has an address in config.http.trustedProxyCidrs can pretend to have another one. If other pods
+do, set networkPolicy.enabled.
 {{- end }}

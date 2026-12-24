@@ -17,6 +17,7 @@ func TestValidateInstanceName_Accepts(t *testing.T) {
 		"a1b",
 		"cache2",         // a number is fine without a dash before it
 		"v2-cache",       // or when it is not at the end
+		"default-cache",  // only the name alone is reserved
 		"server",         // reserved endings include the dash
 		"redis-frontend", // and only matter at the end
 		strings.Repeat("a", maxInstanceNameLength),
@@ -49,6 +50,8 @@ func TestValidateInstanceName_Rejects(t *testing.T) {
 		{name: "null", want: "special meaning in YAML"},
 		{name: "app", want: `must not be "app"`},
 		{name: "release", want: `must not be "release"`},
+		{name: "default", want: `must not be "default"`},
+		{name: "kubernetes", want: `must not be "kubernetes"`},
 		{name: "orders-health", want: `must not end with "-health"`},
 	}
 	for _, tt := range tests {

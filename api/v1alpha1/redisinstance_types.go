@@ -256,6 +256,12 @@ type RedisInstanceStatus struct {
 	// +optional
 	FirstReadyAt *metav1.Time `json:"firstReadyAt,omitempty"`
 
+	// FirstAvailableAt is set once and never cleared, when clients could connect
+	// for the first time. From then on the instance may hold data, also if it never
+	// was completely ready.
+	// +optional
+	FirstAvailableAt *metav1.Time `json:"firstAvailableAt,omitempty"`
+
 	// Inventory lists the objects of the last successful apply. An object that is
 	// no longer rendered is found here and deleted.
 	// +optional
@@ -332,6 +338,12 @@ type RedisInstance struct {
 	Spec RedisInstanceSpec `json:"spec"`
 	// +optional
 	Status RedisInstanceStatus `json:"status,omitzero"`
+}
+
+// MayHoldData reports whether a client may ever have written something, so that no pod may be
+// deleted while nobody knows which one is the master.
+func (i *RedisInstance) MayHoldData() bool {
+	return i.Status.FirstAvailableAt != nil || i.Status.FirstReadyAt != nil
 }
 
 // RedisInstanceList is a list of RedisInstances.

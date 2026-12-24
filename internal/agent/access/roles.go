@@ -26,9 +26,12 @@ type Pod struct {
 }
 
 // AskRoles asks the pods of a Redis instance, for each of which timeout is the limit. The
-// master is the pod that most Sentinels name and that agrees. If the Sentinels do not
-// answer, for instance because they want a password, it is the only pod that calls
-// itself master.
+// master is the pod that most Sentinels name and that agrees.
+//
+// The Sentinels of a release that Nanaki does not manage may want a password that nobody knows.
+// Only there, if they do not answer, it is the only pod that calls itself master. For a managed
+// instance their silence means that something is wrong: the pod may be cut off from the others,
+// which have another master by now.
 func AskRoles(ctx context.Context, access Access, timeout time.Duration) Roles {
 	cluster := sentinel.Cluster{
 		Replicas: max(access.Replicas, len(access.Pods)), Announced: access.Hosts, Group: access.MasterGroup,
@@ -41,12 +44,13 @@ func AskRoles(ctx context.Context, access Access, timeout time.Duration) Roles {
 			SentinelAddress: net.JoinHostPort(pod.IP, strconv.Itoa(access.SentinelPort)),
 		})
 	}
-	return newRoles(access.Pods, sentinel.Observe(ctx, cluster))
+	return newRoles(access, sentinel.Observe(ctx, cluster))
 }
 
-func newRoles(pods []PodTarget, view sentinel.View) Roles {
+func newRoles(access Access, view sentinel.View) Roles {
 	roles := Roles{ByPod: map[Pod]agentpb.Role{}}
-	for _, pod := range pods {
+	needsSentinels := access.Kind != agentpb.ResourceKind_RESOURCE_KIND_REDIS_HA_RELEASE
+	for _, pod := range access.Pods {
 		server, answered := view.Servers[pod.Ordinal]
 		if !answered {
 			continue
@@ -57,7 +61,7 @@ func newRoles(pods []PodTarget, view sentinel.View) Roles {
 		}
 		roles.ByPod[Pod{Name: pod.Name, IP: pod.IP}] = pod.Role
 		isMaster := view.Master != nil && view.Master.Ordinal == pod.Ordinal
-		isOnlyOne := view.Elected == nil && view.MastersReported == 1 && pod.Role == agentpb.Role_ROLE_MASTER
+		isOnlyOne := !needsSentinels && view.Elected == nil && view.MastersReported == 1 && pod.Role == agentpb.Role_ROLE_MASTER
 		if isMaster || isOnlyOne {
 			roles.Master = &pod
 		}

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Stack from '@mui/material/Stack';
@@ -84,30 +85,39 @@ export function EnvironmentForm({ environment, initial, onSaved }: EnvironmentFo
           }}
         >
           <Stack sx={{ gap: 2 }}>
-            <IdentityFields environment={environment} />
-            <FormControlLabel
-              label="Edit the settings as JSON"
-              control={
-                <Switch
-                  checked={isJson}
-                  // The fields could not show what cannot be read.
-                  disabled={jsonError !== null}
-                  onChange={(_, isOn) => {
-                    setIsJson(isOn);
-                  }}
-                />
-              }
-            />
-            {isJson ? (
-              <JsonSettings
-                error={jsonError}
-                onError={setJsonError}
-                hasProblems={isSubmitted}
-                serverErrors={problems.fields}
+            {/* Afterwards the form begins again with what was saved, so that whatever is entered
+            meanwhile would be lost. Some fields are not native, and only know "inert". */}
+            <Box
+              component="fieldset"
+              disabled={submission.isPending}
+              inert={submission.isPending}
+              sx={{ display: 'contents' }}
+            >
+              <IdentityFields environment={environment} />
+              <FormControlLabel
+                label="Edit the settings as JSON"
+                control={
+                  <Switch
+                    checked={isJson}
+                    // The fields could not show what cannot be read.
+                    disabled={jsonError !== null}
+                    onChange={(_, isOn) => {
+                      setIsJson(isOn);
+                    }}
+                  />
+                }
               />
-            ) : (
-              <SettingsFields environmentId={environment?.id} />
-            )}
+              {isJson ? (
+                <JsonSettings
+                  error={jsonError}
+                  onError={setJsonError}
+                  hasProblems={isSubmitted}
+                  serverErrors={problems.fields}
+                />
+              ) : (
+                <SettingsFields environmentId={environment?.id} />
+              )}
+            </Box>
             <FormProblems
               error={submission.fields === null ? submission.error : null}
               others={problems.others}

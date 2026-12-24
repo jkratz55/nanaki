@@ -74,6 +74,7 @@ func TestSummarise_Healthy(t *testing.T) {
 	assert.Equal(t, v1alpha1.PhaseReady, status.Phase)
 	assert.Equal(t, "orders-cache-server-1", status.Master.Pod)
 	assert.Equal(t, testTime, status.FirstReadyAt.Time)
+	assert.Equal(t, testTime, status.FirstAvailableAt.Time)
 	assert.Equal(t, []int32{3, 3, 3, 3}, []int32{status.Replicas, status.ReadyReplicas, status.UpdatedReplicas, status.ProxyReadyReplicas})
 	assert.Equal(t, &v1alpha1.EndpointsStatus{
 		PrimaryHost: "orders-cache-haproxy.redis.svc.cluster.local", PrimaryPort: 6379,
@@ -84,6 +85,19 @@ func TestSummarise_Healthy(t *testing.T) {
 	before := instance.DeepCopy()
 	summarise(instance, observed, testTime.Add(time.Hour))
 	assert.Equal(t, before.Status, instance.Status)
+}
+
+// With one HAProxy pod of three, clients can write already.
+func TestSummarise_RemembersThatThereMayBeData(t *testing.T) {
+	instance, observed := healthy()
+	assert.False(t, instance.MayHoldData())
+	observed.proxy.Status.AvailableReplicas, observed.proxy.Status.ReadyReplicas = 1, 1
+	summarise(instance, observed, testTime)
+	assert.Nil(t, instance.Status.FirstReadyAt)
+	assert.True(t, instance.MayHoldData())
+	observed.roles.Master = nil
+	summarise(instance, observed, testTime.Add(time.Hour))
+	assert.Equal(t, testTime, instance.Status.FirstAvailableAt.Time, "it does not forget")
 }
 
 func TestSummarise_NamesTheProblem(t *testing.T) {

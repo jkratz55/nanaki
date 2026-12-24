@@ -26,7 +26,7 @@ type Snapshot struct {
 	Elected            string // the pod most Sentinels take for the master, or ""
 	Master             string // the pod that is the master beyond doubt, or ""
 	MastersReported    int    // pods that call themselves master
-	WasReady           bool   // the instance has been in use before
+	MayHoldData        bool   // clients have been able to connect before
 	Current            Step   // the zero value if there is no rollout yet
 }
 
@@ -170,7 +170,7 @@ func (s Snapshot) unblock(outdated []Pod) (Action, bool) {
 		if pod.Ready {
 			continue
 		}
-		if !s.WasReady {
+		if !s.MayHoldData {
 			return replace(pod, "it never became ready"), true // Nobody has stored anything yet.
 		}
 		if !s.isMaster(pod) && s.Now.Sub(pod.UnreadySince) >= blockedAfter {

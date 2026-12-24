@@ -139,6 +139,8 @@ func TestRotator_Advance(t *testing.T) {
 	t.Run("does not use a password some server refuses", func(t *testing.T) { testUnreachablePod(t, f) })
 	t.Run("goes on after a crash", func(t *testing.T) { testCrashes(t, f) })
 	t.Run("goes on if the status is lost", func(t *testing.T) { testLostStatus(t, f) })
+	t.Run("takes a Secret from an old backup", func(t *testing.T) { testRestoredBackup(t, f) })
+	t.Run("takes a Secret that is put back during a rotation", func(t *testing.T) { testRestoredDuringRotation(t, f) })
 	t.Run("waits for the instance", func(t *testing.T) { testWaits(t, f) })
 	t.Run("rotates Dragonfly at once", func(t *testing.T) { testDragonflyRotation(t, f) })
 	t.Run("keeps passwords out of the log and the status", func(t *testing.T) {
@@ -371,6 +373,77 @@ func testLostStatus(t *testing.T, f *fixture) {
 	assert.Equal(t, []int64{2, 2, 2}, versions(credential))
 	assert.Nil(t, credential.Status.Rotation)
 	assert.Equal(t, password, r.password(t, v1alpha1.SecretKeyPassword))
+}
+
+// restore puts a Secret back as it was in a backup.
+func (r *rotation) restore(t *testing.T, backup *corev1.Secret) {
+	t.Helper()
+	require.NoError(t, r.kube.Delete(t.Context(), r.secret(t, r.name)))
+	require.NoError(t, r.kube.Create(t.Context(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: backup.Namespace, Name: backup.Name, Labels: backup.Labels, Annotations: backup.Annotations},
+		Data:       backup.Data,
+	}))
+}
+
+// rotate takes a rotation to its end, as the other controllers and Kubernetes would.
+func (r *rotation) rotate(t *testing.T, request, version string) {
+	t.Helper()
+	r.request(t, request)
+	credential, _ := r.step(t)
+	require.NotNil(t, credential.Status.Rotation)
+	require.Equal(t, v1alpha1.RotationDualPassword, credential.Status.Rotation.Phase, "the old password has to work for a while")
+	r.startProxies(t, version)
+	r.clock.Advance(15 * time.Minute)
+	credential, _ = r.step(t)
+	require.NotNil(t, credential.Status.Rotation, "the pods still have to be replaced")
+	require.Equal(t, v1alpha1.RotationFinalizing, credential.Status.Rotation.Phase)
+	for ordinal := range 3 {
+		r.startPod(t, ordinal, "redis", version)
+	}
+	credential, _ = r.step(t)
+	require.Nil(t, credential.Status.Rotation)
+}
+
+// The backup has the right password, but the version and the request of an earlier one.
+func testRestoredBackup(t *testing.T, f *fixture) {
+	r := f.runRedis(t, "backup")
+	backup := r.secret(t, "backup")
+	r.rotate(t, "r1", "2")
+	r.rotate(t, "r2", "3")
+	backup.Data = r.secret(t, "backup").Data
+	r.restore(t, backup)
+	credential, _ := r.step(t)
+	assert.Equal(t, []int64{3, 3, 3}, versions(credential), "it is the password that all have")
+	assert.Nil(t, credential.Status.Rotation, "nobody has asked for another one")
+
+	old := r.password(t, v1alpha1.SecretKeyPassword)
+	r.rotate(t, "r3", "4")
+	assert.Equal(t, "4", r.secret(t, "backup").Annotations[naming.AnnotationPasswordVersion])
+	for ordinal := range 3 {
+		assert.NotContains(t, r.server(ordinal).accepts, old, "pod %d", ordinal)
+	}
+}
+
+// Then HAProxy may have another password than the one that was restored.
+func testRestoredDuringRotation(t *testing.T, f *fixture) {
+	r := f.runRedis(t, "halfway")
+	backup := r.secret(t, "halfway")
+	first := r.password(t, v1alpha1.SecretKeyPassword)
+	r.request(t, "r1")
+	r.step(t)
+	r.startProxies(t, "2")
+	r.restore(t, backup)
+
+	credential, _ := r.step(t)
+	assert.Equal(t, []int64{3, 3, 1}, versions(credential), "it is brought into use like a new one")
+	r.clock.Advance(15 * time.Minute)
+	credential, _ = r.step(t)
+	require.NotNil(t, credential.Status.Rotation)
+	assert.Contains(t, credential.Status.Rotation.Message, "HAProxy", "it still uses the other password")
+	r.startProxies(t, "3")
+	credential, _ = r.step(t)
+	assert.Equal(t, []int64{3, 3, 3}, versions(credential), "this makes the RedisInstance replace its pods")
+	assert.Equal(t, first, r.password(t, v1alpha1.SecretKeyPassword))
 }
 
 func testWaits(t *testing.T, f *fixture) {

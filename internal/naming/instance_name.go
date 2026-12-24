@@ -38,6 +38,11 @@ var yamlWords = []string{"true", "false", "yes", "off", "null"}
 // pods by, because it also uses the instance name as the key of a label.
 var chartLabels = []string{"app", "release"}
 
+// kubernetesNames are names of objects that Kubernetes itself creates. The chart gives a
+// ServiceAccount the name of the instance: "default" would take over the one that all other
+// pods of the namespace use, and deleting the instance would delete it.
+var kubernetesNames = []string{"default", "kubernetes"}
+
 // ValidateInstanceName reports why name cannot be used for an instance, or nil.
 // The message is written for the person choosing the name.
 func ValidateInstanceName(name string) error {
@@ -59,7 +64,7 @@ func ValidateInstanceName(name string) error {
 	if slices.Contains(yamlWords, name) {
 		return fmt.Errorf("must not be %q, which has a special meaning in YAML", name)
 	}
-	if slices.Contains(chartLabels, name) {
+	if slices.Contains(chartLabels, name) || slices.Contains(kubernetesNames, name) {
 		return fmt.Errorf("must not be %q, which is reserved", name)
 	}
 	return nil

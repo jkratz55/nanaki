@@ -20,7 +20,9 @@ config:
   http:
     publicUrl: "" # such as https://nanaki.example.com
     # The addresses of the gateway or ingress controller. Without them, all users share the
-    # rate limit for signing in, and the audit log shows the address of the gateway.
+    # rate limit for signing in, and the audit log shows the address of the gateway. Whoever has
+    # one of these addresses can claim to have any other: users must not, so never take a whole
+    # private network such as 10.0.0.0/8. networkPolicy keeps other pods out.
     trustedProxyCidrs: []
   auth:
     oidc:
@@ -116,6 +118,16 @@ service:
 grpc:
   tls:
     secretName: "" # of type kubernetes.io/tls
+
+# Lets nobody but the gateway connect to the Portal, and nobody but Prometheus read its metrics.
+# Recommended as soon as config.http.trustedProxyCidrs contains addresses of other pods. The
+# cluster needs a network plugin that enforces it.
+networkPolicy:
+  enabled: false
+  # Required then. In the form of "from" in a NetworkPolicy, such as
+  # [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateways}}}]
+  gateway: []
+  monitoringNamespaces: [monitoring]
 
 # ------------------------------------------------------------------------------- Jobs
 # Writes the catalog (teams, versions, environments and so on) to a volume every night. With

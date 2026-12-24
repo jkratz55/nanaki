@@ -118,7 +118,7 @@ image: {repository: registry.example.com/nanaki-portal}
 config: # everything that SPEC §13.2 lists can be set here, except secrets
   http:
     publicUrl: https://nanaki.example.com
-    trustedProxyCidrs: [10.0.0.0/8] # the addresses of your gateway's pods
+    trustedProxyCidrs: [10.244.0.0/16] # your gateway's pods, but no users: see below
   auth:
     oidc: {issuerUrl: https://keycloak.example.com/realms/platform}
     bootstrapAdmins: [you@example.com]
@@ -137,6 +137,9 @@ secrets:
 gateway:
   parentRefs: [{name: public, namespace: gateways}]
   grpc: {hostname: nanaki-agents.example.com}
+networkPolicy:
+  enabled: true
+  gateway: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateways}}}] # its namespace
 catalogExport: {enabled: true}
 ```
 
@@ -163,6 +166,16 @@ its certificate into a ConfigMap and name that in `extraCa.configMapName`.
 **`trustedProxyCidrs`** matters. Without it, the Portal takes the gateway for the client of every
 request: all users together may then sign in only ten times a minute, and the audit log shows the
 address of the gateway.
+
+On the other hand, whoever has one of these addresses is believed whatever address they claim to have, in
+the audit log and for the rate limits. So:
+
+- Take the smallest range that contains the gateway's pods, usually the one for the pods of the cluster.
+  It must **not contain users**. A whole private network such as `10.0.0.0/8` is wrong: offices and VPNs have
+  such addresses too.
+- Other pods of the cluster are in this range as well. `networkPolicy` lets only the gateway connect to the
+  Portal, and Prometheus to its metrics (`networkPolicy.monitoringNamespaces`). If the gateway is not a pod of this
+  cluster, use an `ipBlock` with its addresses.
 
 **Traces** are optional. With the address of an OpenTelemetry collector, the Portal sends it a span for
 every request to the API with its database queries, and one for every call to Bitbucket:

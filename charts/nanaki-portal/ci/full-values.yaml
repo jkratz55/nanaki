@@ -3,7 +3,7 @@ image: {digest: "sha256:00000000000000000000000000000000000000000000000000000000
 imagePullSecrets: [{name: registry}]
 replicas: 3
 config:
-  http: {publicUrl: https://nanaki.example.com, trustedProxyCidrs: [10.0.0.0/8]}
+  http: {publicUrl: https://nanaki.example.com, trustedProxyCidrs: [10.244.0.0/16]}
   db: {autoMigrate: false, maxConns: 30}
   auth:
     oidc: {issuerUrl: https://keycloak.example.com/realms/platform}
@@ -34,6 +34,7 @@ ingress:
     annotations: {nginx.ingress.kubernetes.io/backend-protocol: GRPC}
     tlsSecretName: nanaki-agents-tls
 grpc: {tls: {secretName: nanaki-grpc}}
+networkPolicy: {enabled: true, gateway: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateways}}}]}
 catalogExport: {enabled: true, persistence: {storageClassName: fast}}
 serviceMonitor: {enabled: true, labels: {release: prometheus}}
 podAnnotations: {example.com/a: b}

@@ -192,6 +192,8 @@ was only started on macOS.
 
 ## 3. Smaller points
 
+46, 47, 48, 50, 53 and 57 are fixed, with tests, and `SPEC.md` says the same. The others are open.
+
 | # | Finding | Checked |
 |---|---|---|
 | 41 | The Dragonfly license check can miss a change that is merged at the same moment (`licence.go`) | run |

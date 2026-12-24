@@ -71,6 +71,15 @@ func TestPortalChart(t *testing.T) {
 	assert.Equal(t, "2", kubectl("get", "deployment/nanaki", "--output=jsonpath={.status.readyReplicas}"))
 	requirePortalAnswers(t, s, namespace)
 
+	// Readiness shows that the kubelet still gets in. Forwarded ports are no proof of anything here:
+	// they come from the pod itself.
+	host := "nanaki-http." + namespace + ".svc"
+	for source, want := range map[string]bool{"e2e-gateway": true, stack.Applications: false} {
+		isReachable, err := s.CanReach(t.Context(), source, host, 80)
+		require.NoError(t, err)
+		assert.Equal(t, want, isReachable, "from %s", source)
+	}
+
 	kubectl("create", "job", "export", "--from=cronjob/nanaki-catalog-export")
 	kubectl("wait", "--for=condition=Complete", "job/export", "--timeout=2m")
 

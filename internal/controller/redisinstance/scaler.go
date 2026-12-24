@@ -61,7 +61,7 @@ func (s *scaler) prepare(ctx context.Context, instance *v1alpha1.RedisInstance, 
 	}
 	master := observed.roles.Master
 	switch {
-	case master == nil && instance.Status.FirstReadyAt == nil:
+	case master == nil && !instance.MayHoldData():
 		return nil // Nobody has stored anything yet.
 	case master == nil:
 		return &halt{reason: reasonScalingDown, message: "waiting until it is clear which pod is the master"}

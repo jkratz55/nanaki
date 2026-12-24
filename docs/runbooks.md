@@ -12,6 +12,9 @@ anything, and after the loss of a pod nobody but Kubernetes and Sentinel repairs
 - [Bitbucket refuses requests](#bitbucket-refuses-requests)
 - [A background job does not succeed](#a-background-job-does-not-succeed)
 - [A Redis instance is degraded](#a-redis-instance-is-degraded)
+- [The Secret with a password is gone](#the-secret-with-a-password-is-gone)
+- [The replacement of a password does not end](#the-replacement-of-a-password-does-not-end)
+- [A server refuses the password](#a-server-refuses-the-password)
 - [The password is not in the Key Vault](#the-password-is-not-in-the-key-vault)
 - [Metrics are lost](#metrics-are-lost)
 - [Too many Dragonfly vCPUs](#too-many-dragonfly-vcpus)
@@ -199,8 +202,67 @@ For Dragonfly, the pod is `<name>-0` in the namespace `dragonfly`, the container
 variable still has the one from before. Then only the Key Vault knows it. If nobody does, restart all pods
 after creating a Secret with a new password.
 
-Within half a minute, the Controller takes over the Secret. Then replace the password in the Portal, because
-other people may have seen the old one meanwhile.
+Within half a minute, the Controller takes over the Secret. [Check that every server accepts
+it](#a-server-refuses-the-password), and then replace the password in the Portal, because other people may
+have seen the old one meanwhile.
+
+A Secret from a backup works too, also with an old version number in its annotations. What counts is that
+its password is the right one.
+
+## The replacement of a password does not end
+
+*The operation in the Portal runs for more than half an hour, or another one is refused because of it.
+Applications go on working: the old password stays valid until everything uses the new one.*
+
+```bash
+kubectl describe instancecredential orders --namespace redis
+```
+
+`Status → Rotation` says how far it is, and the condition `Applied` what it waits for:
+
+| Phase, reason or message | What to do |
+|---|---|
+| `WaitingForInstance` | It has not begun, and begins by itself when the instance is at rest. The message says what is going on. If the instance does not get there, see [above](#a-redis-instance-is-degraded) |
+| `PartiallyApplied`, a pod is missing, has no address or does not answer | Repair the pod. The Controller tries again every 30 seconds |
+| `PartiallyApplied` with `WRONGPASS` or `NOAUTH` | [A server refuses the password](#a-server-refuses-the-password) |
+| `DualPassword`, with a time in `Finalize After` | Nothing: this is the time for applications to change over |
+| `DualPassword`, "HAProxy pods still use the previous password" | The new HAProxy pods do not start: `kubectl describe pods --namespace redis --selector nanaki.jkratz55.github.io/instance=orders,nanaki.jkratz55.github.io/component=haproxy` |
+| `Finalizing` | The Redis pods are being replaced one after the other. If that does not go on, `RolloutComplete` of the RedisInstance says why |
+| `RotationAlreadyInProgress` | Somebody has asked for another password meanwhile. It is made after this one |
+
+Do not change the Secret to get out of it. No step is lost if the Controller or a pod is restarted.
+
+## A server refuses the password
+
+*After a Secret was put back, or because somebody has changed the password of a server by hand.*
+
+This asks every Redis pod whether it accepts the password in the Secret, which appears neither on the screen
+nor in the list of processes. The answer should be `PONG`:
+
+```bash
+for pod in orders-server-0 orders-server-1 orders-server-2; do
+  echo "$pod: $(kubectl get secret orders-credentials --namespace redis --output 'jsonpath={.data.password}' | base64 -d |
+    kubectl exec --stdin --namespace redis $pod --container redis -- sh -c 'REDISCLI_AUTH=$(cat) redis-cli ping' 2>&1)"
+done
+```
+
+Most of the time, a server that refuses it still accepts the one with which its pod was started. With that,
+teach it the one in the Secret, for each such pod:
+
+```bash
+kubectl get secret orders-credentials --namespace redis --output 'jsonpath={.data.password}' | base64 -d |
+  kubectl exec --stdin --namespace redis orders-server-0 --container redis -- \
+  sh -c 'printf "ACL SETUSER default \">%s\"\n" "$(cat)" | REDISCLI_AUTH=$AUTH redis-cli'
+```
+
+`OK` means that it worked. If the answer is `NOAUTH`, nobody knows the password of this server. Delete the pod: it
+starts again with the password in the Secret. Never delete several at a time, and the master last. *Overview* in
+the Portal shows which one that is, and writes of the last moment can be lost when it goes away.
+
+A replacement that was waiting goes on by itself. If there was none, replace the password in the Portal now: it
+gives HAProxy, the Sentinels and all servers the same one again.
+
+Dragonfly has no such trouble, because its password is set through a port that wants none.
 
 ## The password is not in the Key Vault
 

@@ -24,7 +24,7 @@ var (
 func outdatedCluster(replicas int) Snapshot {
 	s := Snapshot{
 		Now: testTime, DesiredReplicas: replicas, Generation: 2, ObservedGeneration: 2, UpdateRevision: "new",
-		Elected: "pod-0", Master: "pod-0", MastersReported: 1, WasReady: true,
+		Elected: "pod-0", Master: "pod-0", MastersReported: 1, MayHoldData: true,
 	}
 	for i := range replicas {
 		s.Pods = append(s.Pods, Pod{
@@ -60,7 +60,7 @@ func TestDecide(t *testing.T) {
 		"new instance, still starting": {func(s *Snapshot) {
 			update(s, 0, 1, 2)
 			s.Pods = s.Pods[:1]
-			s.WasReady = false
+			s.MayHoldData = false
 		}, None, "", ""},
 
 		"starts with the last replica":    {func(*Snapshot) {}, DeletePod, StepReplacePod, "pod-2"},
@@ -141,14 +141,21 @@ func TestDecide_ReplacesAPodThatBlocksOthers(t *testing.T) {
 		want   ActionKind
 	}{
 		"the first pod never started": {func(s *Snapshot) {
-			s.Pods, s.WasReady = s.Pods[:1], false
+			s.Pods, s.MayHoldData = s.Pods[:1], false
 			s.Pods[0].Replication, s.Master, s.Elected = redisconn.Replication{}, "", ""
 			unready(&s.Pods[0], time.Second)
 		}, DeletePod},
 		"Redis runs, but the pod was never ready": {func(s *Snapshot) {
-			s.Pods, s.WasReady = s.Pods[:1], false
+			s.Pods, s.MayHoldData = s.Pods[:1], false
 			unready(&s.Pods[0], time.Second)
 		}, DeletePod},
+		"a replica never started, but clients have written to the master": {func(s *Snapshot) {
+			s.Pods, s.Pods[1].Replication, s.Pods[1].Running = s.Pods[:2], redisconn.Replication{}, true
+			s.Master, s.Elected, s.MastersReported = "", "", 0
+			s.Pods[0].Replication = redisconn.Replication{}
+			s.Pods[0].Running = true
+			unready(&s.Pods[0], time.Hour)
+		}, Wait},
 		"a pod added by scaling up": {func(s *Snapshot) {
 			s.DesiredReplicas = 5
 			unready(&s.Pods[2], time.Hour)

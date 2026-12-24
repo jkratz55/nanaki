@@ -95,6 +95,10 @@ func checkSecret(existing *corev1.Secret, credential *v1alpha1.InstanceCredentia
 
 // repairMetadata restores the labels, owner reference and version of a Secret and
 // reports whether anything was missing. It never touches the passwords.
+//
+// A version that is lower than one seen before comes from a backup. Versions must never go
+// back: the next rotation would get a number that pods already have and that counts as
+// finalized, so that it would end at once, with the old password still valid.
 func repairMetadata(existing *corev1.Secret, credential *v1alpha1.InstanceCredential) (changed bool) {
 	for key, value := range naming.ObjectLabels(credential.Spec.InstanceName, credential.Spec.Engine) {
 		if existing.Labels[key] != value {
@@ -106,12 +110,27 @@ func repairMetadata(existing *corev1.Secret, credential *v1alpha1.InstanceCreden
 		existing.OwnerReferences = append(existing.OwnerReferences, ownerReference(credential))
 		changed = true
 	}
-	if passwordVersion(existing) == 0 {
-		version := max(credential.Status.PasswordVersion, firstPasswordVersion)
-		metav1.SetMetaDataAnnotation(&existing.ObjectMeta, naming.AnnotationPasswordVersion, strconv.FormatInt(version, 10))
+	if version := passwordVersion(existing); version == 0 || version < credential.Status.PasswordVersion {
+		metav1.SetMetaDataAnnotation(&existing.ObjectMeta, naming.AnnotationPasswordVersion,
+			strconv.FormatInt(restoredVersion(credential.Status), 10))
+		if observed := credential.Status.ObservedRotationRequest; observed != "" {
+			// The request in a backup is an older one, so the last one would be taken for new.
+			metav1.SetMetaDataAnnotation(&existing.ObjectMeta, naming.AnnotationRotationRequest, observed)
+		}
 		changed = true
 	}
 	return changed
+}
+
+// restoredVersion returns the version for a Secret that was put back. In the middle of a
+// rotation nobody can tell which of the passwords it has, and which the servers and HAProxy
+// use. As a new version it is brought into use everywhere, like any other password.
+func restoredVersion(status v1alpha1.InstanceCredentialStatus) int64 {
+	version := max(status.PasswordVersion, firstPasswordVersion)
+	if status.Rotation != nil {
+		version++
+	}
+	return version
 }
 
 // passwordVersion returns the version a Secret is annotated with, or 0 if the

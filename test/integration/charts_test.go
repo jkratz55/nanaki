@@ -159,6 +159,8 @@ func TestCharts_RefuseMistakes(t *testing.T) {
 		{portalChart, values{"secrets": values{"bitbucketToken": values{"name": ""}}}, "secrets.bitbucketToken.name is required"},
 		{portalChart, values{"gateway": values{"parentRefs": []any{}}}, "gateway.parentRefs is required"},
 		{portalChart, values{"gateway": values{"grpc": values{"hostname": ""}}}, "gateway.grpc.hostname is required"},
+		{portalChart, values{"networkPolicy": values{"enabled": true}}, "networkPolicy.gateway is required"},
+		{portalChart, values{"networkPolicy": values{"enabled": true, "gateway": []any{values{}}}}, "minProperties"},
 		{portalChart, values{"ingress": values{"enabled": true, "grpc": values{"hostname": "a.example.com"}}}, "either gateway or ingress"},
 		{clusterChart, values{"agent": values{"clustername": "a"}}, "additional properties 'clustername' not allowed"},
 		{clusterChart, values{"agent": values{"clusterName": ""}}, "agent.clusterName is required"},
@@ -248,6 +250,27 @@ func TestClusterChart_NeverLetsEverybodyIn(t *testing.T) {
 		encoded, err := json.Marshal(policy.Object["spec"])
 		assert.NoError(t, err)
 		assert.Contains(t, string(encoded), `"from":[{"namespaceSelector":{"matchExpressions":[{"key":"kubernetes.io/metadata.name","operator":"In","values":["monitoring"]}]}}]`)
+	}
+}
+
+func TestPortalChart_LetsOnlyTheGatewayIn(t *testing.T) {
+	assert.Empty(t, charttest.Render(t, portalChart, "minimal-values.yaml", nil).OfKind("NetworkPolicy"))
+	for _, test := range []struct {
+		monitoring []any
+		want       string
+	}{
+		{nil, `[{"from":[{"ipBlock":{"cidr":"10.1.2.0/28"}}],"ports":[{"port":"http"},{"port":"grpc"}]}]`},
+		{[]any{"monitoring"}, `[{"from":[{"ipBlock":{"cidr":"10.1.2.0/28"}}],"ports":[{"port":"http"},{"port":"grpc"}]},` +
+			`{"from":[{"namespaceSelector":{"matchExpressions":[{"key":"kubernetes.io/metadata.name","operator":"In","values":["monitoring"]}]}}],"ports":[{"port":"ops"}]}]`},
+	} {
+		objects := charttest.Render(t, portalChart, "minimal-values.yaml", values{"networkPolicy": values{
+			"enabled": true, "gateway": []any{values{"ipBlock": values{"cidr": "10.1.2.0/28"}}}, "monitoringNamespaces": test.monitoring,
+		}})
+		rules, _, err := unstructured.NestedSlice(objects.OfKind("NetworkPolicy")[0].Object, "spec", "ingress")
+		require.NoError(t, err)
+		encoded, err := json.Marshal(rules)
+		require.NoError(t, err)
+		assert.JSONEq(t, test.want, string(encoded))
 	}
 }
 

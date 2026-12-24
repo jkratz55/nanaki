@@ -528,6 +528,13 @@ spec:
                 - readOnlyPort
                 - tls
                 type: object
+              firstAvailableAt:
+                description: |-
+                  FirstAvailableAt is set once and never cleared, when clients could connect
+                  for the first time. From then on the instance may hold data, also if it never
+                  was completely ready.
+                format: date-time
+                type: string
               firstReadyAt:
                 description: |-
                   FirstReadyAt is set once and never cleared. It tells an instance that is

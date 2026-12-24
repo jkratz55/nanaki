@@ -245,6 +245,30 @@ describe('EnvironmentEditor', () => {
     expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('West US');
   });
 
+  it('takes no input that would be lost while it saves', async () => {
+    let answer: () => void = () => undefined;
+    const isAnswered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      http.put(`/api/v1${path}`, async () => {
+        await isAnswered;
+        return problem(422, 'validation_failed', 'Not like this');
+      }),
+    );
+    const { user, save } = await edit();
+    const name = screen.getByRole('textbox', { name: 'Name' });
+    await user.click(screen.getByRole('switch', { name: 'Active' }));
+    expect(name).toBeEnabled();
+    await user.click(save);
+    await waitFor(() => {
+      expect(name).toBeDisabled();
+    });
+    answer();
+    expect(await screen.findByText('Not like this')).toBeVisible();
+    expect(name).toBeEnabled();
+  });
+
   it('begins again with what was saved', async () => {
     const saved = { ...environment, active: false, updatedAt: '2026-07-04T08:00:00Z' };
     record('put', path, saved);

@@ -30,6 +30,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
+	"github.com/jkratz55/nanaki/internal/testutil/enginetest"
 	"github.com/jkratz55/nanaki/internal/testutil/kubetest"
 )
 
@@ -40,13 +41,17 @@ const localAddress = "127.0.0.1"
 // test cluster runs none.
 type redirect struct {
 	*access.Resolver
-	host string
-	port int
+	host         string
+	port         int
+	sentinelPort int
 }
 
 func (r redirect) Resolve(ctx context.Context, instance *agentpb.Instance) (access.Access, error) {
 	target, err := r.Resolver.Resolve(ctx, instance)
-	target.Port = r.port
+	target.Port, target.SentinelPort = r.port, r.sentinelPort
+	if r.sentinelPort != 0 {
+		target.Replicas = 1 // There is one Sentinel, which would be no majority otherwise.
+	}
 	for i := range target.Pods {
 		target.Pods[i].IP = r.host
 	}
@@ -54,7 +59,8 @@ func (r redirect) Resolve(ctx context.Context, instance *agentpb.Instance) (acce
 }
 
 // startInventory runs an Agent that watches a cluster. It finds the servers of all
-// instances at engine, which may be empty. dragonflies says whether the cluster has the
+// instances at engine, which may be empty, and a Sentinel that takes it for the master.
+// dragonflies says whether the cluster has the
 // Dragonfly operator.
 func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engine string, dragonflies bool) (stop func()) {
 	t.Helper()
@@ -75,6 +81,10 @@ func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engi
 		require.Equal(t, "localhost", host)
 		servers.host = localAddress // like the pods', which are compared before a flush
 		servers.port, err = strconv.Atoi(port)
+		require.NoError(t, err)
+		_, port, err = net.SplitHostPort(enginetest.StartSentinel(t, 1)) // It names 127.0.0.1.
+		require.NoError(t, err)
+		servers.sentinelPort, err = strconv.Atoi(port)
 		require.NoError(t, err)
 	}
 	samples := sampler.New(settings.Sampler, sampler.Dependencies{

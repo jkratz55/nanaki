@@ -1,0 +1,30 @@
+{{- with .Values.networkPolicy }}
+{{- if .enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "nanaki-portal.labels" (dict "root" $ "component" "portal") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nanaki-portal.selector" (dict "root" $ "component" "portal") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    {{- /* A rule without anybody in "from" would let everybody in. */}}
+    {{- if not .gateway }}
+    {{- fail "networkPolicy.gateway is required: who may reach the Portal, such as the namespace of the gateway" }}
+    {{- end }}
+    - from: {{ toYaml .gateway | nindent 8 }}
+      ports: [{port: http}, {port: grpc}]
+    {{- with .monitoringNamespaces }}
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: {{ toJson . }}}
+      ports: [{port: ops}]
+    {{- end }}
+{{- end }}
+{{- end }}
