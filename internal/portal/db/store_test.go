@@ -12,6 +12,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/secret"
 	"github.com/jkratz55/nanaki/internal/testutil/postgrestest"
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 // newStore returns a Store on an empty database.
@@ -213,4 +214,8 @@ func TestInTx(t *testing.T) {
 	assert.NoError(t, err)
 	assert.EqualValues(t, 1, deleted, "the first attempt was rolled back")
 	assert.Zero(t, read[int](t, store, "SELECT count(*) FROM audit_log"))
+}
+
+func TestOptions_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, Options{URL: secret.New("hunter2")}, "hunter2")
 }

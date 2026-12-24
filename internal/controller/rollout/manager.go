@@ -91,7 +91,7 @@ func (m *Manager) deletePod(ctx context.Context, instance *v1alpha1.RedisInstanc
 	if err != nil {
 		return fmt.Errorf("delete pod %s: %w", action.Pod, err)
 	}
-	logging.FromContext(ctx, m.logger).Info("replacing a pod", zap.String("pod", action.Pod), zap.String("reason", action.Message))
+	logging.FromContext(ctx, m.logger).Info("replacing a pod", logging.Pod(action.Pod), zap.String("reason", action.Message))
 	m.event(instance, corev1.EventTypeNormal, "PodReplaced", action.Message)
 	return nil
 }
@@ -100,7 +100,7 @@ func (m *Manager) deletePod(ctx context.Context, instance *v1alpha1.RedisInstanc
 func (m *Manager) FailOver(
 	ctx context.Context, instance *v1alpha1.RedisInstance, cluster sentinel.Cluster, oldMaster sentinel.Member,
 ) error {
-	logger := logging.FromContext(ctx, m.logger).With(zap.String("pod", naming.RedisPod(instance.Name, oldMaster.Ordinal)))
+	logger := logging.FromContext(ctx, m.logger).With(logging.Pod(naming.RedisPod(instance.Name, oldMaster.Ordinal)))
 	logger.Info("starting a failover away from the master")
 	m.event(instance, corev1.EventTypeNormal, "FailoverStarted", "moving the master role to another pod")
 	config := m.dependencies.Config
@@ -163,7 +163,7 @@ func (m *Manager) Report(ctx context.Context, instance *v1alpha1.RedisInstance, 
 	if before != nil && after == nil {
 		duration := m.dependencies.Clock.Now().Sub(before.StartedAt.Time)
 		m.metrics.duration.Observe(duration.Seconds())
-		logger.Info("completed the rollout", zap.Duration("duration", duration))
+		logger.Info("completed the rollout", zap.Duration("duration_seconds", duration))
 		m.event(instance, corev1.EventTypeNormal, "RolloutCompleted", "every pod is up to date and ready")
 	}
 	wasStalled := before != nil && before.State == v1alpha1.RolloutStalled

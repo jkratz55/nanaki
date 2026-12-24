@@ -9,6 +9,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/labstack/echo/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/clock"
+	"github.com/jkratz55/nanaki/internal/logging"
+	"github.com/jkratz55/nanaki/internal/portal/clientip"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/events"
@@ -60,6 +63,7 @@ type Hub struct {
 	replicaID     string
 	settings      config.AgentsConfig
 	authenticator *authenticator
+	extractIP     echo.IPExtractor
 	registry      *registry
 	metrics       *metrics
 	samples       *samples.Recorder
@@ -96,6 +100,10 @@ func New(ctx context.Context, settings config.Config, dependencies Dependencies)
 			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return load() },
 		})))
 	}
+	extractIP, err := clientip.NewExtractor(settings.HTTP.TrustedProxyCIDRs)
+	if err != nil {
+		return nil, err
+	}
 	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", settings.GRPC.Address)
 	if err != nil {
 		return nil, fmt.Errorf("gRPC listener: %w", err)
@@ -103,6 +111,7 @@ func New(ctx context.Context, settings config.Config, dependencies Dependencies)
 	h := &Hub{
 		store: dependencies.Store, operations: dependencies.Operations, replicaID: dependencies.ReplicaID, settings: settings.Agents,
 		authenticator: &authenticator{store: dependencies.Store, logger: logger},
+		extractIP:     extractIP,
 		registry:      newRegistry(), metrics: newMetrics(dependencies.Metrics), logger: logger,
 		samples: samples.NewRecorder(dependencies.Store, settings.Retention.Metrics, clock.System{}, dependencies.Metrics, logger),
 		server:  grpc.NewServer(options...), listener: listener, stopping: make(chan struct{}),
@@ -153,6 +162,7 @@ func (h *Hub) Connect(stream agentStream) (err error) {
 		h.logger.Info("agent refused", zap.Error(err))
 		return err
 	}
+	agent.address = clientAddress(stream.Context(), h.extractIP)
 	s := newSession(h, stream, agent)
 	h.registry.add(s)
 	defer h.registry.remove(s)
@@ -190,7 +200,7 @@ func (h *Hub) disconnectSilent(ctx context.Context) error {
 			return err
 		}
 		for _, cluster := range silent {
-			h.logger.Warn("cluster given up: no heartbeat", zap.String("cluster", cluster.Name))
+			h.logger.Warn("cluster given up: no heartbeat", logging.Cluster(cluster.Name))
 			if err := publishCluster(ctx, tx, cluster.ID); err != nil {
 				return err
 			}

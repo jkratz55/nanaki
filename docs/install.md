@@ -14,7 +14,8 @@ Do it in this order:
 6. [The first steps in the Portal](#6-the-first-steps-in-the-portal)
 7. [Each cluster](#7-each-cluster)
 
-[Upgrades](#upgrades) and [uninstalling](#uninstalling) are at the end. What can go wrong later is in
+[Upgrades](#upgrades) and [uninstalling](#uninstalling) are at the end. What to try before you give a new
+version to others is in the [release checklist](release.md). What can go wrong later is in
 the [runbooks](runbooks.md). To try Nanaki on one machine, see
 [deploy/dev](../deploy/dev/README.md) instead.
 
@@ -148,6 +149,16 @@ its certificate into a ConfigMap and name that in `extraCa.configMapName`.
 **`trustedProxyCidrs`** matters. Without it, the Portal takes the gateway for the client of every
 request: all users together may then sign in only ten times a minute, and the audit log shows the
 address of the gateway.
+
+**Traces** are optional. With the address of an OpenTelemetry collector, the Portal sends it a span for
+every request to the API with its database queries, and one for every call to Bitbucket:
+
+```yaml
+extraEnv:
+  - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://collector.monitoring:4318"} # OTLP over HTTP
+  - {name: OTEL_TRACES_SAMPLER, value: parentbased_traceidratio}
+  - {name: OTEL_TRACES_SAMPLER_ARG, value: "0.1"} # one in ten
+```
 
 ### Exposing the Portal
 

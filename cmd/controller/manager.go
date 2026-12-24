@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -85,7 +87,20 @@ func newManager(options options, controllerConfig config.ControllerConfig, level
 	if err := manager.AddHealthzCheck("ping", healthz.Ping); err != nil {
 		return nil, err
 	}
-	return manager, manager.AddReadyzCheck("ping", healthz.Ping)
+	return manager, manager.AddReadyzCheck("caches", cachesSynced(manager.GetCache()))
+}
+
+// cachesSynced is ready when the Controller knows the state of the cluster. A replica that
+// is not the leader has nothing to know yet.
+func cachesSynced(informers cache.Informers) healthz.Checker {
+	return func(request *http.Request) error {
+		ctx, cancel := context.WithTimeout(request.Context(), time.Second)
+		defer cancel()
+		if !informers.WaitForCacheSync(ctx) {
+			return errors.New("the caches are not filled yet")
+		}
+		return nil
+	}
 }
 
 func addReconcilers(

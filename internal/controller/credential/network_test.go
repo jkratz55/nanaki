@@ -15,6 +15,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/engine/redisconn"
 	"github.com/jkratz55/nanaki/internal/secret"
 	"github.com/jkratz55/nanaki/internal/testutil/enginetest"
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 // fakeServer is what one pod knows about passwords.
@@ -138,4 +139,8 @@ func TestNetwork_ChangesThePasswordOfRealDragonfly(t *testing.T) {
 	client, err := redisconn.Open(t.Context(), redisconn.Options{Address: clientAddress, Passwords: []secret.Value{second}, Timeout: podTimeout})
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
+}
+
+func TestRedisChange_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, redisChange{known: []secret.Value{secret.New("hunter2")}, accept: []secret.Value{secret.New("hunter2")}, forMaster: secret.New("hunter2")}, "hunter2")
 }

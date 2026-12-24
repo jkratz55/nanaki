@@ -20,6 +20,10 @@ secrets:
   bitbucketWebhookSecret: {name: nanaki, key: webhook}
 extraCa: {configMapName: internal-ca, key: ca-bundle.crt}
 proxy: {httpsProxy: "http://proxy.example.com:3128", noProxy: .example.com}
+extraEnv:
+  - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://collector.monitoring:4318"}
+  - name: OTEL_EXPORTER_OTLP_HEADERS
+    valueFrom: {secretKeyRef: {name: nanaki, key: otlp-headers}}
 gateway: {enabled: false}
 ingress:
   enabled: true

@@ -199,3 +199,6 @@ WHERE i.engine = 'dragonfly' AND c.type IN ('create', 'update') AND c.status IN 
 -- name: AssignInstance :exec
 UPDATE instances SET team_id = @team_id, team_source = @team_source, cost_center_id = @cost_center_id, updated_at = now()
 WHERE id = @id;
+
+-- name: CountInstancesByStatus :many
+SELECT engine, status, managed, count(*) FROM instances WHERE status NOT IN ('deleted', 'rejected') GROUP BY engine, status, managed;

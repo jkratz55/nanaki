@@ -20,6 +20,8 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
+	"github.com/jkratz55/nanaki/internal/secret"
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 // portal is a server with the login and one route that needs a caller.
@@ -55,9 +57,15 @@ func newPortal(t *testing.T) *portal {
 	NewLoginHandler(p.store, p.authenticator).Register(router.Group("/auth"), p.authenticator.Middleware)
 	router.Any("/me", func(c *echo.Context) error {
 		caller, _ := CallerFrom(c.Request().Context())
-		return c.JSON(http.StatusOK, caller)
+		return c.JSON(http.StatusOK, answeredCaller{Identity: caller.Identity, CSRFToken: caller.CSRFToken.Reveal()})
 	}, p.authenticator.Middleware)
 	return p
+}
+
+// answeredCaller is a Caller on its way to the test. A Caller itself hides the token.
+type answeredCaller struct {
+	Identity
+	CSRFToken string
 }
 
 // newBrowser returns a client that keeps cookies. It follows redirects as far as the
@@ -89,11 +97,11 @@ func (p *portal) send(t *testing.T, browser *http.Client, method, address string
 func (p *portal) me(t *testing.T, browser *http.Client, header http.Header) (int, Caller) {
 	t.Helper()
 	status, body, _ := p.send(t, browser, http.MethodGet, p.url+"/me", header)
-	var caller Caller
+	var answered answeredCaller
 	if status == http.StatusOK {
-		require.NoError(t, json.Unmarshal([]byte(body), &caller))
+		require.NoError(t, json.Unmarshal([]byte(body), &answered))
 	}
-	return status, caller
+	return status, Caller{Identity: answered.Identity, CSRFToken: secret.New(answered.CSRFToken)}
 }
 
 // startLogin returns the callback address with which the provider answers, without
@@ -141,7 +149,7 @@ func TestLoginHandler_SignsInAndOut(t *testing.T) {
 	stolen := http.Header{"Cookie": {browser.Jar.Cookies(address)[0].String()}}
 	status, _, _ = p.send(t, browser, http.MethodPost, p.url+"/auth/logout", nil)
 	assert.Equal(t, http.StatusForbidden, status, "without the CSRF token")
-	status, body, _ := p.send(t, browser, http.MethodPost, p.url+"/auth/logout", http.Header{"X-Csrf-Token": {caller.CSRFToken}})
+	status, body, _ := p.send(t, browser, http.MethodPost, p.url+"/auth/logout", http.Header{"X-Csrf-Token": {caller.CSRFToken.Reveal()}})
 	require.Equal(t, http.StatusOK, status)
 	var answer struct{ LogoutURL string }
 	require.NoError(t, json.Unmarshal([]byte(body), &answer))
@@ -229,4 +237,8 @@ func TestLoginHandler_Login_TwoTabs(t *testing.T) {
 		_, _, end := p.send(t, browser, http.MethodGet, callback, nil)
 		assert.Equal(t, "/instances", end.Path)
 	}
+}
+
+func TestLoginAttempt_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, loginAttempt{verifier: secret.New("hunter2")}, "hunter2")
 }

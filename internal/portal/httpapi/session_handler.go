@@ -45,7 +45,7 @@ func (h *sessionHandler) GetMe(ctx context.Context, _ apigen.GetMeRequestObject)
 	me := apigen.Me{}
 	me.User.ID, me.User.Email, me.User.Name, me.User.IsAdmin = id, caller.Email, caller.Name, caller.IsAdmin
 	if caller.Via == auth.ViaSession {
-		me.CsrfToken = &caller.CSRFToken
+		me.CsrfToken = new(caller.CSRFToken.Reveal())
 	}
 	me.Teams = make([]struct {
 		ID   uuid.UUID       `json:"id"`

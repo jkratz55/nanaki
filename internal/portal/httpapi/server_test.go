@@ -25,6 +25,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
@@ -56,6 +59,7 @@ type running struct {
 	metrics  *prometheus.Registry
 	callers  *auth.Authenticator
 	logs     *observer.ObservedLogs
+	spans    *tracetest.SpanRecorder
 	contract routers.Router
 	answered map[string]bool // operations that succeeded
 	stop     func()          // returns when the server has stopped
@@ -84,10 +88,11 @@ func startWith(t *testing.T, change func(*config.Config)) running {
 	provider, err := auth.Discover(t.Context(), settings.Auth.OIDC, "http://localhost", http.DefaultClient, clock.System{}, logger)
 	require.NoError(t, err)
 	authenticator := auth.NewAuthenticator(provider, store, settings.Auth, clock.System{}, logger)
-	broker := events.NewBroker()
+	broker, spans := events.NewBroker(), tracetest.NewSpanRecorder()
+	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("")
 	server, err := NewServer(t.Context(), settings, Dependencies{
 		Store: store, Events: broker, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
-		Metrics: metrics, Web: webApplication, Logger: logger,
+		Metrics: metrics, Tracer: tracer, Web: webApplication, Logger: logger,
 	})
 	require.NoError(t, err)
 	document, err := openapi.Document()
@@ -104,7 +109,7 @@ func startWith(t *testing.T, change func(*config.Config)) running {
 	})
 	t.Cleanup(end)
 	return running{
-		url: "http://" + server.Address(), issuer: issuer, store: store, events: broker, metrics: metrics, callers: authenticator, logs: logs,
+		url: "http://" + server.Address(), issuer: issuer, store: store, events: broker, metrics: metrics, callers: authenticator, logs: logs, spans: spans,
 		contract: contract, answered: map[string]bool{}, stop: end,
 	}
 }
@@ -436,7 +441,7 @@ func TestServer_Run_FinishesRequestsInProgress(t *testing.T) {
 	settings.HTTP.Address = "127.0.0.1:0"
 	server, err := NewServer(t.Context(), settings, Dependencies{
 		Authenticator: &auth.Authenticator{}, Login: &auth.LoginHandler{}, Metrics: prometheus.NewRegistry(),
-		Logger: zaptest.NewLogger(t),
+		Tracer: noop.NewTracerProvider().Tracer(""), Logger: zaptest.NewLogger(t),
 	})
 	require.NoError(t, err)
 	arrived, finish := make(chan struct{}), make(chan struct{})
@@ -468,23 +473,4 @@ func TestServer_Run_FinishesRequestsInProgress(t *testing.T) {
 	close(finish)
 	assert.Equal(t, http.StatusOK, <-answered)
 	assert.NoError(t, <-stopped)
-}
-
-func TestNewIPExtractor(t *testing.T) {
-	for _, test := range []struct {
-		trusted         []string
-		forwarded, want string
-	}{
-		{nil, "203.0.113.7", "10.0.0.1"},
-		{[]string{"10.0.0.0/24"}, "203.0.113.7", "203.0.113.7"},
-		{[]string{"10.0.0.0/24"}, "198.51.100.1, 203.0.113.7", "203.0.113.7"}, // The first was made up by the client.
-		{[]string{"10.0.1.0/24"}, "203.0.113.7", "10.0.0.1"},                  // Another pod, not the gateway.
-	} {
-		extract, err := newIPExtractor(test.trusted)
-		require.NoError(t, err)
-		request := &http.Request{RemoteAddr: "10.0.0.1:1234", Header: http.Header{"X-Forwarded-For": {test.forwarded}}}
-		assert.Equal(t, test.want, extract(request), "%v", test)
-	}
-	_, err := newIPExtractor([]string{"nonsense"})
-	assert.Error(t, err)
 }

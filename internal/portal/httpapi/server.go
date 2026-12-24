@@ -12,10 +12,12 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
 	"github.com/jkratz55/nanaki/internal/logging/echolog"
 	"github.com/jkratz55/nanaki/internal/portal/auth"
+	"github.com/jkratz55/nanaki/internal/portal/clientip"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/events"
@@ -35,6 +37,7 @@ type Dependencies struct {
 	Authenticator *auth.Authenticator
 	Login         *auth.LoginHandler
 	Metrics       prometheus.Registerer
+	Tracer        trace.Tracer
 	Web           fs.FS        // the built web application; nil if there is none
 	Development   http.Handler // of everything below /dev, where nobody has to sign in; nil except in devMode
 	Logger        *zap.Logger
@@ -52,7 +55,7 @@ type Server struct {
 // starts serving.
 func NewServer(ctx context.Context, settings config.Config, dependencies Dependencies) (*Server, error) {
 	logger := dependencies.Logger.Named("http")
-	extractIP, err := newIPExtractor(settings.HTTP.TrustedProxyCIDRs)
+	extractIP, err := clientip.NewExtractor(settings.HTTP.TrustedProxyCIDRs)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +64,8 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 		HTTPErrorHandler: newErrorHandler(logger), //nolint:contextcheck // It uses the request's context.
 	})
 	router.Use(
-		identifyRequest(logger), //nolint:contextcheck // It uses the request's context.
+		identifyRequest(logger),                                         //nolint:contextcheck // It uses the request's context.
+		traceRequests(dependencies.Tracer),                              //nolint:contextcheck // It uses the request's context.
 		newRequestMetrics(dependencies.Metrics).observeRequests(logger), //nolint:contextcheck // It uses the request's context.
 		middleware.Recover(),
 		middleware.BodyLimit(maxBodyBytes),
@@ -114,22 +118,4 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	<-drained // Serve returns as soon as the draining starts.
 	return nil
-}
-
-// newIPExtractor returns what finds the address of a client. X-Forwarded-For counts
-// only as far as trusted proxies have written it.
-func newIPExtractor(trustedProxies []string) (echo.IPExtractor, error) {
-	if len(trustedProxies) == 0 {
-		return echo.ExtractIPDirect(), nil
-	}
-	// By default, Echo trusts every private address, which here is any other pod.
-	options := []echo.TrustOption{echo.TrustLoopback(false), echo.TrustLinkLocal(false), echo.TrustPrivateNet(false)}
-	for _, cidr := range trustedProxies {
-		_, network, err := net.ParseCIDR(cidr)
-		if err != nil {
-			return nil, fmt.Errorf("http.trustedProxyCidrs: %w", err)
-		}
-		options = append(options, echo.TrustIPRange(network))
-	}
-	return echo.ExtractIPFromXFFHeader(options...), nil
 }

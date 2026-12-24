@@ -13,12 +13,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
 	"github.com/jkratz55/nanaki/internal/buildinfo"
 	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/logging/grpclog"
+	"github.com/jkratz55/nanaki/internal/logging/otellog"
 	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/ops"
 	"github.com/jkratz55/nanaki/internal/outbound"
@@ -28,9 +30,11 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/events"
 	"github.com/jkratz55/nanaki/internal/portal/httpapi"
 	"github.com/jkratz55/nanaki/internal/portal/hub"
+	"github.com/jkratz55/nanaki/internal/portal/instances"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
 	"github.com/jkratz55/nanaki/internal/portal/metrics"
 	"github.com/jkratz55/nanaki/internal/portal/operations"
+	"github.com/jkratz55/nanaki/internal/portal/tracing"
 	"github.com/jkratz55/nanaki/web"
 )
 
@@ -103,7 +107,17 @@ func run(
 	}
 	replicaID := naming.NewReplicaID(hostname)
 	logger.Info("starting", zap.String("replica", replicaID))
-	store, err := openStore(ctx, settings.DB, replicaID, logger)
+	otellog.Install(logger)
+	traces, err := tracing.NewProvider(ctx, buildinfo.Get().Version)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := traces.Close(ctx); err != nil {
+			logger.Warn("the last traces are lost", zap.Error(err))
+		}
+	}()
+	store, err := openStore(ctx, settings.DB, replicaID, traces.Tracer(), logger)
 	if err != nil {
 		return err
 	}
@@ -119,12 +133,13 @@ func run(
 	if err != nil {
 		return err
 	}
-	fleet, err := openFleet(ctx, settings, registry, logger)
+	fleet, err := openFleet(ctx, settings, traces.Tracer(), registry, logger)
 	if err != nil {
 		return err
 	}
 	runner, err := jobs.NewRunner(db.NewLocker(store), registry, logger, append(tracker.Jobs(),
 		jobs.NewRetention(store, settings.Retention, clock.System{}, logger), authenticator.CleanupJob(), agents.LivenessJob(),
+		instances.NewCensus(store, settings.Dragonfly, registry).Job(),
 		metrics.NewPartitionJob(store, settings.Retention.Metrics, clock.System{}, logger),
 		fleet.workerJob(settings, replicaID, store, registry, logger),
 		jobs.Job{Name: indexerJob, Every: settings.GitOps.PollInterval, Singleton: true, Run: fleet.indexer(settings, store, registry, logger).Run})...)
@@ -135,7 +150,7 @@ func run(
 	listener := newListener(store, broker, agents, runner, logger)
 	server, err := newHTTPServer(ctx, settings, httpapi.Dependencies{
 		Store: store, Events: broker, Authenticator: authenticator, Login: auth.NewLoginHandler(store, authenticator),
-		Metrics: registry, Development: fleet.development, Logger: logger,
+		Metrics: registry, Tracer: traces.Tracer(), Development: fleet.development, Logger: logger,
 	})
 	if err != nil {
 		return err
@@ -237,8 +252,10 @@ func newAuthenticator(
 }
 
 // openStore connects to the database and makes sure that its schema is up to date.
-func openStore(ctx context.Context, settings config.DBConfig, replicaID string, logger *zap.Logger) (*db.Store, error) {
-	store, err := db.Open(ctx, db.Options{URL: settings.URL, MaxConns: settings.MaxConns, ApplicationName: replicaID})
+func openStore(
+	ctx context.Context, settings config.DBConfig, replicaID string, tracer trace.Tracer, logger *zap.Logger,
+) (*db.Store, error) {
+	store, err := db.Open(ctx, db.Options{URL: settings.URL, MaxConns: settings.MaxConns, ApplicationName: replicaID, Tracer: tracer})
 	if err != nil {
 		return nil, err
 	}

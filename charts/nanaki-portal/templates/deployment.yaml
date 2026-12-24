@@ -46,13 +46,18 @@ spec:
           image: {{ include "nanaki-portal.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [serve, --config=/etc/nanaki/config/config.yaml]
-          {{- with .Values.proxy }}
-          {{- if or .httpsProxy .httpProxy }}
+          {{- if or .Values.proxy.httpsProxy .Values.proxy.httpProxy .Values.extraEnv }}
           env:
+            {{- with .Values.proxy }}
+            {{- if or .httpsProxy .httpProxy }}
             - {name: HTTPS_PROXY, value: {{ .httpsProxy | quote }}}
             - {name: HTTP_PROXY, value: {{ .httpProxy | quote }}}
             - {name: NO_PROXY, value: {{ .noProxy | quote }}}
-          {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           ports:
             - {name: http, containerPort: 8080}

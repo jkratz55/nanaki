@@ -18,10 +18,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap/zaptest"
 
 	"github.com/jkratz55/nanaki/internal/portal/gitops"
 	"github.com/jkratz55/nanaki/internal/secret"
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 const (
@@ -118,7 +122,7 @@ func newTestClient(t *testing.T, change func(*Options), replies ...reply) (*Clie
 	if change != nil {
 		change(&options)
 	}
-	return NewClient(options, &http.Client{Transport: fake}, prometheus.NewRegistry(), zaptest.NewLogger(t)), fake
+	return NewClient(options, &http.Client{Transport: fake}, noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zaptest.NewLogger(t)), fake
 }
 
 func TestClient_Open(t *testing.T) {
@@ -127,7 +131,7 @@ func TestClient_Open(t *testing.T) {
 	defer server.Close()
 	options := testOptions
 	options.BaseURL = server.URL + "/context"
-	client := NewClient(options, server.Client(), prometheus.NewRegistry(), zaptest.NewLogger(t))
+	client := NewClient(options, server.Client(), noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zaptest.NewLogger(t))
 	opened, err := client.Open(t.Context(), gitops.OpenRequest{
 		Branch: changeBranch, Title: "nanaki: update", Description: "why", Reviewers: []string{"ada.lovelace@example.com"},
 	})
@@ -191,7 +195,7 @@ func TestClient_DefaultBranch(t *testing.T) {
 	defer server.Close()
 	options := testOptions
 	options.BaseURL, options.Branch = server.URL, ""
-	client = NewClient(options, server.Client(), prometheus.NewRegistry(), zaptest.NewLogger(t))
+	client = NewClient(options, server.Client(), noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zaptest.NewLogger(t))
 	for range 2 {
 		_, err := client.Open(t.Context(), gitops.OpenRequest{Branch: changeBranch})
 		require.NoError(t, err)
@@ -224,7 +228,8 @@ func TestClient_Mergeability(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
 		options := testOptions
 		options.BaseURL = server.URL
-		got, err := NewClient(options, server.Client(), prometheus.NewRegistry(), zaptest.NewLogger(t)).Mergeability(t.Context(), 1)
+		client := NewClient(options, server.Client(), noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zaptest.NewLogger(t))
+		got, err := client.Mergeability(t.Context(), 1)
 		server.Close()
 		require.NoError(t, err)
 		assert.Equal(t, want, got.Mergeable, body)
@@ -268,7 +273,7 @@ func TestClient_Merge_AsksForTheCommit(t *testing.T) {
 	defer server.Close()
 	options := testOptions
 	options.BaseURL = server.URL
-	merged, err := NewClient(options, server.Client(), prometheus.NewRegistry(), zaptest.NewLogger(t)).Merge(t.Context(), 412, 3, "")
+	merged, err := NewClient(options, server.Client(), noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zaptest.NewLogger(t)).Merge(t.Context(), 412, 3, "")
 	require.NoError(t, err)
 	assert.Equal(t, mergeCommit, merged.MergeCommit)
 }
@@ -365,7 +370,7 @@ func TestClient_AnswersFromSomebodyElse(t *testing.T) {
 	}))
 	options := testOptions
 	options.BaseURL = server.URL
-	client := NewClient(options, server.Client(), prometheus.NewRegistry(), zaptest.NewLogger(t))
+	client := NewClient(options, server.Client(), noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zaptest.NewLogger(t))
 	require.ErrorContains(t, client.Check(t.Context()), "not from Bitbucket's REST API")
 	for _, status = range []int{http.StatusFound, http.StatusNotFound, http.StatusBadGateway} {
 		_, err := client.Get(t.Context(), 1)
@@ -379,4 +384,27 @@ func TestClient_AnswersFromSomebodyElse(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "t0ken")
 	assert.InDelta(t, 1, testutil.ToFloat64(client.requests.WithLabelValues("get", "error")), 0)
+}
+
+func TestOptions_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, Options{Token: secret.New("hunter2")}, "hunter2")
+}
+
+func TestClient_MakesSpansWithoutTellingBitbucket(t *testing.T) {
+	var headers http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers = r.Header
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer server.Close()
+	spans := tracetest.NewSpanRecorder()
+	options := testOptions
+	options.BaseURL = server.URL
+	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("")
+	_, err := NewClient(options, server.Client(), tracer, prometheus.NewRegistry(), zaptest.NewLogger(t)).Get(t.Context(), 1)
+	require.Error(t, err)
+	require.Len(t, spans.Ended(), 1)
+	assert.Equal(t, "bitbucket get", spans.Ended()[0].Name())
+	assert.Equal(t, "Error", spans.Ended()[0].Status().Code.String())
+	assert.NotContains(t, headers, "Traceparent")
 }

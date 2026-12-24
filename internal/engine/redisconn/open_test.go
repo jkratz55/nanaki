@@ -10,6 +10,7 @@ import (
 
 	"github.com/jkratz55/nanaki/internal/secret"
 	"github.com/jkratz55/nanaki/internal/testutil/enginetest"
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 const timeout = 5 * time.Second
@@ -104,4 +105,8 @@ func TestOpen_GivesUpOnAServerThatIsNotThere(t *testing.T) {
 	_, err = Open(t.Context(), Options{Address: "192.0.2.1:6379", Timeout: 300 * time.Millisecond})
 	require.Error(t, err)
 	assert.Less(t, time.Since(began), 600*time.Millisecond, "there is a single attempt")
+}
+
+func TestOptions_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, Options{Passwords: []secret.Value{secret.New("hunter2")}}, "hunter2")
 }

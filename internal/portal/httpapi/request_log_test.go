@@ -33,7 +33,7 @@ func TestRequestMetrics_ObserveRequests(t *testing.T) {
 	assert.NotZero(t, fields["size"])
 	assert.Equal(t, "127.0.0.1", fields["remote_ip"])
 	assert.Contains(t, fields, "request_id")
-	assert.Contains(t, fields, "duration")
+	assert.Contains(t, fields, "duration_seconds")
 	assert.Equal(t, id, fields["user_id"])
 	for _, entry := range r.logs.All() {
 		for name, value := range entry.ContextMap() {

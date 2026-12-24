@@ -7,7 +7,7 @@ is the full design; the code refers to its sections, as in `SPEC §8.7`.
 
 **Status:** early implementation. Work packages WP-00 to WP-04, WP-10 to WP-18,
 WP-20 to WP-23, WP-30 to WP-32, WP-40 to WP-44, WP-50 to WP-53, WP-60 to WP-64
-and WP-70 to WP-72 of SPEC §21 are done: the foundations, the API contracts, and
+and WP-70 to WP-73 of SPEC §21 are done: the foundations, the API contracts, and
 a Controller that creates, upgrades, resizes, restarts, scales and deletes Redis
 instances, with TLS and network policies, and grows their volumes. It also
 rotates the passwords of Redis and Dragonfly instances and publishes them to
@@ -42,7 +42,9 @@ line client `nanaki` does what developers need for their instances: provision,
 change, operate and look into them, reveal their passwords, and wait for the
 result in scripts. Two Helm charts install all of it: see
 [docs/install.md](docs/install.md), and [docs/runbooks.md](docs/runbooks.md) for
-what can go wrong later.
+what can go wrong later. The Portal can send traces to an OpenTelemetry
+collector, and [docs/release.md](docs/release.md) says what to try before a
+release.
 
 ## Layout
 
@@ -72,6 +74,7 @@ make generate  # after changing api/, proto/ or the SQL in internal/portal/db
 make -j4 lint  # style, structure, import rules, protocol compatibility
 make test      # unit and integration tests
 make test-e2e  # everything together, in a cluster of its own
+make vulncheck # known vulnerabilities in the dependencies
 make build     # all four binaries, into bin/
 make docker    # container images
 ```

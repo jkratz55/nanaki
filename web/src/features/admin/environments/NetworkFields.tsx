@@ -25,6 +25,11 @@ export function NetworkFields() {
       />
       {isEnabled ? (
         <>
+          <Alert severity="info">
+            They only work if the network plugin of the cluster enforces them, as Cilium and Calico
+            do. Otherwise passwords and data can be read on their way between the pods of an
+            instance, which do not encrypt them.
+          </Alert>
           <Grid container spacing={3}>
             <Grid size={half}>
               <TextInput<EnvironmentValues>

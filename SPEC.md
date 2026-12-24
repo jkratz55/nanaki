@@ -358,6 +358,7 @@ nanaki/
 │   │   ├── kubelog/                Bridge: controller-runtime, client-go and klog into zap (Controller and Agent only)
 │   │   ├── echolog/                Bridge: Echo's *slog.Logger into zap (Portal only)
 │   │   ├── grpclog/                Bridge: grpc-go's logger into zap
+│   │   ├── otellog/                Bridge: errors of OpenTelemetry into zap
 │   │   └── redislog/               Bridge: go-redis's logger into zap
 │   ├── secret/                     Value: a string that redacts itself when formatted or encoded (§4.2.7 rule 9)
 │   ├── sealing/                    Credentials in a box that only one Portal replica can open (D-27)
@@ -399,6 +400,8 @@ nanaki/
 │   │   ├── auth/                   OIDC login, sessions, bearer validation, CSRF
 │   │   │   └── authtest/           An identity provider for tests
 │   │   ├── authz/                  Permission checks
+│   │   ├── clientip/               The address of a client, also behind a gateway
+│   │   ├── tracing/                Spans for an OpenTelemetry collector (§18.4)
 │   │   ├── catalog/                Cost centers, versions, config keys, clusters and their tokens, environments
 │   │   ├── teams/                  Teams, members, platform administrators
 │   │   ├── catalogfile/            Export and import of the catalog as YAML (§13.1)
@@ -450,7 +453,7 @@ nanaki/
 │   ├── postgres/                   Example CloudNativePG Cluster (§19.4)
 │   └── dev/                        Development services, the Portal's config for them, kind config (§19.6)
 │
-├── docs/                           install.md, runbooks.md (§19.5)
+├── docs/                           install.md, runbooks.md (§19.5), release.md (release checklist)
 │
 ├── web/                            React + TypeScript + Vite SPA (§15); web/embed.go exposes web/dist to Go (§13.15)
 │
@@ -534,7 +537,7 @@ All Go code in all four binaries produces structured logs through **zap** (`go.u
    ```
 3. **Injected, never global.** A logger is a constructor parameter of every long-lived type (`NewWorker(logger *zap.Logger, ...)`) and is kept in a field. `zap.L()`, `zap.S()` and `zap.ReplaceGlobals` are forbidden. Each type names its logger once, in its constructor: `logger.Named("gitops.worker")`. Names are lower-case, dot-separated, and mirror the package path below `internal/`.
 4. **Scoped fields travel in the context.** Code that starts a unit of work (HTTP middleware, the gRPC stream handler, a reconcile, a job run, a command execution) builds a child with `logger.With(...)` and stores it with `logging.WithContext(ctx, child)`. Code further down retrieves it with `logging.FromContext(ctx, fallback)`, which returns the context's logger or, when there is none, the `fallback` the caller passes (its own field). There is no hidden default, so a log line is never silently dropped.
-5. **Shared field names.** Keys are `snake_case` and are defined once, as constructor functions in `internal/logging/fields.go`: `logging.Component`, `RequestID`, `UserID`, `Cluster`, `InstanceID`, `Instance(namespace, name)`, `ChangeID`, `OperationID`, `SessionID`, `Engine`, `Pod`. Code uses these helpers rather than spelling the key, so one concept has one key in every binary (§18.1). Errors are always attached with `zap.Error(err)` (key `error`). Duration fields are named with a `_seconds` suffix.
+5. **Shared field names.** Keys are `snake_case` and are defined once, as constructor functions in `internal/logging/fields.go`: `logging.Component`, `RequestID`, `UserID`, `Cluster`, `InstanceID`, `Instance(namespace, name)`, `ChangeID`, `OperationID`, `SessionID`, `Engine`, `Pod`. Code uses these helpers rather than spelling the key, so one concept has one key in every binary (§18.1). Errors are always attached with `zap.Error(err)` (key `error`). Duration fields are named with a `_seconds` suffix, such as `duration_seconds` and `retry_in_seconds`.
 6. **Levels.**
 
    | Level | Use for |
@@ -567,6 +570,7 @@ All Go code in all four binaries produces structured logs through **zap** (`go.u
     | Echo v5 | `*slog.Logger` (`e.Logger`) | `echolog.New(logger)` in `internal/logging/echolog` returns `slog.New(zapslog.NewHandler(logger.Core()))` from `go.uber.org/zap/exp/zapslog`. (Verified against `zap/exp` v0.3.0: `NewHandler(core, ...HandlerOption)`.) |
     | grpc-go | `grpclog.LoggerV2` | `grpclog.Install(logger)` in `internal/logging/grpclog` calls `grpclog.SetLoggerV2(zapgrpc.NewLogger(logger.Named("grpc")))`. gRPC's own chatter is emitted at `warn` and above. Called by the Portal and the Agent. |
     | go-redis | `Printf` | `redislog.Install(logger)` in `internal/logging/redislog` calls `redis.SetLogger`. Everything is logged at `debug`, because the library does not grade its messages. Called by the Controller and the Agent. |
+    | OpenTelemetry | `otel.ErrorHandler` | `otellog.Install(logger)` in `internal/logging/otellog`. Traces that cannot be sent are a warning. Called by the Portal. |
     | Standard `log` (used internally by a few dependencies) | global | `zap.RedirectStdLog(logger)` in `main` |
 
     Reconcilers therefore hold a `*zap.Logger` field like every other type and derive a per-request child (`r.logger.With(logging.Instance(req.Namespace, req.Name))`); they do not use controller-runtime's `log.FromContext`.
@@ -673,7 +677,7 @@ Versions were verified against upstream registries on 2026-12-21. Implementers *
 | Cron parsing | `github.com/robfig/cron/v3` | v3.0.1 | Validation of snapshot schedules only. |
 | Versions | `golang.org/x/mod` | latest | `semver`, for comparing engine versions (rule U2). |
 | Metrics | `github.com/prometheus/client_golang` | v1.25.0 | |
-| Tracing (optional) | `go.opentelemetry.io/otel` | v1.48.0 | Off by default. |
+| Tracing (optional) | `go.opentelemetry.io/otel` | v1.48.0 | Off by default. With `otel/sdk` and `otlptracehttp` of the same version. The spans are made by hand (§18.4), without instrumentation libraries. |
 | Tests | `github.com/stretchr/testify` | v1.12.1 | `require` and `assert` only; no suites. |
 | Tests | `github.com/testcontainers/testcontainers-go` | v0.45.0 | Portal database tests, engine tests. |
 | Azure | `github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets` | v1.5.1 | Controller only. |
@@ -3801,6 +3805,7 @@ CREATE TABLE clusters (
   session_id         text,                      -- Hello.session_id: the Agent process
   connection_id      uuid,                      -- the current stream (§13.7.2)
   connected_replica  text,
+  connected_from     inet,                      -- address of the Agent, for the audit log (§17.2)
   connected_at       timestamptz,
   disconnected_at    timestamptz,
   last_heartbeat_at  timestamptz,
@@ -4077,7 +4082,7 @@ Migration `0002_seed_config_keys.sql` inserts the seed rows of §6.8.
 
 Migration `0003_seed_versions.sql` inserts the initial version catalog. Redis is seeded with 8.x only (§22.1 item 3); admins can add, deprecate or disable versions afterwards.
 
-Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, `0005_change_request_conflicts.sql` adds `change_requests.conflicts`, `0006_fleet_head.sql` adds `git_state.head`, and `0007_sealed_results.sql` adds the partial index `operations_sealed_idx`.
+Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, `0005_change_request_conflicts.sql` adds `change_requests.conflicts`, `0006_fleet_head.sql` adds `git_state.head`, `0007_sealed_results.sql` adds the partial index `operations_sealed_idx`, and `0008_cluster_address.sql` adds `clusters.connected_from`.
 
 | Engine | Version | Image | Default | Counts toward vCPU limit |
 |---|---|---|---|---|
@@ -4351,7 +4356,7 @@ Each replica keeps a registry of the sessions whose streams it holds. The databa
 
 **Sessions are told apart by `clusters.connection_id`**, a UUID that the hub makes up for every stream. `Hello.session_id` is not enough: an Agent keeps it when it reconnects, and often does so before the Portal has noticed that the old stream is dead. The late end of the old stream would then mark the cluster as disconnected although the new one is up.
 
-- **Accept.** After validating `Hello` (§12.2), in one transaction: `UPDATE clusters SET connected = true, connection_id, session_id, connected_replica = replicaID, connected_at = now(), last_heartbeat_at = now(), agent_version, kubernetes_version, capabilities`, and publish `cluster.updated`. Send `Welcome`.
+- **Accept.** After validating `Hello` (§12.2), in one transaction: `UPDATE clusters SET connected = true, connection_id, session_id, connected_replica = replicaID, connected_from, connected_at = now(), last_heartbeat_at = now(), agent_version, kubernetes_version, capabilities`, and publish `cluster.updated`. Send `Welcome`.
 - **Check.** A session asks the database whether it is still the current one and whether its token is still good. If there is a newer one, it sends `Goodbye{SUPERSEDED}` and closes the stream; if the token was revoked or the cluster deleted, `Goodbye{TOKEN_REVOKED}`. Otherwise it sets `last_heartbeat_at = now()` and `connected = true`, guarded by `connection_id`. A session checks:
   - when it has just been accepted, since its token may have been revoked meanwhile;
   - on every `cluster.updated` event about its cluster. Accepting a session on any replica publishes one, and so does revoking a token, so no notification channel of its own is needed;
@@ -4575,7 +4580,7 @@ Package `internal/portal/audit`. **How a row is written depends on the outcome**
 
 PostgreSQL refuses NUL and invalid UTF-8 in text. Both are replaced before writing, because a client could otherwise keep its actions out of the log, for instance with a crafted `User-Agent`. The `User-Agent` is cut at 512 bytes.
 
-Audited: every successful or denied state-changing API call; every credentials reveal; every change request transition; every operation creation and completion; login; cluster token creation and revocation; catalog changes; team membership changes.
+Audited: every successful or denied state-changing API call; every credentials reveal; every change request transition; every operation creation and completion; login; cluster token creation and revocation; an Agent taking the place of another one (§17.2); catalog changes; team membership changes.
 
 `details` holds request parameters and before/after values with secrets removed. Details are built one by one with `audit.Value(key, value)` and `audit.Change(key, before, after)`, which accept only plain types (strings, numbers, booleans, lists of strings); there is deliberately no way to pass a struct, a map, a `secret.Value` or an arbitrary request body.
 
@@ -4584,7 +4589,7 @@ Audited: every successful or denied state-changing API call; every credentials r
 Package `internal/portal/httpapi`.
 
 - **Routing.** Server interface and request/response types are generated by oapi-codegen (`echo5-server`, `strict-server`) from `api/openapi/portal.yaml` into `httpapi/apigen` (generated). The type `api` implements the strict interface; each resource group's handlers live in their own file with their own type (`teamsHandler`, `clustersHandler`, ...) embedded in `api`, so no type's methods span files (§4.2.1). `registerAPI` adds a route for **every** operation of the contract. The contract test calls each of them and insists on an answer that matches the contract.
-- **Middleware order:** request ID and request-scoped logger (a zap child with `request_id` stored in the context, §4.2.7 rule 4) → request logger and metrics (§18.2) → recover → body limit 1 MiB → secure headers → static assets → IP rate limit (`/auth/*` only, §17.7) → authentication and CSRF (one middleware, `Authenticator.Middleware`, so that no route can have one without the other) → per-identity rate limit (keyed by session or, for bearer tokens, by user ID; `429 rate_limited` with `Retry-After`) → OpenAPI request validation → handler.
+- **Middleware order:** request ID and request-scoped logger (a zap child with `request_id` stored in the context, §4.2.7 rule 4) → tracing (§18.4) → request logger and metrics (§18.2) → recover → body limit 1 MiB → secure headers → static assets → IP rate limit (`/auth/*` only, §17.7) → authentication and CSRF (one middleware, `Authenticator.Middleware`, so that no route can have one without the other) → per-identity rate limit (keyed by session or, for bearer tokens, by user ID; `429 rate_limited` with `Retry-After`) → OpenAPI request validation → handler.
 - **Request log.** One zap entry per request with method, path, route, status, size, duration, client address and user ID. It contains neither headers nor bodies nor the query string, in which the identity provider passes the authorization code to `/auth/callback`. Requests for the web application are logged at debug level. The logger is outside of `recover`, so that a panic is logged and counted as the 500 that it becomes. The metric label `route` is the route's pattern, `web` or `none`, never a path. An event stream is logged and counted when it ends, but not timed, because hours-long streams would hide how fast the Portal answers.
 - **Permissions.** Handlers call `access.toRead` or `access.toChange` before anything else. `toChange` writes the `denied` audit entry (§13.14), with the instance, cluster and team that it is about, so that refused attempts are found by the same filters as successful ones. Both answer `404 not_found` instead of `403` for a team that the caller may not see.
 - **Public API routes.** Exactly one route under `/api/v1` is exempt from authentication: `GET /api/v1/auth/config`, which the CLI needs before it can sign in. It is registered explicitly without the authentication middleware; there is no prefix-based exemption.
@@ -5454,7 +5459,7 @@ Instances are addressed as `<environment>/<name>` or by ID. `<name>` alone is ac
 - **A compromised Portal** can issue any command the protocol defines to any cluster: restart, flush, diagnostics, rotate, and reveal (it chooses the key the result is sealed to). It can also push to the fleet repo. It **cannot** run arbitrary commands or arbitrary Kubernetes API calls: the Agent implements a closed set of commands with validated parameters, and there is no "exec" or "apply" command. Deployments are limited by the Argo CD project (17.6).
 - **A compromised Agent** can read Secrets in its watched namespaces, restart workloads through the three annotation patches, and send false status. It cannot write Secrets, change specs, or write to Git.
 - **A compromised Controller** can read and write Secrets and workloads in its watched namespaces and write to the configured Key Vault.
-- **A stolen agent token** lets an attacker connect as that cluster. The legitimate Agent is superseded and logs it; the Portal shows the session change in the audit log (`cluster.session_replaced` with both session IDs and peer addresses). Tokens can be revoked individually.
+- **A stolen agent token** lets an attacker connect as that cluster. The legitimate Agent is superseded and logs it; the Portal shows the session change in the audit log (`cluster.session_replaced` with both session IDs and addresses). An entry is written when a session takes over from another Agent process that still counts as connected; an Agent that merely reconnects keeps its session ID and causes none. The address is that of the peer or, behind one of `http.trustedProxyCidrs`, what the gateway says in `x-forwarded-for`. Tokens can be revoked individually.
 
 ### 17.3 Where secrets live
 
@@ -5468,7 +5473,7 @@ Instances are addressed as `<environment>/<name>` or by ID. `<name>` alone is ac
 | Session cookie value | Browser cookie; SHA-256 in `sessions` | Plaintext in the database |
 | OIDC client secret, Bitbucket token, webhook secret, DB URL | Kubernetes Secret mounted as files into the Portal | ConfigMaps, logs |
 
-Types holding secret values redact themselves as `[REDACTED]` in every formatting and encoding path (§4.2.7 rule 9). A unit test per such type asserts that the value appears in none of: `fmt.Sprintf("%v %+v %#v %s", v, v, v, v)`, `json.Marshal(v)`, and the output of a zap logger (captured with `zaptest/observer` and with a JSON encoder writing to a buffer) given `zap.Any`, `zap.Stringer` and `zap.Reflect` fields holding it.
+Types holding secret values redact themselves as `[REDACTED]` in every formatting and encoding path (§4.2.7 rule 9). A unit test per such type asserts that the value appears in none of: `fmt.Sprintf("%v %+v %#v %s", v, v, v, v)`, `json.Marshal(v)`, and the output of a zap logger (captured with `zaptest/observer` and with a JSON encoder writing to a buffer) given `zap.Any`, `zap.Stringer` and `zap.Reflect` fields holding it. The tests are called `Test<Type>_HidesSecrets` and use `secrettest.AssertHidden` (`internal/testutil/secrettest`); `test/integration/secrets_test.go` finds every struct with a `secret.Value` and fails if one has no such test. Plain strings remain only where a secret crosses a boundary: rows of the database (`dbgen`), bodies of the API (`apigen`), the CLI's credentials file and the inside of a sealed box. Such values are passed on at once and never logged.
 
 ### 17.4 The Agent's access to Secrets
 
@@ -5484,7 +5489,7 @@ The Agent needs `get` on Secrets to authenticate to Redis and to serve reveal. M
 
 - Every user-supplied value that reaches a manifest passes `instancespec.Validate`. Names, team slugs and cost-center codes are constrained by regular expressions that make them safe as Kubernetes names and label values.
 - Manifests are built from typed structs and serialised by a YAML library. There is no string templating of YAML anywhere in Nanaki's own code, so there is no manifest injection path.
-- Config values are restricted by the allow-list's types and patterns and by the hard deny-list; values may not contain newlines (rejected for every `string` key regardless of pattern), which blocks `redis.conf` line injection. The rule is enforced in three places, because a `RedisInstance` can also be written by hand in Git or with `kubectl`, bypassing the Portal: the Portal validator (§6.5 V8), the CRD's CEL rules (§7.1), and the Controller before it renders (§8.4 step 5).
+- Config values are restricted by the allow-list's types and patterns and by the hard deny-list; values may not contain newlines (rejected for every `string` key regardless of pattern), which blocks `redis.conf` line injection. The rule is enforced in three places, because a `RedisInstance` can also be written by hand in Git or with `kubectl`, bypassing the Portal: the Portal validator (§6.5 V8), the CRD (a pattern on the type of the values, §7.1), and the Controller before it renders (§8.4 step 5).
 - Events returned by the `events` diagnostic are filtered by object UID, never by name prefix, so one team cannot read a neighbouring instance's events in the shared namespace (§11.8.3).
 - An `InstanceCredential` cannot be pointed at another instance's Secret: the Secret name is derived, not configurable, and the Controller refuses to touch a Secret controlled by a different owner (§8.9.1).
 - NetworkPolicy rules are never emitted with an empty peer list, which Kubernetes would read as "allow everyone" (§8.11, §9.4).
@@ -5510,7 +5515,8 @@ The Bitbucket service user can merge to the fleet repo. To bound what that impli
 - Sign-out lands on an unauthenticated page (`/signed-out`) so that a still-active identity-provider session cannot sign the user straight back in.
 - Diagnostics redact credentials in both `config` and `slowlog` output before it leaves the cluster (§11.8.3).
 - Rate limits (Echo `RateLimiter`, in-memory per replica): `/auth/*` 10 requests per minute per IP, which may come at once; credentials reveal 10 per minute per user; the API as a whole 50 requests per second per session with a burst of 100. Limits exist to blunt abuse, not for fairness, so per-replica accounting is acceptable.
-- `e.IPExtractor` trusts `X-Forwarded-For` only from `http.trustedProxyCidrs`.
+- Agents are not limited by rate: whoever has no valid token is refused after one indexed query.
+- `e.IPExtractor` (`internal/portal/clientip`, also used by the hub) trusts `X-Forwarded-For` only from `http.trustedProxyCidrs`.
 
 ### 17.8 Transport
 
@@ -5543,6 +5549,7 @@ Example line:
 {"ts":"2026-12-21T15:04:05.123Z","level":"info","logger":"gitops.worker","caller":"gitops/worker.go:214","msg":"change request merged","component":"portal","version":"1.0.0","change_id":"0195f2c4-7a10-7c3e-9b1e-2f6d0c1a9e55","instance_id":"0195f2c4-79ff-7d21-8a44-51b7e0c3d210","pr_id":412}
 ```
 
+- A request that fails because its client has gone away is no error of the Portal: it is logged at `debug`, and the request line and the metrics have the status 499.
 - HTTP: one line per request with method, route template (not the raw path), status, duration, bytes, user ID. Bodies and credential headers are never logged.
 - gRPC hub: session refusal, accept and close (with the reason, such as superseded, and the duration), snapshot summaries. Individual instance updates are logged at `debug`.
 - State machines: every change request and operation transition at `info` with `from` and `to`.
@@ -5559,7 +5566,7 @@ All components expose Prometheus metrics. Controller and Agent metrics are liste
 | `nanaki_portal_agents_connected` | gauge | |
 | `nanaki_portal_agent_sessions_total` | counter | `outcome` (`accepted`, `rejected`, `superseded`) |
 | `nanaki_portal_agent_messages_total` | counter | `type`, `direction` |
-| `nanaki_portal_instances` | gauge | `engine`, `status`, `managed` |
+| `nanaki_portal_instances` | gauge | `engine`, `status`, `managed`. Counted every 30 seconds by every replica: take the maximum of the replicas, not the sum. Deleted and rejected ones are left out |
 | `nanaki_portal_change_requests` | gauge | `status` |
 | `nanaki_portal_change_request_transitions_total` | counter | `from`, `to` |
 | `nanaki_portal_change_request_merge_seconds` | histogram | `policy` (creation to merge) |
@@ -5573,7 +5580,7 @@ All components expose Prometheus metrics. Controller and Agent metrics are liste
 | `nanaki_portal_metric_samples_rejected_total` | counter | `reason` (`timestamp`, `unknown`; §13.7.5) |
 | `nanaki_portal_sse_subscribers` | gauge | |
 | `nanaki_portal_job_runs_total`, `nanaki_portal_job_duration_seconds` | counter, histogram | `job`, `result` (`succeeded`, `failed`, `skipped`; skipped runs have no duration) |
-| `nanaki_portal_dragonfly_vcpus` | gauge | `kind` (`used`, `limit`) |
+| `nanaki_portal_dragonfly_vcpus` | gauge | `kind` (`used`, `limit`). Counted like the instances, as in §13.10. Missing if `dragonfly.licenseVcpuLimit` is 0 |
 
 Label cardinality rule: no label may carry an instance name, user, or free-form string. Per-instance engine metrics belong to the existing Prometheus stack (redis_exporter, Dragonfly's `/metrics`), not to Nanaki's own metrics.
 
@@ -5582,16 +5589,24 @@ Label cardinality rule: no label may carry an instance name, user, or free-form 
 | Component | `/healthz` (liveness) | `/readyz` (readiness) |
 |---|---|---|
 | Portal | Process is running | Startup complete (which includes migrations and OIDC discovery) and not shutting down, database reachable within 2 s, `LISTEN` connection up. The response names what is missing |
-| Controller | controller-runtime `healthz.Ping` | Caches synced |
+| Controller | controller-runtime `healthz.Ping` | Caches synced. A replica that is not the leader has none to wait for |
 | Agent | Process is running | Informers synced (independent of the Portal connection) |
 
 ### 18.4 Tracing
 
-Optional OpenTelemetry tracing in the Portal, off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: spans for HTTP requests, database queries and Bitbucket calls. Cross-process propagation to Agents is out of scope for v1.
+Optional OpenTelemetry tracing in the Portal (`internal/portal/tracing`), off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Spans are sent as OTLP over HTTP (`http/protobuf`); another `OTEL_EXPORTER_OTLP_PROTOCOL` is a startup error. The other standard variables work too, such as `OTEL_TRACES_SAMPLER` and `OTEL_EXPORTER_OTLP_HEADERS`; the chart passes them on with `extraEnv`. The tracer is injected, and there is no global one.
+
+| Span | When |
+|---|---|
+| `GET /api/v1/instances/:id` (method and route) | Every request to the API, for signing in, and of webhooks. It continues the trace of a `traceparent` header and carries `nanaki.request_id`. Not for files of the web application, nor for event streams, which last for hours |
+| `db GetInstance` (name of the query) | Every query that belongs to a span. Background jobs have none, because they look into the database every few seconds |
+| `bitbucket merge` (endpoint) | Every request to Bitbucket. Bitbucket is not sent a `traceparent` |
+
+Spans contain neither SQL, arguments, query strings nor what PostgreSQL says about an error, only its code. Cross-process propagation to Agents is out of scope for v1.
 
 ### 18.5 Suggested alerts (documentation deliverable)
 
-Portal has no connected agent for a registered cluster for 5 minutes; a change request has been `merged` without evidence for 15 minutes; indexer has not succeeded for 10 minutes; Bitbucket error rate above 20 % for 10 minutes; a `RedisInstance` has `RolloutComplete=False/Stalled`; `KeyVaultSynced=False` for 15 minutes; Agent metrics dropped; Dragonfly vCPUs above the limit.
+Portal has no connected agent for a registered cluster for 5 minutes; a change request has been `merged` without evidence for 15 minutes; indexer has not succeeded for 10 minutes; Bitbucket error rate above 20 % for 10 minutes; a `RedisInstance` has `RolloutComplete=False/Stalled`; `KeyVaultSynced=False` for 15 minutes; Agent metrics dropped; Dragonfly vCPUs above the limit. `docs/runbooks.md` has them as a `PrometheusRule`, each with what to do. A stalled rollout is visible as the phase `Degraded`. `test/integration/runbooks_test.go` checks that every metric and phase in the rules exists, and that §8.14, §11.11 and §18.2 list exactly the metrics of the code.
 
 ---
 
@@ -5845,7 +5860,7 @@ Run by `make test`; they need Docker.
 | **Drift and rebuild** | Hand-edit a manifest in the bare repo → `manifestDrift`; update without the flag → `409`; with the flag → overwritten. Then drop the Portal database, start empty, import the catalog → managed instances reappear with the same IDs and specs |
 | **Portal HA** | Two Portal processes; kill the one holding the agent stream while a restart is running → Agent reconnects to the other, which hears of the end of the restart; operations and SSE continue |
 
-Volume expansion cannot be tested on kind's default storage (no expansion support); it is covered by unit and envtest tests, by the StatefulSet recreation suite above for its riskiest step, and by a manual pre-release check on AKS recorded in the release checklist.
+Volume expansion cannot be tested on kind's default storage (no expansion support); it is covered by unit and envtest tests, by the StatefulSet recreation suite above for its riskiest step, and by a manual pre-release check on AKS recorded in the release checklist (`docs/release.md`).
 
 The browser suite of §15.11 is separate: `make test-ui-e2e` runs Playwright against the same stack (§4.5), after `make test-e2e` in CI.
 

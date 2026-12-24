@@ -7,19 +7,21 @@ package dbgen
 
 import (
 	"context"
+	"net/netip"
 )
 
 const connectCluster = `-- name: ConnectCluster :exec
 UPDATE clusters SET connected = true, connection_id = $1::uuid, session_id = $2::text,
-  connected_replica = $3::text, connected_at = now(), last_heartbeat_at = now(),
-  agent_version = $4::text, kubernetes_version = $5::text, capabilities = $6
-WHERE id = $7
+  connected_replica = $3::text, connected_from = $4, connected_at = now(), last_heartbeat_at = now(),
+  agent_version = $5::text, kubernetes_version = $6::text, capabilities = $7
+WHERE id = $8
 `
 
 type ConnectClusterParams struct {
 	ConnectionID      string
 	SessionID         string
 	Replica           string
+	Address           *netip.Addr
 	AgentVersion      string
 	KubernetesVersion string
 	Capabilities      []byte
@@ -31,6 +33,7 @@ func (q *Queries) ConnectCluster(ctx context.Context, arg ConnectClusterParams) 
 		arg.ConnectionID,
 		arg.SessionID,
 		arg.Replica,
+		arg.Address,
 		arg.AgentVersion,
 		arg.KubernetesVersion,
 		arg.Capabilities,

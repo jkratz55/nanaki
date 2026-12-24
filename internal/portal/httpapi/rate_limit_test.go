@@ -54,3 +54,16 @@ func TestRateLimit_CountsCallersOfTheAPISeparately(t *testing.T) {
 	assert.True(t, limited)
 	assert.Equal(t, http.StatusOK, r.call(t, "grace@example.com", http.MethodGet, "/me", nil, nil).status)
 }
+
+func TestRateLimit_LimitsRevealingPerUser(t *testing.T) {
+	r := start(t)
+	recordSome(t, r)
+	reveal := "/instances/" + r.instance(t, "a").ID.String() + "/credentials/reveal"
+	attempt := func(user string) int { return r.call(t, user, http.MethodPost, reveal, nil, nil).status }
+	for range revealLimit.burst {
+		assert.Equal(t, http.StatusConflict, attempt("ada@example.com"), "the cluster is offline")
+	}
+	assert.Equal(t, http.StatusTooManyRequests, attempt("ada@example.com"))
+	assert.NotEqual(t, http.StatusTooManyRequests, attempt("grace@example.com"))
+	assert.Equal(t, http.StatusOK, r.call(t, "ada@example.com", http.MethodGet, "/me", nil, nil).status, "only that")
+}

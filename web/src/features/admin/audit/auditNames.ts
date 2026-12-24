@@ -65,6 +65,7 @@ export const actionSuggestions = [
   'cluster.create',
   'cluster.update',
   'cluster.delete',
+  'cluster.session_replaced',
   'cluster_token.create',
   'cluster_token.revoke',
   'environment.create',

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -15,6 +16,10 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/httpapi/apigen"
 	"github.com/jkratz55/nanaki/internal/portal/problem"
 )
+
+// statusClientGone is what logs and metrics say if the client has not waited for the answer.
+// Nobody receives it. There is no official status for this; nginx uses the same.
+const statusClientGone = 499
 
 // refusal is how the API reports an error (SPEC §14.1).
 type refusal struct {
@@ -107,6 +112,14 @@ func (r refusal) body(requestID string) apigen.ErrorResponse {
 func newErrorHandler(logger *zap.Logger) echo.HTTPErrorHandler {
 	return func(c *echo.Context, err error) {
 		logger := logging.FromContext(c.Request().Context(), logger)
+		if errors.Is(err, context.Canceled) && c.Request().Context().Err() != nil {
+			// Nobody waits for the answer any more. That is not a failure of the Portal.
+			logger.Debug("request given up by the client", zap.Error(err))
+			if response, _ := echo.UnwrapResponse(c.Response()); response != nil && !response.Committed {
+				c.Response().WriteHeader(statusClientGone)
+			}
+			return
+		}
 		answer := refusalOf(err)
 		if answer.status == http.StatusInternalServerError {
 			logger.Error("request failed", zap.Error(err), zap.String("method", c.Request().Method), zap.String("route", c.Path()))

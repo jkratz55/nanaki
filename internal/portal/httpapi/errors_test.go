@@ -1,13 +1,18 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jkratz55/nanaki/internal/portal/auth"
 	"github.com/jkratz55/nanaki/internal/portal/authz"
@@ -42,4 +47,23 @@ func TestRefusalOf(t *testing.T) {
 		assert.Equal(t, test.code, answer.code)
 	}
 	assert.NotContains(t, refusalOf(errors.New("password of the database")).message, "password")
+}
+
+func TestNewErrorHandler_DoesNotBlameThePortalIfTheClientIsGone(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	router := echo.New()
+	router.HTTPErrorHandler = newErrorHandler(zap.New(core))
+	router.GET("/", func(*echo.Context) error { return fmt.Errorf("query: %w", context.Canceled) })
+	get := func(ctx context.Context) int {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
+		return recorder.Code
+	}
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	assert.Equal(t, statusClientGone, get(gone))
+	assert.Empty(t, logs.All())
+
+	assert.Equal(t, http.StatusInternalServerError, get(t.Context()), "something else was canceled")
+	assert.Equal(t, 1, logs.FilterLevelExact(zapcore.ErrorLevel).Len())
 }

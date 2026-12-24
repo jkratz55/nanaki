@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap/zaptest"
 
 	"github.com/jkratz55/nanaki/internal/clock"
@@ -56,7 +57,7 @@ func (s bitbucketServer) client(t *testing.T, token secret.Value) *bitbucketdc.C
 	require.NoError(t, err)
 	return bitbucketdc.NewClient(bitbucketdc.Options{
 		BaseURL: s.url, ProjectKey: s.project, RepositorySlug: s.repository, Token: token, RequestsPerSecond: 4,
-	}, httpClient, prometheus.NewRegistry(), zaptest.NewLogger(t))
+	}, httpClient, noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zaptest.NewLogger(t))
 }
 
 func (s bitbucketServer) gitURL() string {

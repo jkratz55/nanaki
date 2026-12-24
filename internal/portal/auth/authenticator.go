@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/jobs"
+	"github.com/jkratz55/nanaki/internal/secret"
 )
 
 // csrfHeader carries the session's token on requests that change something. Other
@@ -129,7 +129,7 @@ func isSafe(method string) bool {
 
 func hasCSRFToken(request *http.Request, caller Caller) bool {
 	sent := request.Header.Get(csrfHeader)
-	return caller.CSRFToken != "" && subtle.ConstantTimeCompare([]byte(sent), []byte(caller.CSRFToken)) == 1
+	return !caller.CSRFToken.IsEmpty() && caller.CSRFToken.Equal(secret.New(sent))
 }
 
 // CleanupJob returns the job that deletes expired sessions and abandoned logins.

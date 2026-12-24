@@ -171,6 +171,13 @@
     "proxy": {
       "$ref": "#/$defs/proxy"
     },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"]
+      }
+    },
     "gateway": {
       "type": "object",
       "additionalProperties": false,

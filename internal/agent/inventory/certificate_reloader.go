@@ -155,11 +155,11 @@ func (r *certificateReloader) checkOne(
 		return last
 	}
 	if err := r.reloadAll(ctx, resource, found); err != nil {
-		logger.Warn("not every pod has read the renewed certificate", zap.Error(err), zap.Duration("retry_in", certificateInterval))
+		logger.Warn("not every pod has read the renewed certificate", zap.Error(err), zap.Duration("retry_in_seconds", certificateInterval))
 		return last
 	}
 	if err := r.mark(ctx, resource, hash); err != nil {
-		logger.Warn("cannot record that the renewed certificate is in use", zap.Error(err), zap.Duration("retry_in", certificateInterval))
+		logger.Warn("cannot record that the renewed certificate is in use", zap.Error(err), zap.Duration("retry_in_seconds", certificateInterval))
 		return last
 	}
 	logger.Info("all pods use the present certificate", zap.String("hash", hash))

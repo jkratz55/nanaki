@@ -169,6 +169,6 @@ func (r *Repo) makeClone(ctx context.Context) error {
 	}
 	r.clone = created
 	r.logger.Info("cloned the fleet repository", zap.String("branch", created.branch.Short()), zap.String("commit", head),
-		zap.Duration("duration", r.clock.Now().Sub(started)))
+		zap.Duration("duration_seconds", r.clock.Now().Sub(started)))
 	return nil
 }

@@ -57,6 +57,9 @@ spec:
             sum(rate(nanaki_portal_bitbucket_requests_total{status=~"error|429|5.."}[10m]))
             / sum(rate(nanaki_portal_bitbucket_requests_total[10m])) > 0.2
           for: 10m
+        - alert: NanakiDragonflyLicenseExceeded
+          expr: >-
+            max(nanaki_portal_dragonfly_vcpus{kind="used"}) > max(nanaki_portal_dragonfly_vcpus{kind="limit"})
         - alert: NanakiJobsFailing
           expr: sum by (job) (increase(nanaki_portal_job_runs_total{result="failed"}[30m])) > 5
 ```
@@ -78,7 +81,7 @@ kubectl logs --namespace nanaki-system deployment/nanaki-agent --tail 50
 |---|---|
 | `Unauthenticated`, or that the token was revoked | The token in the Secret `nanaki-agent-token` is wrong or revoked. [Create another one](#a-token-has-leaked) |
 | `PermissionDenied` | The token belongs to another cluster than `agent.clusterName` says |
-| that another Agent has replaced it, again and again | Two Agents have the same token, such as in a copy of the cluster. Stop one of them |
+| that another Agent has replaced it, again and again | Two Agents have the same token, such as in a copy of the cluster. Stop one of them. The audit log has the addresses of both, with the action `cluster.session_replaced`. If you do not know one of them, [the token has leaked](#a-token-has-leaked) |
 | `x509` | The certificate of the host for Agents is not trusted. Set `agent.extraCa` |
 | that the stream has ended, always after the same time | The gateway limits how long requests may take: see [the installation](install.md#exposing-the-portal) |
 | nothing about the Portal | Look at the pod. Without the Secret it does not start. It connects only after it has read the state of the cluster |
@@ -172,10 +175,13 @@ The connection to the Portal is too slow or the Portal cannot keep up with its d
 
 ## Too many Dragonfly vCPUs
 
+*NanakiDragonflyLicenseExceeded. Usually somebody has created an instance without Nanaki, or the limit does not
+apply because `enforceLicenseLimit` is false.*
+
 From version 2.1, the license of Dragonfly allows its use in production free of charge only up to a
 number of vCPUs. *Administration → Dragonfly license* shows how many are in use and by which instances,
 also those that Nanaki only discovered. The limit is `config.dragonfly.licenseVcpuLimit`. The Portal
-refuses to exceed it, unless `enforceLicenseLimit` is false. There is no metric for it yet.
+refuses to exceed it, unless `enforceLicenseLimit` is false.
 
 To get below the limit, reduce shards or replicas, or buy a license and raise the number.
 

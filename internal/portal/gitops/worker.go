@@ -124,7 +124,7 @@ func (w *Worker) work(ctx context.Context, change dbgen.ChangeRequest) error {
 		backoff := backoff(change.Attempts)
 		release.Attempts, release.Error, release.PauseSeconds = change.Attempts+1, new(failed.Error()), backoff.Seconds()
 		w.logger.Warn("change request not handled; trying again", logging.ChangeID(change.ID), zap.String("status", change.Status),
-			zap.Int32("attempt", change.Attempts+1), zap.Duration("pause", backoff), zap.Error(failed))
+			zap.Int32("attempt", change.Attempts+1), zap.Duration("pause_seconds", backoff), zap.Error(failed))
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 	defer cancel()

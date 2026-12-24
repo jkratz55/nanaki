@@ -15,6 +15,7 @@ import (
 
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/secret"
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 func newSecret(data map[string]string) *corev1.Secret {
@@ -149,4 +150,8 @@ func TestResolver_Resolve_Fails(t *testing.T) {
 	assert.ErrorContains(t, err, "announce Service: away")
 	_, err = NewResolver(working, working, "cluster.local").Resolve(t.Context(), &agentpb.Instance{})
 	assert.ErrorContains(t, err, "unknown kind")
+}
+
+func TestAccess_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, Access{Password: secret.New("hunter2"), PreviousPassword: secret.New("hunter2")}, "hunter2")
 }

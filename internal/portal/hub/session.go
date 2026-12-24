@@ -103,14 +103,14 @@ func (s *session) run(ctx context.Context) error {
 	defer s.hub.metrics.connected.Dec()
 	defer s.close(ctx)
 	s.logger = s.logger.With(logging.SessionID(hello.GetSessionId()))
-	s.logger.Info("agent connected",
+	s.logger.Info("agent connected", zap.String("remote_ip", printAddress(s.agent.address)),
 		zap.String("agent_version", hello.GetAgentVersion()), zap.String("kubernetes_version", hello.GetKubernetesVersion()))
 
 	err = s.serve(ctx)
 	if errors.Is(err, endSuperseded) {
 		s.hub.metrics.countSession(outcomeSuperseded)
 	}
-	s.logger.Info("agent disconnected", zap.NamedError("reason", err), zap.Duration("duration", time.Since(started)))
+	s.logger.Info("agent disconnected", zap.NamedError("reason", err), zap.Duration("duration_seconds", time.Since(started)))
 	return s.end(err)
 }
 
@@ -168,8 +168,18 @@ func (s *session) open(ctx context.Context, hello *agentpb.Hello) error {
 	defer cancel()
 	s.lastRecorded = time.Now()
 	err = s.hub.store.WithTx(ctx, func(tx *db.Tx) error {
-		err := tx.ConnectCluster(ctx, dbgen.ConnectClusterParams{
-			ID: s.agent.clusterID, ConnectionID: s.connectionID, SessionID: hello.GetSessionId(), Replica: s.hub.replicaID,
+		before, err := tx.LockCluster(ctx, s.agent.clusterID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return endRevoked
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.agent.recordTakeover(ctx, tx, before, hello.GetSessionId()); err != nil {
+			return err
+		}
+		err = tx.ConnectCluster(ctx, dbgen.ConnectClusterParams{
+			ID: s.agent.clusterID, ConnectionID: s.connectionID, SessionID: hello.GetSessionId(), Replica: s.hub.replicaID, Address: s.agent.address,
 			AgentVersion: hello.GetAgentVersion(), KubernetesVersion: hello.GetKubernetesVersion(), Capabilities: document,
 		})
 		if err != nil {

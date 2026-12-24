@@ -45,7 +45,7 @@ func (m *Migrator) Apply(ctx context.Context) (err error) {
 		applied, err := provider.Up(ctx)
 		for _, migration := range applied {
 			m.logger.Info("migration applied",
-				zap.Int64("schema_version", migration.Source.Version), zap.Duration("duration", migration.Duration))
+				zap.Int64("schema_version", migration.Source.Version), zap.Duration("duration_seconds", migration.Duration))
 		}
 		if err != nil {
 			return fmt.Errorf("migrate the database: %w", err)

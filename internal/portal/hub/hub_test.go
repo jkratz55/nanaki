@@ -47,6 +47,7 @@ type replica struct {
 
 // replicaOptions says in what a replica differs from a normal one.
 type replicaOptions struct {
+	trustedProxies []string
 	deaf           bool // hears nothing from other replicas
 	agents         func(*config.AgentsConfig)
 	tls            config.GRPCTLSConfig
@@ -58,6 +59,7 @@ type replicaOptions struct {
 func startReplica(t *testing.T, store *db.Store, options replicaOptions) *replica {
 	t.Helper()
 	settings := config.Default()
+	settings.HTTP.TrustedProxyCIDRs = options.trustedProxies
 	settings.GRPC = config.GRPCConfig{Address: "127.0.0.1:0", TLS: options.tls}
 	if options.agents != nil {
 		options.agents(&settings.Agents)
@@ -225,10 +227,16 @@ func dial(t *testing.T, r *replica, authorization ...string) *fakeAgent {
 
 func dialWith(t *testing.T, r *replica, encryption credentials.TransportCredentials, authorization ...string) *fakeAgent {
 	t.Helper()
+	return dialFrom(t.Context(), t, r, encryption, authorization...)
+}
+
+func dialFrom(
+	ctx context.Context, t *testing.T, r *replica, encryption credentials.TransportCredentials, authorization ...string,
+) *fakeAgent {
+	t.Helper()
 	connection, err := grpc.NewClient(r.Address(), grpc.WithTransportCredentials(encryption))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = connection.Close() })
-	ctx := t.Context()
 	for _, value := range authorization {
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", value)
 	}

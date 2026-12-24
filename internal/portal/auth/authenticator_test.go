@@ -21,7 +21,7 @@ func TestAuthenticator_Middleware_CSRF(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		for want, header := range map[int][]http.Header{
 			http.StatusForbidden: {{}, {"X-Csrf-Token": {""}}, {"X-Csrf-Token": {"wrong"}}},
-			http.StatusOK:        {{"X-Csrf-Token": {caller.CSRFToken}}, {"Authorization": {"Bearer " + bearer}}},
+			http.StatusOK:        {{"X-Csrf-Token": {caller.CSRFToken.Reveal()}}, {"Authorization": {"Bearer " + bearer}}},
 		} {
 			for _, sent := range header {
 				status, _, _ := p.send(t, browser, method, p.url+"/me", sent)
@@ -40,7 +40,7 @@ func TestAuthenticator_Authenticate_BearerTokenWins(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, "bob@example.com", caller.Email)
 	assert.Equal(t, ViaBearer, caller.Via)
-	assert.Empty(t, caller.CSRFToken)
+	assert.True(t, caller.CSRFToken.IsEmpty())
 
 	status, _ = p.me(t, browser, http.Header{"Authorization": {"Bearer invalid"}})
 	assert.Equal(t, http.StatusUnauthorized, status, "even with a valid session")

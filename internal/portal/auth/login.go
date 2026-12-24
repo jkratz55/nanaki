@@ -17,6 +17,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/events"
+	"github.com/jkratz55/nanaki/internal/secret"
 )
 
 const (
@@ -54,16 +55,16 @@ func (h *LoginHandler) Register(group *echo.Group, authenticate echo.MiddlewareF
 
 // loginAttempt holds the secrets of one login.
 type loginAttempt struct {
-	state    string // comes back with the browser
-	nonce    string // comes back in the ID token
-	verifier string // proves to the provider that both requests are ours (PKCE)
+	state    string       // comes back with the browser
+	nonce    string       // comes back in the ID token
+	verifier secret.Value // proves to the provider that both requests are ours (PKCE)
 }
 
 // login sends the browser to the identity provider.
 func (h *LoginHandler) login(c *echo.Context) error {
-	attempt := loginAttempt{state: randomToken(), nonce: randomToken(), verifier: randomToken()}
+	attempt := loginAttempt{state: randomToken(), nonce: randomToken(), verifier: secret.New(randomToken())}
 	err := h.store.InsertLoginState(c.Request().Context(), dbgen.InsertLoginStateParams{
-		State: attempt.state, Nonce: attempt.nonce, CodeVerifier: attempt.verifier,
+		State: attempt.state, Nonce: attempt.nonce, CodeVerifier: attempt.verifier.Reveal(),
 		ReturnTo: SafeReturnTo(c.QueryParam("returnTo")), ExpiresAt: h.sessions.clock.Now().Add(loginTTL),
 	})
 	if err != nil {

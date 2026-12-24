@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 func servingCertificate(t *testing.T, certificate, key string) *ServingCertificate {
@@ -32,4 +34,9 @@ func TestServingCertificate_HashIgnoresTheKey(t *testing.T) {
 func TestNewServingCertificate_RefusesAnIncompleteSecret(t *testing.T) {
 	_, err := NewServingCertificate(&corev1.Secret{Data: map[string][]byte{corev1.TLSCertKey: []byte("certificate")}})
 	assert.ErrorContains(t, err, "incomplete")
+}
+
+func TestServingCertificate_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, servingCertificate(t, "certificate", "hunter2"), "hunter2")
+	secrettest.AssertHidden(t, *servingCertificate(t, "certificate", "hunter2"), "hunter2")
 }

@@ -11,7 +11,7 @@ WHERE id = @id AND (last_used_at IS NULL OR last_used_at < now() - interval '1 m
 
 -- name: ConnectCluster :exec
 UPDATE clusters SET connected = true, connection_id = @connection_id::uuid, session_id = @session_id::text,
-  connected_replica = @replica::text, connected_at = now(), last_heartbeat_at = now(),
+  connected_replica = @replica::text, connected_from = @address, connected_at = now(), last_heartbeat_at = now(),
   agent_version = @agent_version::text, kubernetes_version = @kubernetes_version::text, capabilities = @capabilities
 WHERE id = @id;
 

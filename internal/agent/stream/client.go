@@ -113,7 +113,7 @@ func (c *Client) Run(ctx context.Context) {
 			pauses = backoff{} // Another replica is waiting.
 		}
 		pause := pauses.next(lasted)
-		c.logger.Warn("not connected to the portal", zap.Error(err), zap.Duration("lasted", lasted), zap.Duration("retry_in", pause))
+		c.logger.Warn("not connected to the portal", zap.Error(err), zap.Duration("lasted_seconds", lasted), zap.Duration("retry_in_seconds", pause))
 		select {
 		case <-ctx.Done():
 			return
@@ -144,7 +144,7 @@ func (c *Client) connect(ctx context.Context) (lasted time.Duration, err error) 
 		return 0, explain(ctx, err)
 	}
 	c.logger.Info("connected to the portal",
-		zap.String("cluster_id", welcome.GetClusterId()), zap.Duration("heartbeat_interval", welcome.GetHeartbeatInterval().AsDuration()))
+		zap.String("cluster_id", welcome.GetClusterId()), zap.Duration("heartbeat_interval_seconds", welcome.GetHeartbeatInterval().AsDuration()))
 	c.sampler.SetInterval(welcome.GetMetricsInterval().AsDuration())
 	c.metrics.connected.Set(1)
 	defer c.metrics.connected.Set(0)

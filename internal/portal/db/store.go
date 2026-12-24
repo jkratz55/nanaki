@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/secret"
@@ -23,6 +24,7 @@ type Options struct {
 	MaxConns int32
 	// ApplicationName is how the connections are called in pg_stat_activity.
 	ApplicationName string
+	Tracer          trace.Tracer // for queries that are part of something bigger; nil means no spans
 }
 
 // Store runs queries on a pool of connections. Its embedded Queries each use any
@@ -50,6 +52,9 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		config.ConnConfig.RuntimeParams["application_name"] = options.ApplicationName
 	}
 	config.AfterConnect = readTimesAsUTC
+	if options.Tracer != nil {
+		config.ConnConfig.Tracer = queryTracer{options.Tracer}
+	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {

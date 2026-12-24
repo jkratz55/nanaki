@@ -65,6 +65,11 @@ proxy:
   httpProxy: ""
   noProxy: ""
 
+# Further environment variables, in the form of a container's "env". With
+# OTEL_EXPORTER_OTLP_ENDPOINT, the Portal sends traces to an OpenTelemetry collector (OTLP over
+# HTTP, usually port 4318).
+extraEnv: []
+
 # ---------------------------------------------------------------------------- Access
 # Agents keep one connection for days. Whatever is in front of the Portal must not end a gRPC
 # stream after a fixed time, nor one that has been silent for less than a minute.

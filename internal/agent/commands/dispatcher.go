@@ -218,7 +218,7 @@ func (d *Dispatcher) process(ctx context.Context, command *agentpb.Command) {
 	d.results.add(result, time.Now())
 	d.mu.Unlock()
 	d.metrics.record(kind.operation, result.GetStatus(), time.Since(started))
-	logger.Info("command finished", zap.Stringer("status", result.GetStatus()), zap.Error(err), zap.Duration("duration", time.Since(started)))
+	logger.Info("command finished", zap.Stringer("status", result.GetStatus()), zap.Error(err), zap.Duration("duration_seconds", time.Since(started)))
 	d.sendResult(ctx, result)
 }
 

@@ -91,6 +91,7 @@ type Cluster struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	ConnectionID      *string
+	ConnectedFrom     *netip.Addr
 }
 
 type ClusterToken struct {

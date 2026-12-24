@@ -37,6 +37,9 @@ KIND := $(TOOLS)/kind-$(KIND_VERSION)
 HELM_VERSION := v4.3.3
 HELM := $(TOOLS)/helm-$(HELM_VERSION)
 
+GOVULNCHECK_VERSION := v1.11.0
+GOVULNCHECK := $(TOOLS)/govulncheck-$(GOVULNCHECK_VERSION)
+
 # Everything "make generate" writes.
 CHART_CRDS := charts/nanaki-cluster/templates/crds
 GENERATED  := api/crds api/v1alpha1/zz_generated.deepcopy.go $(CHART_CRDS) internal/agentpb \
@@ -104,6 +107,12 @@ lint-charts: $(HELM)
 lint-web: $(WEB_MODULES)
 	npm --prefix web run typecheck
 	npm --prefix web run lint
+
+# Not part of "make lint": it needs the internet, and can fail without any change here.
+.PHONY: vulncheck
+vulncheck: $(GOVULNCHECK) $(WEB_MODULES) ## Look for known vulnerabilities in what Nanaki uses
+	$(GOVULNCHECK) ./...
+	npm --prefix web audit --omit=dev
 
 .PHONY: fmt
 fmt: $(GOLANGCI_LINT) ## Format the code
@@ -203,6 +212,11 @@ $(HELM):
 	@mkdir -p $(TOOLS)
 	GOBIN=$(abspath $(TOOLS)) go install helm.sh/helm/v4/cmd/helm@$(HELM_VERSION)
 	mv $(TOOLS)/helm $@
+
+$(GOVULNCHECK):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(abspath $(TOOLS)) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	mv $(TOOLS)/govulncheck $@
 
 $(CONTROLLER_GEN):
 	@mkdir -p $(TOOLS)

@@ -54,7 +54,7 @@ func Discover(
 		if errors.As(err, &mismatch) {
 			return nil, fmt.Errorf("auth.oidc.issuerUrl: %w", err)
 		}
-		logger.Warn("identity provider not available", zap.Error(err), zap.Duration("retry_in", discoveryPause))
+		logger.Warn("identity provider not available", zap.Error(err), zap.Duration("retry_in_seconds", discoveryPause))
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("identity provider not available: %w", err)
@@ -95,7 +95,7 @@ func newProvider(
 
 // signInURL returns where to send the browser.
 func (p *Provider) signInURL(attempt loginAttempt) string {
-	return p.oauth.AuthCodeURL(attempt.state, oidc.Nonce(attempt.nonce), oauth2.S256ChallengeOption(attempt.verifier))
+	return p.oauth.AuthCodeURL(attempt.state, oidc.Nonce(attempt.nonce), oauth2.S256ChallengeOption(attempt.verifier.Reveal()))
 }
 
 // redeem turns the code that the browser brought back into claims. It also returns the

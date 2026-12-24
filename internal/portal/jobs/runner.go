@@ -109,11 +109,11 @@ func (r *Runner) runOnce(ctx context.Context, job Job) {
 	r.metrics.record(job.Name, result, duration)
 	switch {
 	case err != nil:
-		logger.Error("job failed", zap.Error(err), zap.Duration("duration", duration))
+		logger.Error("job failed", zap.Error(err), zap.Duration("duration_seconds", duration))
 	case result == resultSkipped:
 		logger.Debug("job skipped: another replica is running it")
 	default:
-		logger.Debug("job finished", zap.Duration("duration", duration))
+		logger.Debug("job finished", zap.Duration("duration_seconds", duration))
 	}
 }
 

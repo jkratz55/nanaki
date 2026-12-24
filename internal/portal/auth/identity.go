@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
+	"github.com/jkratz55/nanaki/internal/secret"
 )
 
 // TeamRole is a user's role in a team.
@@ -49,8 +50,8 @@ func newIdentity(user dbgen.User, teamIDs, roles []string, via Method) Identity 
 // Caller is who has made a request, and what belongs to their session.
 type Caller struct {
 	Identity
-	CSRFToken string // empty for bearer tokens
-	session   []byte // key of the session; nil for bearer tokens
+	CSRFToken secret.Value // empty for bearer tokens
+	session   []byte       // key of the session; nil for bearer tokens
 }
 
 // Key identifies the session, or the user if there is none.

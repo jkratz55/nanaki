@@ -113,7 +113,7 @@ func (p *publisher) recordFailure(ctx context.Context, credential *v1alpha1.Inst
 	}
 	setCondition(credential, v1alpha1.ConditionKeyVaultSynced, metav1.ConditionFalse, reason, err.Error())
 	wait, isFirst := p.retries.failed(credential)
-	logger := logging.FromContext(ctx, p.logger).With(zap.String("reason", reason), zap.Duration("retry_after", wait), zap.Error(err))
+	logger := logging.FromContext(ctx, p.logger).With(zap.String("reason", reason), zap.Duration("retry_after_seconds", wait), zap.Error(err))
 	if reason == keyvault.ReasonRestoring {
 		logger.Info("waiting for Key Vault to restore a deleted secret")
 		return wait

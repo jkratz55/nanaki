@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
 	"github.com/jkratz55/nanaki/internal/clock"
@@ -46,7 +47,9 @@ type fleet struct {
 }
 
 // openFleet does not connect to the Git host yet.
-func openFleet(ctx context.Context, settings config.Config, registry *prometheus.Registry, logger *zap.Logger) (fleet, error) {
+func openFleet(
+	ctx context.Context, settings config.Config, tracer trace.Tracer, registry *prometheus.Registry, logger *zap.Logger,
+) (fleet, error) {
 	gitOps := settings.GitOps
 	options := gitrepo.Options{
 		Branch: gitOps.Branch, WorkDir: gitOps.WorkDir, Author: gitrepo.Author{Name: gitOps.Author.Name, Email: gitOps.Author.Email},
@@ -81,7 +84,7 @@ func openFleet(ctx context.Context, settings config.Config, registry *prometheus
 	pulls := bitbucketdc.NewClient(bitbucketdc.Options{
 		BaseURL: bitbucket.BaseURL, ProjectKey: bitbucket.ProjectKey, RepositorySlug: bitbucket.RepositorySlug, Token: bitbucket.Token,
 		Branch: gitOps.Branch, MergeStrategyID: bitbucket.MergeStrategyID, RequestsPerSecond: bitbucket.RequestsPerSecond,
-	}, client, registry, logger)
+	}, client, tracer, registry, logger)
 	return fleet{
 		repo: gitops.NewMeteredRepo(gitrepo.New(options, clock.System{}, logger), registry), pulls: pulls, check: pulls.Check,
 	}, nil

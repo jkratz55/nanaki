@@ -73,7 +73,7 @@ func (l *Listener) Run(ctx context.Context) {
 		if listened {
 			pause = minReconnection
 		}
-		l.logger.Warn("not receiving messages from other replicas", zap.Error(err), zap.Duration("retry_in", pause))
+		l.logger.Warn("not receiving messages from other replicas", zap.Error(err), zap.Duration("retry_in_seconds", pause))
 		select {
 		case <-ctx.Done():
 			return

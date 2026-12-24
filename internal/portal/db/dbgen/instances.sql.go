@@ -87,6 +87,42 @@ func (q *Queries) CountInstances(ctx context.Context, arg CountInstancesParams) 
 	return count, err
 }
 
+const countInstancesByStatus = `-- name: CountInstancesByStatus :many
+SELECT engine, status, managed, count(*) FROM instances WHERE status NOT IN ('deleted', 'rejected') GROUP BY engine, status, managed
+`
+
+type CountInstancesByStatusRow struct {
+	Engine  instancespec.Engine
+	Status  string
+	Managed bool
+	Count   int64
+}
+
+func (q *Queries) CountInstancesByStatus(ctx context.Context) ([]CountInstancesByStatusRow, error) {
+	rows, err := q.db.Query(ctx, countInstancesByStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountInstancesByStatusRow{}
+	for rows.Next() {
+		var i CountInstancesByStatusRow
+		if err := rows.Scan(
+			&i.Engine,
+			&i.Status,
+			&i.Managed,
+			&i.Count,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findActiveOperation = `-- name: FindActiveOperation :one
 SELECT id, kind, status, created_at FROM operations
 WHERE instance_id = $1 AND status IN ('queued', 'dispatched', 'running')

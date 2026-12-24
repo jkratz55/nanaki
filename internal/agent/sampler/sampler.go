@@ -121,7 +121,7 @@ func (s *Sampler) Run(ctx context.Context) {
 		case interval := <-s.intervals:
 			timer.Stop()
 			if interval > 0 && interval != s.interval {
-				s.logger.Info("sampling interval changed", zap.Duration("interval", interval))
+				s.logger.Info("sampling interval changed", zap.Duration("interval_seconds", interval))
 				s.interval = interval
 				next = s.after(time.Now())
 			}

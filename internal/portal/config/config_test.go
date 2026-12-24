@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jkratz55/nanaki/internal/secret"
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 // complete returns a configuration with everything that has no default.
@@ -108,4 +109,11 @@ func TestDBConfig_Validate_NeedsNothingElse(t *testing.T) {
 	assert.ErrorContains(t, c.DB.Validate(), "db.url")
 	c.DB.URL = secret.New("postgres://db/nanaki")
 	assert.NoError(t, c.DB.Validate())
+}
+
+func TestConfig_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, Config{
+		DB: DBConfig{URL: secret.New("hunter2")}, Auth: AuthConfig{OIDC: OIDCConfig{ClientSecret: secret.New("hunter2")}},
+		GitOps: GitOpsConfig{Bitbucket: BitbucketConfig{Token: secret.New("hunter2"), WebhookSecret: secret.New("hunter2")}},
+	}, "hunter2")
 }

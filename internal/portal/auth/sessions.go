@@ -15,6 +15,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
+	"github.com/jkratz55/nanaki/internal/secret"
 )
 
 const (
@@ -85,7 +86,7 @@ func (s *sessions) look(ctx context.Context, token string) (caller Caller, lastS
 		return Caller{}, time.Time{}, err
 	}
 	return Caller{
-		Identity: newIdentity(row.User, row.TeamIds, row.Roles, ViaSession), CSRFToken: row.CSRFToken, session: key,
+		Identity: newIdentity(row.User, row.TeamIds, row.Roles, ViaSession), CSRFToken: secret.New(row.CSRFToken), session: key,
 	}, row.LastSeenAt, nil
 }
 

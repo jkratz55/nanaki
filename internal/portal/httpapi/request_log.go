@@ -70,10 +70,7 @@ func (m *requestMetrics) observeRequests(logger *zap.Logger) echo.MiddlewareFunc
 			elapsed := time.Since(started)
 
 			request := c.Request()
-			status, size := http.StatusOK, int64(0)
-			if response, err := echo.UnwrapResponse(c.Response()); err == nil && response.Committed {
-				status, size = response.Status, response.Size
-			}
+			status, size := answerTo(c)
 			route, method := routeOf(c)
 			m.total.WithLabelValues(route, method, strconv.Itoa(status)).Inc()
 			if route != eventsRoute { // How long somebody has a page open says nothing about the Portal.
@@ -82,7 +79,7 @@ func (m *requestMetrics) observeRequests(logger *zap.Logger) echo.MiddlewareFunc
 
 			fields := []zap.Field{
 				zap.String("method", request.Method), zap.String("path", request.URL.Path), zap.String("route", route),
-				zap.Int("status", status), zap.Int64("size", size), zap.Duration("duration", elapsed), zap.String("remote_ip", c.RealIP()),
+				zap.Int("status", status), zap.Int64("size", size), zap.Duration("duration_seconds", elapsed), zap.String("remote_ip", c.RealIP()),
 			}
 			if caller, ok := auth.CallerFrom(request.Context()); ok {
 				fields = append(fields, logging.UserID(caller.UserID))
@@ -95,6 +92,14 @@ func (m *requestMetrics) observeRequests(logger *zap.Logger) echo.MiddlewareFunc
 			return nil
 		}
 	}
+}
+
+// answerTo returns the status and the size of the answer to a request.
+func answerTo(c *echo.Context) (status int, size int64) {
+	if response, err := echo.UnwrapResponse(c.Response()); err == nil && response.Committed {
+		return response.Status, response.Size
+	}
+	return http.StatusOK, 0
 }
 
 // routeOf returns the labels of a request for metrics. There must not be one for

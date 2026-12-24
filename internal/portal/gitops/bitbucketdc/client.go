@@ -18,6 +18,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"golang.org/x/time/rate"
 
@@ -53,6 +56,7 @@ type Options struct {
 // Client is a gitops.PullRequests for a repository in Bitbucket Data Center.
 type Client struct {
 	http     *http.Client
+	tracer   trace.Tracer
 	options  Options
 	url      string // of the repository in the REST API
 	limiter  *rate.Limiter
@@ -67,9 +71,11 @@ var _ gitops.PullRequests = (*Client)(nil)
 
 // NewClient returns a Client that sends its requests through client, whose timeout
 // applies to each of them.
-func NewClient(options Options, client *http.Client, registerer prometheus.Registerer, logger *zap.Logger) *Client {
+func NewClient(
+	options Options, client *http.Client, tracer trace.Tracer, registerer prometheus.Registerer, logger *zap.Logger,
+) *Client {
 	return &Client{
-		http: client, options: options, target: options.Branch,
+		http: client, tracer: tracer, options: options, target: options.Branch,
 		url: strings.TrimRight(options.BaseURL, "/") + "/rest/api/latest/projects/" + url.PathEscape(options.ProjectKey) +
 			"/repos/" + url.PathEscape(options.RepositorySlug),
 		limiter: rate.NewLimiter(rate.Limit(options.RequestsPerSecond), int(math.Ceil(options.RequestsPerSecond))),
@@ -304,7 +310,7 @@ func (c *Client) send(ctx context.Context, request call, result any) error {
 		if attempt == maxAttempts || paused+pause > maxPauses {
 			return fmt.Errorf("%s: %w", request.endpoint, newError(answered.status, answered.body))
 		}
-		c.logger.Warn("bitbucket limits the rate of requests", zap.String("endpoint", request.endpoint), zap.Duration("retry_in", pause))
+		c.logger.Warn("bitbucket limits the rate of requests", zap.String("endpoint", request.endpoint), zap.Duration("retry_in_seconds", pause))
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%s: %w", request.endpoint, ctx.Err())
@@ -332,13 +338,22 @@ func (c *Client) attempt(ctx context.Context, request call, body []byte) (answer
 	if body != nil {
 		message.Header.Set("Content-Type", "application/json")
 	}
+	// Bitbucket does not get to know the trace: it is none of its business.
+	_, span := c.tracer.Start(ctx, "bitbucket "+request.endpoint, trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("http.request.method", request.method)))
+	defer span.End()
 	response, err := c.http.Do(message)
 	if err != nil {
+		span.SetStatus(otelcodes.Error, "no answer")
 		c.requests.WithLabelValues(request.endpoint, "error").Inc()
 		return answer{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	c.requests.WithLabelValues(request.endpoint, strconv.Itoa(response.StatusCode)).Inc()
+	span.SetAttributes(attribute.Int("http.response.status_code", response.StatusCode))
+	if response.StatusCode >= http.StatusBadRequest {
+		span.SetStatus(otelcodes.Error, "")
+	}
 	content, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
 	if err != nil {
 		return answer{}, fmt.Errorf("read the answer: %w", err)

@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/portal/catalog"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
 	"github.com/jkratz55/nanaki/internal/portal/operations"
 )
@@ -163,6 +166,35 @@ func TestSession_IsSupersededWithoutBeingTold(t *testing.T) {
 	assert.Equal(t, two.replicaID, *cluster.row(t).ConnectedReplica)
 	current.beat(t)
 	assert.NotNil(t, current.receive(t).GetHeartbeatAck())
+}
+
+func TestSession_RecordsThatAnotherAgentTookOver(t *testing.T) {
+	store := dbtest.NewStore(t)
+	cluster := newCluster(t, store, "prod-east")
+	r := startReplica(t, store, replicaOptions{trustedProxies: []string{"127.0.0.0/8"}})
+	entries := func() []dbgen.AuditLog {
+		rows, err := store.ListAuditEntries(t.Context(), dbgen.ListAuditEntriesParams{Action: new("cluster.session_replaced"), MaxRows: 10})
+		require.NoError(t, err)
+		return rows
+	}
+	connect := func(hello *agentpb.Hello, address string) {
+		ctx := metadata.AppendToOutgoingContext(t.Context(), "x-forwarded-for", address)
+		a := dialFrom(ctx, t, r, insecure.NewCredentials(), "Bearer "+cluster.token.Reveal())
+		a.introduce(t, hello)
+		require.NotNil(t, a.receive(t).GetWelcome())
+	}
+	own, other := cluster.hello(), cluster.hello()
+	connect(own, "203.0.113.7")
+	connect(own, "203.0.113.7")
+	require.Empty(t, entries(), "it only connected again")
+
+	connect(other, "198.51.100.1")
+	found := entries()
+	require.Len(t, found, 1)
+	assert.Equal(t, cluster.id, *found[0].ClusterID)
+	assert.Equal(t, "system", found[0].ActorEmail)
+	assert.JSONEq(t, fmt.Sprintf(`{"session": {"before": %q, "after": %q}, "address": {"before": "203.0.113.7", "after": "198.51.100.1"}}`,
+		own.GetSessionId(), other.GetSessionId()), string(found[0].Details))
 }
 
 // An Agent that connects again has the same session ID as before.

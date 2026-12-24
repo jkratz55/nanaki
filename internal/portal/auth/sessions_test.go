@@ -37,8 +37,8 @@ func TestSessions_Find(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ada@example.com", caller.Email)
 	assert.Equal(t, ViaSession, caller.Via)
-	assert.NotEmpty(t, caller.CSRFToken)
-	assert.NotEqual(t, token, caller.CSRFToken)
+	assert.False(t, caller.CSRFToken.IsEmpty())
+	assert.NotEqual(t, token, caller.CSRFToken.Reveal())
 
 	_, err = s.find(t.Context(), string(hash(token)))
 	require.ErrorIs(t, err, ErrUnauthenticated, "what the database holds must not open the session")

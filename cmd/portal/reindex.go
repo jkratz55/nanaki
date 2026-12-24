@@ -9,6 +9,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 
 	"github.com/jkratz55/nanaki/internal/portal/config"
@@ -47,7 +48,7 @@ func reindex(ctx context.Context, settings config.Config, store *db.Store, logge
 	defer func() { err = errors.Join(err, os.RemoveAll(directory)) }()
 	settings.GitOps.WorkDir = directory
 	registry := prometheus.NewRegistry()
-	fleet, err := openFleet(ctx, settings, registry, logger)
+	fleet, err := openFleet(ctx, settings, noop.NewTracerProvider().Tracer(""), registry, logger)
 	if err != nil {
 		return err
 	}

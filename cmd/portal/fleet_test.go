@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -28,7 +29,7 @@ func TestOpenFleet_Bitbucket(t *testing.T) {
 	settings.GitOps.Bitbucket.ProjectKey, settings.GitOps.Bitbucket.RepositorySlug = "OPS", "fleet"
 	core, logs := observer.New(zap.ErrorLevel)
 
-	fleet, err := openFleet(t.Context(), settings, prometheus.NewRegistry(), zap.New(core))
+	fleet, err := openFleet(t.Context(), settings, noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zap.New(core))
 	require.NoError(t, err)
 	assert.Nil(t, fleet.development)
 	fleet.report(t.Context(), zap.New(core))
@@ -42,6 +43,6 @@ func TestOpenFleet_Bitbucket(t *testing.T) {
 func TestOpenFleet_LocalWithoutRepository(t *testing.T) {
 	settings := config.Default()
 	settings.GitOps.Provider, settings.GitOps.Local.Repository = config.GitProviderLocal, t.TempDir()+"/nothing"
-	_, err := openFleet(t.Context(), settings, prometheus.NewRegistry(), zap.NewNop())
+	_, err := openFleet(t.Context(), settings, noop.NewTracerProvider().Tracer(""), prometheus.NewRegistry(), zap.NewNop())
 	require.ErrorContains(t, err, "gitops.local.repository")
 }

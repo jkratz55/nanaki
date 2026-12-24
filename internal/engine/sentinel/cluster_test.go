@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jkratz55/nanaki/internal/engine/redisconn"
+	"github.com/jkratz55/nanaki/internal/secret"
+	"github.com/jkratz55/nanaki/internal/testutil/secrettest"
 )
 
 func TestMajority_IsCountedAgainstThePodsThereShouldBe(t *testing.T) {
@@ -72,4 +74,8 @@ func TestObserve_NamesAMasterOnlyIfThereIsNoDoubt(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCluster_HidesSecrets(t *testing.T) {
+	secrettest.AssertHidden(t, Cluster{Passwords: []secret.Value{secret.New("hunter2")}}, "hunter2")
 }
