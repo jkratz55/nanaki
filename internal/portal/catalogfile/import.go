@@ -21,8 +21,12 @@ import (
 
 // Import adds and changes what file contains, all of it or nothing. It never deletes
 // anything. A *problem.Error lists everything that is wrong with the file.
-func Import(ctx context.Context, store *db.Store, by audit.Source, file File) error {
-	return store.WithTx(ctx, func(tx *db.Tx) error {
+//
+// The file may be a backup that an older release has written, and the only one there is. What
+// that release allowed must not keep the rest from being restored: it is converted, or accepted
+// with a warning.
+func Import(ctx context.Context, store *db.Store, by audit.Source, file File) (warnings []string, err error) {
+	return db.InTx(ctx, store, func(tx *db.Tx) ([]string, error) {
 		i := &importer{tx: tx, by: by, file: file}
 		// Later entries refer to earlier ones.
 		for _, step := range []func(context.Context) error{
@@ -30,14 +34,36 @@ func Import(ctx context.Context, store *db.Store, by audit.Source, file File) er
 			i.importAdmins,
 		} {
 			if err := step(ctx); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if len(i.problems) > 0 {
-			return problem.Invalid(i.problems...)
+			return nil, problem.Invalid(i.problems...)
 		}
-		return nil
+		shared, err := sharedKeyVaults(ctx, tx)
+		return append(i.warnings, shared...), err
 	})
+}
+
+// sharedKeyVaults returns a warning for every two environments that could write to the same
+// secrets. New ones are refused, but older releases have accepted them.
+func sharedKeyVaults(ctx context.Context, tx *db.Tx) (warnings []string, err error) {
+	rows, err := tx.ListEnvironments(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for n, row := range rows {
+		mine := row.Environment.Settings.KeyVault
+		for _, other := range rows[n+1:] {
+			theirs := other.Environment.Settings.KeyVault
+			if mine != nil && theirs != nil && mine.Overlaps(*theirs) {
+				warnings = append(warnings, fmt.Sprintf("the environments %s and %s use the same Key Vault with similar prefixes (%q and %q): "+
+					"the password of an instance is not published if the other one has an instance of the same name. Change one of the prefixes.",
+					row.Environment.Name, other.Environment.Name, mine.SecretNamePrefix, theirs.SecretNamePrefix))
+			}
+		}
+	}
+	return warnings, nil
 }
 
 // importer applies a file. It carries on after an entry with a problem, in order to
@@ -47,6 +73,7 @@ type importer struct {
 	by       audit.Source
 	file     File
 	problems []instancespec.FieldError
+	warnings []string
 }
 
 // namesInFile are the fields that the file calls something else than the API.
@@ -199,6 +226,11 @@ func (i *importer) importVersions(ctx context.Context) error {
 func (i *importer) importConfigKeys(ctx context.Context) error {
 	key := func(k ConfigKey) string { return string(k.Engine) + " " + k.Key }
 	return forEach(i, "configKeys", i.file.ConfigKeys, key, func(k ConfigKey) error {
+		if k.Engine == instancespec.EngineRedis && k.ValueType != nil && *k.ValueType == instancespec.ValueTypeBool {
+			// Like the migration 0009 does with what is in the database.
+			k.ValueType, k.EnumValues = new(instancespec.ValueTypeEnum), &[]string{"yes", "no"}
+			i.warnings = append(i.warnings, fmt.Sprintf("the Redis setting %s has the values yes and no instead of the type bool now", k.Key))
+		}
 		in := catalog.ConfigKeyInput{
 			Engine: &k.Engine, Key: &k.Key, ValueType: k.ValueType, EnumValues: k.EnumValues, Min: k.Min, Max: k.Max,
 			Pattern: k.Pattern, Description: k.Description, Status: k.Status,
@@ -245,6 +277,7 @@ func (i *importer) importEnvironments(ctx context.Context) error {
 			_, err := catalog.UpdateEnvironment(ctx, i.tx, i.by, row.ID, in)
 			return err
 		}, func() error {
+			in.IsRestored = true
 			_, err := catalog.CreateEnvironment(ctx, i.tx, i.by, in)
 			return err
 		})

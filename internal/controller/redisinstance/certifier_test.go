@@ -182,6 +182,9 @@ func testWebhookDown(t *testing.T, f *fixture) {
 		reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
 		assert.Equal(t, metav1.ConditionTrue, reconciled.Status)
 		assert.Contains(t, reconciled.Message, "the Certificate could not be updated: ")
+		// It may be the issuer that is not the one that the spec asks for.
+		assertCondition(t, instance, v1alpha1.ConditionCertificateReady, metav1.ConditionFalse, "NotApplied")
+		assertCondition(t, instance, v1alpha1.ConditionReady, metav1.ConditionFalse, "NotApplied")
 	}
 	events := f.drainEvents()
 	require.Len(t, events, 1, "reported once")

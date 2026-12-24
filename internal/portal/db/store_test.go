@@ -1,7 +1,14 @@
 package db
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"io"
+	"net"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,6 +102,95 @@ func TestOpen_NoticesThatTheOtherEndIsGone(t *testing.T) {
 		var got string
 		require.NoError(t, store.pool.QueryRow(t.Context(), "SHOW "+name).Scan(&got))
 		assert.Equal(t, want, got, name)
+	}
+}
+
+func TestOpen_LimitsHowLongConnectingTakes(t *testing.T) {
+	address := postgrestest.NewDatabase(t)
+	for suffix, want := range map[string]time.Duration{"": connectTimeout, "connect_timeout=3": 3 * time.Second} {
+		separator := "?"
+		if strings.Contains(address, "?") {
+			separator = "&"
+		}
+		store, err := Open(t.Context(), Options{URL: secret.New(address + separator + suffix), MaxConns: 1})
+		require.NoError(t, err)
+		assert.Equal(t, want, store.pool.Config().ConnConfig.ConnectTimeout)
+		store.pool.Close()
+	}
+}
+
+// A host that disappears while connections are being opened must not take all places in the pool
+// for longer than it is away.
+func TestOpen_RecoversFromADatabaseThatWasSilent(t *testing.T) {
+	proxy := startProxy(t, postgrestest.NewDatabase(t))
+	store, err := Open(t.Context(), Options{URL: secret.New(proxy.url), MaxConns: 2})
+	require.NoError(t, err)
+	t.Cleanup(store.pool.Close)
+	store.pool.Reset()
+	require.Eventually(t, func() bool { return store.pool.Stat().TotalConns() == 0 }, 5*time.Second, 10*time.Millisecond)
+
+	proxy.swallows.Store(true)
+	for range 3 {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		require.Error(t, store.Ping(ctx))
+		cancel()
+	}
+	assert.EqualValues(t, 2, store.pool.Stat().TotalConns(), "attempts take all places")
+	proxy.swallows.Store(false)
+	ctx, cancel := context.WithTimeout(t.Context(), pingTimeout+5*time.Second)
+	defer cancel()
+	assert.NoError(t, store.Ping(ctx))
+}
+
+// proxy is between the store and the database.
+type proxy struct {
+	url string
+	// swallows makes connections lose serverSettings, so that no answer comes.
+	swallows atomic.Bool
+}
+
+func startProxy(t *testing.T, database string) *proxy {
+	t.Helper()
+	address, err := url.Parse(database)
+	require.NoError(t, err)
+	target := address.Host
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	address.Host = listener.Addr().String()
+	p := &proxy{url: address.String()}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return // The test is over.
+			}
+			go p.pass(client, target)
+		}
+	}()
+	return p
+}
+
+func (p *proxy) pass(client net.Conn, target string) {
+	defer func() { _ = client.Close() }()
+	server, err := net.Dial("tcp", target) //nolint:noctx // It ends with the client.
+	if err != nil {
+		return
+	}
+	go func() { _, _ = io.Copy(client, server) }()
+	defer func() { _ = server.Close() }()
+	buffer := make([]byte, 64*1024)
+	for {
+		n, err := client.Read(buffer)
+		if err != nil {
+			return
+		}
+		if p.swallows.Load() && bytes.Contains(buffer[:n], []byte("set_config")) {
+			continue
+		}
+		if _, err := server.Write(buffer[:n]); err != nil {
+			return
+		}
 	}
 }
 

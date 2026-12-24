@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -54,7 +55,7 @@ func newFixture(t *testing.T) *fixture {
 		events: recorder.Events, logs: logs,
 	}
 	f.reconciler = newReconciler(Dependencies{
-		Client: kube, Live: kube, Store: f.store, Config: settings, Recorder: recorder, Clock: f.clock, Logger: zap.New(core),
+		Client: kube, Live: kube, Store: f.store, Config: settings, Recorder: recorder, Clock: f.clock, Metrics: prometheus.NewRegistry(), Logger: zap.New(core),
 	}, f.servers)
 	return f
 }

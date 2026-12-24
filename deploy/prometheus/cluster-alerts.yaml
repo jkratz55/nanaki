@@ -30,7 +30,7 @@ spec:
           labels: {severity: warning}
           annotations: {summary: "{{ $labels.name }} in {{ $labels.instance_namespace }} is degraded or has failed"}
         - alert: NanakiKeyVaultFailing
-          expr: sum(increase(nanaki_controller_keyvault_requests_total{result="failed"}[15m])) > 0
+          expr: max by (instance_namespace, name) (nanaki_controller_keyvault_not_synced) == 1
           for: 15m
           labels: {severity: warning}
-          annotations: {summary: Passwords do not reach the Key Vault}
+          annotations: {summary: "The password of {{ $labels.name }} in {{ $labels.instance_namespace }} is not in the Key Vault"}

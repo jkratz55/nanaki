@@ -10,7 +10,8 @@ tests:
       - {series: 'nanaki_controller_chart_info{job="nanaki-controller"}', values: '1x120'}
       - {series: 'nanaki_agent_metrics_dropped_total{job="nanaki-agent"}', values: '3x120'}
       - {series: 'nanaki_redisinstance_phase{instance_namespace="redis", name="a", phase="Ready"}', values: '1x120'}
-      - {series: 'nanaki_controller_keyvault_requests_total{operation="set", result="failed"}', values: '1x120'}
+      # A secret that was deleted a moment ago is restored within minutes.
+      - {series: 'nanaki_controller_keyvault_not_synced{instance_namespace="redis", name="a", reason="RestoringDeletedSecret"}', values: '1x5 stale'}
       - {series: 'nanaki_portal_agents_connected{job="nanaki", pod="a"}', values: '0x120'}
       - {series: 'nanaki_portal_change_requests{status="merged"}', values: '0x120'}
       - {series: 'nanaki_portal_indexer_last_success_timestamp_seconds{pod="a"}', values: '0+60x120'}
@@ -47,7 +48,9 @@ tests:
       # The phase changes from one to the other after ten minutes.
       - {series: 'nanaki_redisinstance_phase{instance_namespace="redis", name="a", phase="Degraded"}', values: '1x9 stale'}
       - {series: 'nanaki_redisinstance_phase{instance_namespace="redis", name="a", phase="Failed"}', values: '_x9 1x60'}
-      - {series: 'nanaki_controller_keyvault_requests_total{operation="set", result="failed"}', values: '0+1x60'}
+      # The reason changes, but the password is still not there.
+      - {series: 'nanaki_controller_keyvault_not_synced{instance_namespace="redis", name="a", reason="Throttled"}', values: '1x9 stale'}
+      - {series: 'nanaki_controller_keyvault_not_synced{instance_namespace="redis", name="a", reason="SecretOwnedByOther"}', values: '_x9 1x60'}
       - {series: 'nanaki_portal_agents_connected{pod="a"}', values: '0x60'}
     alert_rule_test:
       - alertname: NanakiRedisInstanceNotHealthy
@@ -55,6 +58,11 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, instance_namespace: redis, name: a}
             exp_annotations: {summary: a in redis is degraded or has failed}
+      - alertname: NanakiKeyVaultFailing
+        eval_time: 18m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance_namespace: redis, name: a}
+            exp_annotations: {summary: The password of a in redis is not in the Key Vault}
     promql_expr_test:
       - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
         eval_time: 40m

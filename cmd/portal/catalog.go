@@ -53,8 +53,12 @@ func newCatalogCommand(configFile *string) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return withStore(command.Context(), *configFile, func(ctx context.Context, _ config.Config, store *db.Store, logger *zap.Logger) error {
-				if err := importCatalog(ctx, store, file, command.InOrStdin()); err != nil {
+				warnings, err := importCatalog(ctx, store, file, command.InOrStdin())
+				if err != nil {
 					return err
+				}
+				for _, warning := range warnings {
+					logger.Warn("somebody should look at this", zap.String("detail", warning))
 				}
 				logger.Info("catalog imported")
 				return nil
@@ -123,20 +127,20 @@ func exportCatalog(ctx context.Context, store *db.Store, to destination, output 
 	}
 }
 
-func importCatalog(ctx context.Context, store *db.Store, path string, input io.Reader) error {
+// importCatalog returns what somebody should look at although it was accepted.
+func importCatalog(ctx context.Context, store *db.Store, path string, input io.Reader) (warnings []string, err error) {
 	var content []byte
-	var err error
 	if path == "-" {
 		content, err = io.ReadAll(input)
 	} else {
 		content, err = os.ReadFile(path) //nolint:gosec // The administrator chooses the file.
 	}
 	if err != nil {
-		return fmt.Errorf("read the catalog file: %w", err)
+		return nil, fmt.Errorf("read the catalog file: %w", err)
 	}
 	file, err := catalogfile.Parse(content)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	by := audit.Source{Actor: audit.System, Origin: audit.Origin{UserAgent: "portal catalog import"}}
 	return catalogfile.Import(ctx, store, by, file)

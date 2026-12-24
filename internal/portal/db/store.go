@@ -19,7 +19,13 @@ import (
 const (
 	// openTimeout limits how long Open waits for the first connection.
 	openTimeout = 15 * time.Second
-	// pingTimeout is how long a connection from the pool may take to show that it still works.
+	// connectTimeout limits how long opening a connection takes, unless the URL says something
+	// else. The pool goes on with that after whoever wanted the connection has given up. If the
+	// host of the database is gone, all places in the pool would soon be taken by attempts that
+	// wait for an answer, also long after the database is back.
+	connectTimeout = 10 * time.Second
+	// pingTimeout is how long a connection may take to show that it still works, or to accept
+	// serverSettings.
 	pingTimeout = 5 * time.Second
 )
 
@@ -69,6 +75,9 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	}
 	config.AfterConnect = prepareConnection
 	config.PingTimeout = pingTimeout
+	if config.ConnConfig.ConnectTimeout == 0 {
+		config.ConnConfig.ConnectTimeout = connectTimeout
+	}
 	config.ConnConfig.DialFunc = (&net.Dialer{KeepAliveConfig: keepalive}).DialContext
 	if options.Tracer != nil {
 		config.ConnConfig.Tracer = queryTracer{options.Tracer}
@@ -97,6 +106,8 @@ func prepareConnection(ctx context.Context, conn *pgx.Conn) error {
 		OID:   pgtype.TimestamptzOID,
 		Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
 	})
+	ctx, cancel := context.WithTimeout(ctx, pingTimeout) // connectTimeout is over by now.
+	defer cancel()
 	_, err := conn.Exec(ctx, serverSettings)
 	return err
 }

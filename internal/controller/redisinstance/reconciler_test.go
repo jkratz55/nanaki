@@ -65,7 +65,7 @@ func newFixture(t *testing.T) *fixture {
 	logger := zaptest.NewLogger(t)
 	f := &fixture{kube: kube, events: recorder.Events, engine: &fakeEngine{}}
 	f.credential = credential.NewReconciler(credential.Dependencies{
-		Client: kube, Live: kube, Config: config.Default(), Recorder: recorder, Clock: clock.NewFake(testTime), Logger: logger,
+		Client: kube, Live: kube, Config: config.Default(), Recorder: recorder, Metrics: prometheus.NewRegistry(), Clock: clock.NewFake(testTime), Logger: logger,
 	})
 	f.reconciler = newReconciler(Dependencies{
 		Client: kube, Live: kube, Builder: chart.NewBuilder(embedded, "nanaki-system"), Config: config.Default(),

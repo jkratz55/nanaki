@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -44,6 +45,7 @@ type Dependencies struct {
 	Config   config.ControllerConfig
 	Recorder events.EventRecorder
 	Clock    clock.Clock
+	Metrics  prometheus.Registerer
 	Logger   *zap.Logger
 }
 
@@ -55,6 +57,7 @@ type Reconciler struct {
 	rotator   *rotator
 	publisher *publisher
 	recorder  events.EventRecorder
+	metrics   *metrics
 	logger    *zap.Logger
 }
 
@@ -89,6 +92,7 @@ func newReconciler(dependencies Dependencies, servers servers) *Reconciler {
 			logger:        logger,
 		},
 		recorder: dependencies.Recorder,
+		metrics:  newMetrics(dependencies.Metrics),
 		logger:   logger,
 	}
 }
@@ -110,6 +114,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	if err := r.client.Get(ctx, request.NamespacedName, credential); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.publisher.retries.forget(request.NamespacedName)
+			r.metrics.forget(request.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -118,6 +123,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		reconcile = r.finalize
 	}
 	checkAfter, err := reconcile(ctx, credential)
+	r.metrics.observe(credential)
 	if apierrors.IsConflict(err) {
 		// Something else changed the object. Look again rather than report an error.
 		return ctrl.Result{RequeueAfter: conflictRetryInterval}, nil

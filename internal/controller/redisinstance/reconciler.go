@@ -187,6 +187,7 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha1.RedisInst
 	if err != nil {
 		return ctrl.Result{}, errors.Join(convergeErr, err)
 	}
+	observed.certificateRemark = remark
 	var advanceErr error
 	if convergeErr == nil {
 		advanceErr = r.advance(ctx, instance, observed)

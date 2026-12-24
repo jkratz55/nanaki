@@ -147,9 +147,14 @@ func (h *changeRequestsHandler) GetChangeRequest(
 // ID of the change request to show.
 type decision func(tx *db.Tx, by audit.Source, view changeRequestView, caller auth.Caller) (string, error)
 
+// condition is something else that a decision depends on. Whether the caller may do something has
+// to be found out here and not in the decision: a refusal is recorded with a connection of its own
+// (SPEC §13.14). If the requests that wait for one held all the others, none would go on.
+type condition func(ctx context.Context, view changeRequestView) error
+
 // decide carries out a decision for which the caller needs the permission.
 func (h *changeRequestsHandler) decide(
-	ctx context.Context, id uuid.UUID, permission authz.Action, carryOut decision,
+	ctx context.Context, id uuid.UUID, permission authz.Action, carryOut decision, conditions ...condition,
 ) (apigen.ChangeRequestResponseJSONResponse, error) {
 	row, err := h.store.GetChangeRequest(ctx, id.String())
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -164,6 +169,11 @@ func (h *changeRequestsHandler) decide(
 	by, err := h.access.toChange(ctx, wanted)
 	if err != nil {
 		return apigen.ChangeRequestResponseJSONResponse{}, err
+	}
+	for _, check := range conditions {
+		if err := check(ctx, view); err != nil {
+			return apigen.ChangeRequestResponseJSONResponse{}, err
+		}
 	}
 	return db.InTx(ctx, h.store, func(tx *db.Tx) (apigen.ChangeRequestResponseJSONResponse, error) {
 		result, err := carryOut(tx, by, view, caller)
@@ -234,12 +244,9 @@ func (h *changeRequestsHandler) RetryChangeRequest(
 ) (apigen.RetryChangeRequestResponseObject, error) {
 	view, err := h.decide(ctx, request.ID, authz.ChangeRetry,
 		func(tx *db.Tx, by audit.Source, view changeRequestView, caller auth.Caller) (string, error) {
-			if err := h.requireNewOwner(ctx, tx.Queries, view); err != nil {
-				return "", err
-			}
 			submission, err := h.provisioner.Retry(ctx, tx, by, view.ChangeRequest, caller.IsAdmin)
 			return submission.ChangeID, err
-		})
+		}, h.requireNewOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -248,12 +255,12 @@ func (h *changeRequestsHandler) RetryChangeRequest(
 
 // requireNewOwner applies the rule of UpdateInstance for giving an instance to another team
 // to whoever tries that again.
-func (h *changeRequestsHandler) requireNewOwner(ctx context.Context, queries *dbgen.Queries, view changeRequestView) error {
+func (h *changeRequestsHandler) requireNewOwner(ctx context.Context, view changeRequestView) error {
 	change := view.ChangeRequest
 	if change.SpecBefore == nil || change.SpecAfter == nil || change.SpecBefore.Team == change.SpecAfter.Team {
 		return nil
 	}
-	team, err := queries.FindTeam(ctx, change.SpecAfter.Team)
+	team, err := h.store.FindTeam(ctx, change.SpecAfter.Team)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return problem.NotFound("team")
 	}

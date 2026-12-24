@@ -35,6 +35,8 @@ type observation struct {
 
 	hasCertManager bool
 	certificate    *foreignapi.Certificate // nil if there is none
+	// certificateRemark is why the certificate could not be made what the spec asks for, or "".
+	certificateRemark string
 }
 
 // observer finds out how an instance is doing.

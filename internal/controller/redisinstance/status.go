@@ -113,6 +113,8 @@ func summariseCertificate(instance *v1alpha1.RedisInstance, observed observation
 		set(metav1.ConditionTrue, "NotRequired", "")
 	case !observed.hasCertManager:
 		set(metav1.ConditionFalse, "CertManagerNotInstalled", certManagerMissing)
+	case observed.certificateRemark != "": // There is one, but not the one that the spec asks for.
+		set(metav1.ConditionFalse, "NotApplied", observed.certificateRemark)
 	case isReady: // If the last renewal failed, the message says why.
 		set(metav1.ConditionTrue, "Issued", message)
 	case observed.certificate != nil && observed.certificate.Failure() != "":

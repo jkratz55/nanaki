@@ -253,3 +253,53 @@ was only started on macOS.
 - Screen readers, contrast, and browsers other than Chrome.
 - For approvals in Bitbucket, two questions need the real server: whether people can change their own e-mail address there, and
   how quickly a new commit shows up in the pull request.
+
+# Second review
+
+Reviewed: commit `42b1625`, 2026-12-24: the three commits that fixed 46 of the findings above, and what surrounds them.
+Five independent reviewers each read one area and tried to disprove their own suspicions. The findings below were checked a
+second time in the code, and the medium ones reproduced unless it says otherwise.
+
+**Answer:** there is nothing critical or high. Most fixes hold. Some were incomplete or had side effects.
+
+## Medium
+
+All five are fixed, with tests, and `SPEC.md` says the same.
+
+| # | Finding | From a fix? |
+|---|---|---|
+| 75 | After the host of the database was gone, attempts to connect could keep all places in the pool, so that the Portal stayed down although the database was back (`internal/portal/db/store.go`) | 15 was incomplete |
+| 76 | Refused retries of a change that moves an instance to another team recorded the refusal while holding a transaction. As many at once as there are connections blocked a replica (`change_requests_handler.go`) | 20 |
+| 77 | The alert about the Key Vault stayed silent if a secret belonged to something else or the identity was missing; Argo CD showed *Progressing* for good | 9, 32 |
+| 78 | If cert-manager refused a change of the TLS settings, the instance was reported as ready and the change as applied (read for the Portal's part) | 26 |
+| 79 | A nightly backup from an older release could be refused when it was imported | 6, 9 |
+
+## Smaller points
+
+| # | Finding | From a fix? |
+|---|---|---|
+| 80 | A runbook's command for HAProxy pods had a wrong label. **Fixed** | 48 |
+| 81 | An instance whose StatefulSet has lost its owner reference is stuck with `NameInUse`, also when it is deleted. The old release repaired it (`converger.go`, `requireFreeName`) | 4 |
+| 82 | While scaling up, a replica that runs but does not answer is never replaced, although another pod says it is the master. The code is more careful than SPEC §8.7.2 rule 5 | 25 |
+| 83 | A result that waited in the Agent during a long outage can still be lost if the next connection breaks at once; the operation then runs into its deadline | 24 was incomplete |
+| 84 | For releases that Nanaki does not manage, the only pod that calls itself master is trusted also if some Sentinels answered without a majority | no |
+| 85 | The limit of five diagnostics can be exceeded by requests that arrive at the same moment | 19 |
+| 86 | Members are offered to retry an administrator's "Apply environment settings", and are then told something wrong | 33 |
+| 87 | The CLI blames another command for every failure to lock its file, such as a missing permission | 40 |
+| 88 | The form for environments loses the keyboard focus if saving is refused | the fix in `42b1625` |
+| 89 | The recommended network policy of the Portal cuts off Agents that come through a load balancer instead of the gateway. The installation guide does not say so | 57 |
+| 90 | The release workflow publishes images and charts before it has built the CLI, which CI never builds for other systems | 37, 39 |
+| 91 | The runbook for a lost database gives the pod that copies the backup only 30 seconds | no |
+| 92 | If the Portal is restarted more often than every two days, the alert about jobs does not notice that the daily one fails | 32 |
+| 93 | If reading the fleet repository takes too long, the page of the repository does not say why | 15 |
+| 94 | Outdated text: README on CI, SPEC §4.1, §8.7.1, §8.7.6, §8.14 and §12 | 25, 36, 39 |
+| 95 | `TestConnection_WorksWithRealSentinels` can fail on a busy machine | no |
+
+## Upgrade from the first version
+
+Tried in kind with instances that `9b471ba` had created, with TLS, data and a replaced password: first the Portal, with the old
+Agent and Controller and an old Portal running beside it, then the cluster. All data and passwords stayed, and no pod was
+replaced by the upgrade. Two things have to be known if `9b471ba` was installed anywhere, which as far as is known is not the case:
+
+- The first change of every instance fails with `manifest_drift` and has to be confirmed as overwriting manual edits.
+- Secrets that it has written to a Key Vault lack the tag `cluster` and are refused. Delete them, or add the tag.

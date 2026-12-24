@@ -9,6 +9,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/portal/audit"
 	"github.com/jkratz55/nanaki/internal/portal/db"
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
 	"github.com/jkratz55/nanaki/internal/portal/problem"
 )
@@ -55,7 +56,36 @@ func load(t *testing.T, store *db.Store, content string) error {
 	t.Helper()
 	file, err := Parse([]byte(content))
 	require.NoError(t, err)
-	return Import(t.Context(), store, by, file)
+	_, err = Import(t.Context(), store, by, file)
+	return err
+}
+
+// Otherwise the only backup would be useless on the day when it is needed.
+func TestImport_RestoresWhatIsNotAllowedAnyMore(t *testing.T) {
+	old := dbtest.NewStore(t)
+	require.NoError(t, load(t, old, `
+formatVersion: 1
+clusters: [{name: one, displayName: One}, {name: two, displayName: Two}]
+environments:
+  - {name: first, displayName: First, cluster: one, settings: {keyVault: {vaultUrl: "https://kv-prod.vault.azure.net", secretNamePrefix: a-}}}
+  - {name: second, displayName: Second, cluster: two, settings: {keyVault: {vaultUrl: "https://kv-prod.vault.azure.net", secretNamePrefix: b-}}}
+`))
+	dbtest.Execute(t, old, `UPDATE environments SET settings = jsonb_set(settings, '{keyVault,secretNamePrefix}', '"nanaki-"')`)
+	file, err := Export(t.Context(), old)
+	require.NoError(t, err)
+	file.ConfigKeys = append(file.ConfigKeys, ConfigKey{Engine: instancespec.EngineRedis, Key: "activerehashing", ValueType: new(instancespec.ValueTypeBool)})
+
+	restored := dbtest.NewStore(t)
+	warnings, err := Import(t.Context(), restored, by, file)
+	require.NoError(t, err)
+	require.Len(t, warnings, 2)
+	assert.Contains(t, warnings[0], "activerehashing")
+	assert.Contains(t, warnings[1], "the environments first and second use the same Key Vault")
+	key, err := restored.FindConfigKey(t.Context(), dbgen.FindConfigKeyParams{Engine: instancespec.EngineRedis, Key: "activerehashing"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"yes", "no"}, key.EnumValues)
+	_, err = Import(t.Context(), restored, by, file)
+	require.NoError(t, err, "a second time")
 }
 
 func export(t *testing.T, store *db.Store) string {

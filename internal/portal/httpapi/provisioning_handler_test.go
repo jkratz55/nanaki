@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"net/http"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -132,6 +134,17 @@ func TestProvisioningHandler_UpdateInstance_ToAnotherTeam(t *testing.T) {
 	r.execute(t, `UPDATE change_requests SET status = 'failed' WHERE type = 'update'`)
 	retry := "/change-requests/" + moved.ChangeRequest.ID.String() + "/retry"
 	r.refused(t, member, http.MethodPost, retry, nil, http.StatusNotFound)
+	// Many at once, more than there are connections to the database, must not wait for each other.
+	began := time.Now()
+	var refusals sync.WaitGroup
+	for range 20 {
+		refusals.Go(func() {
+			assert.Equal(t, http.StatusNotFound, r.call(t, member, http.MethodPost, retry, nil, nil).status)
+		})
+	}
+	refusals.Wait()
+	assert.Less(t, time.Since(began), 4*time.Second)
+	assert.Len(t, r.outcomes(t, "change.retry"), 21, "each is in the audit log")
 	require.Equal(t, http.StatusAccepted, r.call(t, administrator, http.MethodPost, retry, nil, nil).status)
 }
 

@@ -5,7 +5,11 @@ local status = obj.status
 if status == nil or status.observedGeneration ~= obj.metadata.generation then
   return health
 end
-local failures = {Forbidden = true, AuthenticationFailed = true, RequestFailed = true}
+-- Somebody has to do something about these.
+local failures = {
+  Forbidden = true, AuthenticationFailed = true, RequestFailed = true, Disabled = true,
+  SecretOwnedByOther = true, SecretMissing = true, SecretCorrupt = true,
+}
 for _, condition in ipairs(status.conditions or {}) do
   if condition.type == "Ready" then
     health.message = condition.message or ""

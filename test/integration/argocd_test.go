@@ -97,6 +97,11 @@ func TestArgoCD_HealthChecks(t *testing.T) {
 			`{metadata: {generation: 1}, status: {observedGeneration: 1, conditions: [{type: Ready, status: "False", reason: Forbidden, message: "no role"}]}}`,
 			"Degraded", "no role",
 		},
+		{
+			"instance-credential.lua",
+			`{metadata: {generation: 1}, status: {observedGeneration: 1, conditions: [{type: Ready, status: "False", reason: SecretOwnedByOther, message: "taken"}]}}`,
+			"Degraded", "taken",
+		},
 		{"dragonfly.lua", `{}`, "Progressing", "Waiting for the Dragonfly operator"},
 		{"dragonfly.lua", `{status: {phase: Configuring}}`, "Progressing", "Configuring"},
 		{"dragonfly.lua", `{status: {phase: Ready}}`, "Healthy", ""},

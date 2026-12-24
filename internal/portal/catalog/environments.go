@@ -36,6 +36,9 @@ type EnvironmentInput struct {
 	// ETag is that of the environment which the request is based on (EnvironmentETag). If it
 	// is nil, the request applies to whatever there is.
 	ETag *string
+	// IsRestored accepts a new environment whose Key Vault settings overlap with those of another
+	// one. The caller has to warn about it.
+	IsRestored bool
 }
 
 func (in EnvironmentInput) apply(e *edit.Edit, row *dbgen.Environment) error {
@@ -109,8 +112,10 @@ func CreateEnvironment(ctx context.Context, tx *db.Tx, by audit.Source, in Envir
 		}
 		return row, err
 	}
-	if err := checkKeyVault(ctx, tx, row.ID, nil, row.Settings.KeyVault); err != nil {
-		return row, err
+	if !in.IsRestored {
+		if err := checkKeyVault(ctx, tx, row.ID, nil, row.Settings.KeyVault); err != nil {
+			return row, err
+		}
 	}
 	created, err := tx.InsertEnvironment(ctx, dbgen.InsertEnvironmentParams{
 		ID: row.ID, Name: row.Name, DisplayName: row.DisplayName, ClusterID: row.ClusterID, Settings: row.Settings,

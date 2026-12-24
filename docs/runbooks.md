@@ -176,7 +176,7 @@ kubectl describe redisinstance orders --namespace redis
 | `VolumesReady=False/StaleVolumesFound` | There are volumes of an earlier instance with the same name, with its data. If nobody needs them, delete them by hand. Nanaki never does that |
 | `Reconciled=False/NameInUse` | Something that Nanaki does not manage has objects of these names, such as a release of the chart redis-ha. The message names one. Nanaki changes nothing about it, and deleting the instance does not touch it either. Give the instance another name, or remove the other one |
 | `CredentialsReady=False/SecretMissing` | Somebody has deleted the Secret with the password, or the `InstanceCredential` with it, while the instance runs. [Put it back](#the-secret-with-a-password-is-gone) |
-| `CertificateReady=False` | cert-manager has not issued the certificate: `kubectl describe certificate` |
+| `CertificateReady=False` | cert-manager has not issued the certificate: `kubectl describe certificate`. With the reason `NotApplied`, it has refused what the instance asks for, or its webhook does not answer; the message says which. The instance goes on with the certificate it has, which may be from another issuer |
 | `Reconciled=False/InvalidSpec` | Somebody has edited the file by hand. Correct it in Git, or save the instance once more in the Portal |
 
 **Stop the Controller from touching an instance**, for example to repair it by hand: set `spec.paused: true`
@@ -226,7 +226,7 @@ kubectl describe instancecredential orders --namespace redis
 | `PartiallyApplied`, a pod is missing, has no address or does not answer | Repair the pod. The Controller tries again every 30 seconds |
 | `PartiallyApplied` with `WRONGPASS` or `NOAUTH` | [A server refuses the password](#a-server-refuses-the-password) |
 | `DualPassword`, with a time in `Finalize After` | Nothing: this is the time for applications to change over |
-| `DualPassword`, "HAProxy pods still use the previous password" | The new HAProxy pods do not start: `kubectl describe pods --namespace redis --selector nanaki.jkratz55.github.io/instance=orders,nanaki.jkratz55.github.io/component=haproxy` |
+| `DualPassword`, "HAProxy pods still use the previous password" | The new HAProxy pods do not start: `kubectl describe pods --namespace redis --selector nanaki.jkratz55.github.io/instance=orders,nanaki.jkratz55.github.io/component=proxy` |
 | `Finalizing` | The Redis pods are being replaced one after the other. If that does not go on, `RolloutComplete` of the RedisInstance says why |
 | `RotationAlreadyInProgress` | Somebody has asked for another password meanwhile. It is made after this one |
 
@@ -360,7 +360,7 @@ The audit log, the history of changes and operations, the metrics, and the teams
 Nanaki does not manage are gone.
 
 Each export is a file of its own, named after the time in UTC. To copy the newest one out of the volume, let
-a pod that has a shell mount it for a moment. Look at the file before you import it:
+a pod that has a shell mount it for a moment. A backup from an older release can be imported too. The log says what was adapted and what somebody should look at. Look at the file before you import it:
 
 ```bash
 kubectl apply --namespace nanaki --filename - <<'END'
