@@ -5,6 +5,7 @@ import Stack from '@mui/material/Stack';
 import Switch from '@mui/material/Switch';
 import { useQueryClient } from '@tanstack/react-query';
 import { FormProvider } from 'react-hook-form';
+import { ApiError } from '@/api/ApiError';
 import { createEnvironment, updateEnvironment, type Environment } from '@/api/generated';
 import { queryKeys } from '@/api/queryKeys';
 import { assignErrors } from '@/components/form/assignErrors';
@@ -40,7 +41,11 @@ export function EnvironmentForm({ environment, initial, onSaved }: EnvironmentFo
   const submission = useSubmission(toRequest(trimStrings(values)), {
     send: ({ name, clusterId, ...body }) =>
       isEdit
-        ? updateEnvironment({ path: { id: environment.id }, body })
+        ? updateEnvironment({
+            path: { id: environment.id },
+            body,
+            headers: { 'If-Match': environment.etag },
+          })
         : createEnvironment({ body: { name, clusterId, ...body } }),
     onSuccess: (saved) => {
       queryClient.setQueryData(queryKeys.admin.environments.detail(saved.id), saved);
@@ -51,6 +56,14 @@ export function EnvironmentForm({ environment, initial, onSaved }: EnvironmentFo
         queryKeys.instances.all,
       ]);
       onSaved(saved);
+    },
+    onError: (error) => {
+      if (isEdit && error instanceof ApiError && error.status === 412) {
+        // Then the page offers to begin again with what somebody else has saved.
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.admin.environments.detail(environment.id),
+        });
+      }
     },
   });
   const problems = assignErrors(submission.fields ?? [], values);

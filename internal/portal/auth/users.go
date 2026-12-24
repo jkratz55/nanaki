@@ -22,6 +22,9 @@ import (
 // Otherwise each of their requests would write to the database.
 const loginResolution = 5 * time.Minute
 
+// errUnverifiedEmail means that the identity provider does not vouch for the address.
+var errUnverifiedEmail = errors.New("the e-mail address is not verified")
+
 // errAccountConflict means that a new user has the e-mail address of an existing one.
 var errAccountConflict = errors.New("another account has this e-mail address")
 
@@ -44,6 +47,9 @@ func newUsers(store *db.Store, bootstrapAdmins []string, now clock.Clock, logger
 // identify returns the identity of a caller with a token, creating or updating the
 // user if necessary.
 func (u *users) identify(ctx context.Context, claims Claims) (Identity, error) {
+	if !claims.EmailVerified {
+		return Identity{}, errUnverifiedEmail
+	}
 	key := dbgen.GetIdentityBySubjectParams{Subject: claims.Subject, Email: claims.Email}
 	row, err := u.store.GetIdentityBySubject(ctx, key)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -75,8 +81,13 @@ func (u *users) isCurrent(row dbgen.GetIdentityBySubjectRow, claims Claims) bool
 		user.LastLoginAt != nil && u.clock.Now().Sub(*user.LastLoginAt) < loginResolution
 }
 
-// resolve finds or creates the user, and brings the row up to date.
+// resolve finds or creates the user, and brings the row up to date. The address must be
+// verified: people are added to teams and made administrators by their address, so somebody
+// who could enter a colleague's would get what is meant for the colleague, now or later.
 func (u *users) resolve(ctx context.Context, tx *db.Tx, claims Claims) (dbgen.User, error) {
+	if !claims.EmailVerified {
+		return dbgen.User{}, errUnverifiedEmail
+	}
 	user, err := u.findOrCreate(ctx, tx, claims)
 	if err != nil {
 		return dbgen.User{}, err
@@ -97,18 +108,15 @@ func (u *users) resolve(ctx context.Context, tx *db.Tx, claims Claims) (dbgen.Us
 }
 
 // findOrCreate identifies users by their subject. The e-mail address only counts for a
-// user who was added to a team before their first login. It must then be verified:
-// otherwise anybody could enter that address and take over the memberships.
+// user who was added to a team before their first login.
 func (u *users) findOrCreate(ctx context.Context, tx *db.Tx, claims Claims) (dbgen.User, error) {
 	user, err := tx.LockUserBySubject(ctx, claims.Subject)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return user, err
 	}
-	if claims.EmailVerified {
-		user, err = tx.ClaimUser(ctx, dbgen.ClaimUserParams{Subject: claims.Subject, Email: claims.Email})
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return user, err
-		}
+	user, err = tx.ClaimUser(ctx, dbgen.ClaimUserParams{Subject: claims.Subject, Email: claims.Email})
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return user, err
 	}
 	user, err = tx.InsertUser(ctx, dbgen.InsertUserParams{
 		ID: naming.NewID(), Subject: claims.Subject, Email: claims.Email, DisplayName: claims.displayName(),
@@ -127,7 +135,7 @@ func (u *users) findOrCreate(ctx context.Context, tx *db.Tx, claims Claims) (dbg
 // shouldBeAdmin applies auth.bootstrapAdmins. It never takes the role away, because
 // administrators can also be appointed in the Portal.
 func (u *users) shouldBeAdmin(user dbgen.User, claims Claims) bool {
-	return user.IsAdmin || (claims.EmailVerified && slices.Contains(u.admins, strings.ToLower(claims.Email)))
+	return user.IsAdmin || slices.Contains(u.admins, strings.ToLower(claims.Email))
 }
 
 func recordNewAdmin(ctx context.Context, tx *db.Tx, user dbgen.User) error {

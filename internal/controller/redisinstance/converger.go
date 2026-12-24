@@ -38,6 +38,7 @@ const (
 	reasonRenderFailed      = "RenderFailed"
 	reasonStaleVolumesFound = "StaleVolumesFound"
 	reasonScalingDown       = "ScalingDown"
+	reasonNameInUse         = "NameInUse" // by something that Nanaki does not manage
 )
 
 // halt ends converging without being a failure that trying again soon could fix.
@@ -80,10 +81,8 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 	if err != nil {
 		return err
 	}
-	if statefulSet == nil {
-		if err := c.refuseStaleVolumes(ctx, instance); err != nil {
-			return err
-		}
+	if err := c.requireFreeName(ctx, instance, statefulSet); err != nil {
+		return err
 	}
 	credential, err := c.ensureCredential(ctx, instance)
 	if err != nil {
@@ -130,6 +129,22 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 	return nil
 }
 
+// refuseInUse makes a halt of the error that an object exists already, such as that of a Helm
+// release of the same name. Taking it over would replace the configuration and the password
+// of a server that people use, and deleting the instance would delete its data.
+func refuseInUse(instance *v1alpha1.RedisInstance, err error) error {
+	foreign, isForeign := errors.AsType[*apply.OwnedByOther](err)
+	switch {
+	case !isForeign:
+		return err
+	case foreign.OwnerKind == v1alpha1.KindRedisInstance && foreign.OwnerName == instance.Name:
+		return &halt{reason: "WaitingForCleanUp", message: "Kubernetes is still deleting an earlier instance of this name"}
+	default:
+		return &halt{reason: reasonNameInUse, needsHuman: true, message: foreign.Error() +
+			"; remove what uses this name, or give the instance another one"}
+	}
+}
+
 // validate repeats what the API server and the Portal check. A setting becomes a
 // line of redis.conf, so accepting a bad one could turn off the password.
 func validate(instance *v1alpha1.RedisInstance) error {
@@ -147,6 +162,16 @@ func validate(instance *v1alpha1.RedisInstance) error {
 	return nil
 }
 
+// requireFreeName stops an instance whose StatefulSet or volumes are not its own, before
+// anything is scaled, grown or applied. Applying checks the other objects.
+func (c *converger) requireFreeName(ctx context.Context, instance *v1alpha1.RedisInstance, statefulSet *appsv1.StatefulSet) error {
+	if statefulSet == nil {
+		return c.refuseStaleVolumes(ctx, instance)
+	}
+	reference := apply.Reference{Group: appsv1.GroupName, Kind: "StatefulSet", Name: statefulSet.Name}
+	return refuseInUse(instance, apply.RequireOwner(statefulSet, reference, instance.UID))
+}
+
 // refuseStaleVolumes stops a new instance from starting on the volumes of an
 // earlier one with the same name, which may have been another team's.
 func (c *converger) refuseStaleVolumes(ctx context.Context, instance *v1alpha1.RedisInstance) error {
@@ -155,7 +180,7 @@ func (c *converger) refuseStaleVolumes(ctx context.Context, instance *v1alpha1.R
 		return err
 	}
 	for _, claim := range claims {
-		if isStale(claim, instance) {
+		if isForeign(claim, instance) {
 			return &halt{reason: reasonStaleVolumesFound, needsHuman: true, message: fmt.Sprintf(
 				"PersistentVolumeClaim %s is older than this instance and may hold the data of an earlier one; delete it to continue", claim.Name)}
 		}
@@ -171,7 +196,7 @@ func (c *converger) ensureCredential(ctx context.Context, instance *v1alpha1.Red
 		return nil, err
 	}
 	if err := c.applier.Apply(ctx, []*unstructured.Unstructured{desired}); err != nil {
-		return nil, err
+		return nil, refuseInUse(instance, err)
 	}
 	credential := &v1alpha1.InstanceCredential{}
 	if err := c.client.Get(ctx, client.ObjectKeyFromObject(instance), credential); client.IgnoreNotFound(err) != nil {
@@ -183,11 +208,12 @@ func (c *converger) ensureCredential(ctx context.Context, instance *v1alpha1.Red
 	return credential, nil
 }
 
-// isStale reports whether a volume is left over from an earlier instance of the
-// same name. An instance that has had objects before was checked at the time.
-func isStale(claim corev1.PersistentVolumeClaim, instance *v1alpha1.RedisInstance) bool {
+// isForeign reports whether a volume belongs to something else of the same name: an
+// earlier instance, or a Helm release. An instance that has had objects before was checked
+// at the time. One that was refused has never had any, so whatever there is is not its own.
+func isForeign(claim corev1.PersistentVolumeClaim, instance *v1alpha1.RedisInstance) bool {
 	isNew := len(instance.Status.Inventory) == 0 && instance.Status.FirstReadyAt == nil
-	return isNew && claim.CreationTimestamp.Before(&instance.CreationTimestamp)
+	return isNew && (isRefused(instance) || claim.CreationTimestamp.Before(&instance.CreationTimestamp))
 }
 
 // storagePlan is what the StatefulSet should say about its volumes.
@@ -262,8 +288,12 @@ func (c *converger) wantsServiceMonitors() bool {
 // applyObjects applies the objects, then deletes those of the last time that are
 // no longer wanted. The inventory only changes when everything worked.
 func (c *converger) applyObjects(ctx context.Context, instance *v1alpha1.RedisInstance, objects []*unstructured.Unstructured) error {
-	if err := c.applier.Apply(ctx, objects); err != nil {
-		return err
+	owned := make([]apply.Reference, len(instance.Status.Inventory))
+	for i, entry := range instance.Status.Inventory {
+		owned[i] = apply.Reference(entry)
+	}
+	if err := c.applier.Apply(ctx, objects, owned...); err != nil {
+		return refuseInUse(instance, err)
 	}
 	inventory := make([]v1alpha1.InventoryEntry, len(objects))
 	for i, object := range objects {

@@ -66,6 +66,9 @@ export function configKeySchema(before: ConfigKeyValues | undefined) {
       const separator = values.engine === 'redis' ? 'hyphens' : 'underscores';
       report('key', `1 to 64 lowercase letters, digits and ${separator}, beginning with a letter`);
     }
+    if (values.valueType === 'bool' && values.engine === 'redis') {
+      report('valueType', 'Redis has yes and no instead: choose one of several values');
+    }
     if (values.valueType === 'enum' && splitLines(values.enumValues).length === 0) {
       report('enumValues', 'Enter at least one value');
     }

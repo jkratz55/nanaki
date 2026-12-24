@@ -50,6 +50,7 @@ export function ConfigKeyFields({ before }: ConfigKeyFieldsProps) {
         choices={(['string', 'int', 'bool', 'enum'] as const).map((type) => ({
           value: type,
           label: valueTypeNames[type],
+          isDisabled: type === 'bool' && values.engine === 'redis',
         }))}
         isDisabled={isEdit}
       />

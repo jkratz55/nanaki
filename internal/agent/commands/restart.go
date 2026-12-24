@@ -30,6 +30,8 @@ const (
 const (
 	labelApp     = "app"
 	labelAppName = "app.kubernetes.io/name"
+	labelRole    = "role"
+	roleMaster   = "master"
 )
 
 // restarter replaces all pods of an instance, one after the other (SPEC §11.8.1). It only asks
@@ -80,17 +82,18 @@ type restartMethod interface {
 func (r *restarter) execute(ctx context.Context, work work) (output, error) {
 	started := time.Now()
 	ref := work.command.GetTarget()
-	name := client.ObjectKey{Namespace: ref.GetNamespace(), Name: ref.GetName()}
+	name, _, err := resourceOf(ref)
+	if err != nil {
+		return output{}, err
+	}
 	var method restartMethod
 	switch ref.GetKind() {
 	case agentpb.ResourceKind_RESOURCE_KIND_REDIS_INSTANCE:
 		method = redisInstanceRestart{}
 	case agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY:
 		method = dragonflyRestart{}
-	case agentpb.ResourceKind_RESOURCE_KIND_REDIS_HA_RELEASE:
-		method, name.Name = releaseRestart{}, naming.RedisStatefulSet(ref.GetName())
 	default:
-		return output{}, newRejection(agentpb.CommandResult_ERROR_CODE_UNSUPPORTED, "This version of the Agent does not know this kind of instance.")
+		method = releaseRestart{}
 	}
 	request := restart{
 		kubernetes: r.kubernetes, name: name, uid: types.UID(ref.GetUid()), marker: started.UTC().Format(time.RFC3339),
@@ -120,11 +123,34 @@ func (r *restarter) wait(ctx context.Context, method restartMethod, request rest
 
 // read gets the resource and makes sure that it is the one that was meant.
 func (r restart) read(ctx context.Context, into client.Object) error {
-	err := r.kubernetes.Get(ctx, r.name, into)
+	return requireSame(ctx, r.kubernetes, r.name, r.uid, into)
+}
+
+// resourceOf returns the name of an instance's resource, and an empty object to read it into.
+// The error is a rejection.
+func resourceOf(ref *agentpb.InstanceRef) (name client.ObjectKey, empty client.Object, err error) {
+	name = client.ObjectKey{Namespace: ref.GetNamespace(), Name: ref.GetName()}
+	switch ref.GetKind() {
+	case agentpb.ResourceKind_RESOURCE_KIND_REDIS_INSTANCE:
+		return name, &v1alpha1.RedisInstance{}, nil
+	case agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY:
+		return name, newDragonfly(), nil
+	case agentpb.ResourceKind_RESOURCE_KIND_REDIS_HA_RELEASE:
+		name.Name = naming.RedisStatefulSet(ref.GetName())
+		return name, &appsv1.StatefulSet{}, nil
+	default:
+		return name, nil, newRejection(agentpb.CommandResult_ERROR_CODE_UNSUPPORTED, "This version of the Agent does not know this kind of instance.")
+	}
+}
+
+// requireSame reads a resource and makes sure that it is the one with the UID. A later one of
+// the same name is another instance.
+func requireSame(ctx context.Context, kubernetes client.Reader, name client.ObjectKey, uid types.UID, into client.Object) error {
+	err := kubernetes.Get(ctx, name, into)
 	if client.IgnoreNotFound(err) != nil {
 		return err
 	}
-	if err != nil || into.GetUID() != r.uid {
+	if err != nil || into.GetUID() != uid {
 		return newFailure(agentpb.CommandResult_ERROR_CODE_NOT_FOUND, "The instance does not exist any more.")
 	}
 	return nil

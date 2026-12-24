@@ -61,13 +61,22 @@ func (t *terminator) deletePods(ctx context.Context, instance *v1alpha1.RedisIns
 // StatefulSet unless told otherwise. It waits until the volumes are gone, because
 // a new instance of the same name would refuse to start while they exist.
 func (t *terminator) deleteVolumes(ctx context.Context, instance *v1alpha1.RedisInstance) (done bool, err error) {
+	// The instance's own StatefulSet is gone. If there is one, the volumes are those of a
+	// Helm release that has the same name.
+	statefulSet, err := t.lookup.statefulSet(ctx, instance)
+	if err != nil {
+		return false, err
+	}
+	if statefulSet != nil && !metav1.IsControlledBy(statefulSet, instance) {
+		return true, nil
+	}
 	claims, err := t.lookup.dataVolumeClaims(ctx, instance, maxReplicas)
 	if err != nil {
 		return false, err
 	}
 	done = true
 	for i := range claims {
-		if isStale(claims[i], instance) {
+		if isForeign(claims[i], instance) {
 			continue // It is somebody else's data.
 		}
 		done = false

@@ -40,7 +40,7 @@ func createRedis(t *testing.T, kube client.Client, password string) *v1alpha1.Re
 		StringData: map[string]string{v1alpha1.SecretKeyPassword: password},
 	}
 	require.NoError(t, kube.Create(t.Context(), pod))
-	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1", PodIPs: []corev1.PodIP{{IP: "10.0.0.1"}}}
+	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: localAddress, PodIPs: []corev1.PodIP{{IP: localAddress}}}
 	require.NoError(t, kube.Status().Update(t.Context(), pod))
 	require.NoError(t, kube.Create(t.Context(), credentials))
 	require.NoError(t, kube.Create(t.Context(), instance))

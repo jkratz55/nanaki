@@ -14,6 +14,7 @@ const (
 	problemUnknownLogin problem = "This sign-in was not started in this browser, or it took too long. If this happens again, check that the browser accepts cookies from this site."
 	problemRefused      problem = "The identity provider did not let you sign in."
 	problemProvider     problem = "The identity provider could not confirm who you are. Try again in a moment."
+	problemUnverified   problem = "Your e-mail address is not verified. Confirm it with the identity provider, or ask the platform team for help."
 	problemConflict     problem = "Another account already uses your e-mail address. Ask the platform team for help."
 )
 

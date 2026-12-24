@@ -93,7 +93,7 @@ func (a *Authenticator) authenticateBearer(ctx context.Context, token string) (C
 		return Caller{}, ErrUnauthenticated
 	}
 	identity, err := a.users.identify(ctx, claims)
-	if errors.Is(err, errAccountConflict) {
+	if errors.Is(err, errAccountConflict) || errors.Is(err, errUnverifiedEmail) {
 		logger.Warn("access token refused", zap.Error(err), zap.String("subject", claims.Subject))
 		return Caller{}, ErrUnauthenticated
 	}

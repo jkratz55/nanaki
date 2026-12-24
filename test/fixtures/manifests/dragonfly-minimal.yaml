@@ -1,7 +1,10 @@
 # Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.
+# Checksum: sha256:ad13671141c2ffccc950332ccc3445d33fbcd3faff746016745d4de3571b4f07
 apiVersion: nanaki.jkratz55.github.io/v1alpha1
 kind: InstanceCredential
 metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false
   labels:
     app.kubernetes.io/managed-by: nanaki
     nanaki.jkratz55.github.io/engine: dragonfly
@@ -15,6 +18,8 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false
   labels:
     app.kubernetes.io/managed-by: nanaki
     nanaki.jkratz55.github.io/engine: dragonfly
@@ -54,6 +59,7 @@ apiVersion: dragonflydb.io/v1alpha1
 kind: Dragonfly
 metadata:
   annotations:
+    argocd.argoproj.io/sync-options: Delete=false
     nanaki.jkratz55.github.io/change-id: 0195f2c4-7a10-7c3e-9b1e-2f6d0c1a9e55
     nanaki.jkratz55.github.io/instance-id: 0195f2c4-79ff-7d21-8a44-51b7e0c3d210
     nanaki.jkratz55.github.io/requested-by: dev@example.com

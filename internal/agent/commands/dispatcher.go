@@ -122,7 +122,7 @@ type Dispatcher struct {
 func New(settings config.CommandsConfig, dependencies Dependencies) *Dispatcher {
 	return &Dispatcher{
 		inventory: dependencies.Inventory, outbox: dependencies.Outbox,
-		restarter: newRestarter(dependencies.Kubernetes), flusher: newFlusher(dependencies.Resolver),
+		restarter: newRestarter(dependencies.Kubernetes), flusher: newFlusher(dependencies.Resolver, dependencies.Kubernetes),
 		diagnoser: newDiagnoser(dependencies.Resolver, dependencies.Kubernetes, dependencies.Pods),
 		revealer:  &revealer{resolver: dependencies.Resolver}, rotator: newRotator(dependencies.Kubernetes),
 		metrics: newMetrics(dependencies.Metrics), logger: dependencies.Logger.Named("commands"),

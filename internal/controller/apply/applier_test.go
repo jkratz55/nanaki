@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,6 +61,30 @@ func TestApplier(t *testing.T) {
 		require.ErrorContains(t, err, "apply ConfigMap Not_A_Name")
 		_, err = read("later")
 		assert.True(t, apierrors.IsNotFound(err))
+	})
+	t.Run("takes nothing over", func(t *testing.T) {
+		helm := configMap("release", "helm", owner)
+		helm.SetOwnerReferences(nil)
+		require.NoError(t, kube.Create(t.Context(), helm))
+		require.NoError(t, kube.Create(t.Context(), configMap("other-owner", "other", "another")))
+		for name, want := range map[string]string{
+			"release":     "ConfigMap release exists already, and it does not belong to this instance",
+			"other-owner": "ConfigMap other-owner exists already, and it belongs to the Owner owner",
+		} {
+			err := applier.Apply(t.Context(), []*unstructured.Unstructured{configMap("before-"+name, "x", owner), configMap(name, "x", owner)})
+			_, isForeign := errors.AsType[*OwnedByOther](err)
+			assert.True(t, isForeign)
+			require.EqualError(t, err, want)
+			_, err = read("before-" + name)
+			assert.True(t, apierrors.IsNotFound(err), "nothing is applied at all")
+		}
+		stored, err := read("release")
+		require.NoError(t, err)
+		assert.Equal(t, "helm", stored.Data["key"])
+
+		unowned := configMap("unowned", "x", owner)
+		unowned.SetOwnerReferences(nil)
+		assert.NoError(t, applier.Apply(t.Context(), []*unstructured.Unstructured{unowned}), "devsync applies what belongs to nobody")
 	})
 	t.Run("prunes only what the owner controls", func(t *testing.T) {
 		require.NoError(t, applier.Apply(t.Context(), []*unstructured.Unstructured{

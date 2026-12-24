@@ -169,8 +169,13 @@ WHERE cluster_id = @cluster_id AND NOT managed AND environment_id IS NULL;
 
 -- name: UpdateEnvironment :one
 UPDATE environments SET display_name = @display_name, settings = @settings, active = @active, sort_order = @sort_order,
-  updated_at = now()
+  version = version + 1, updated_at = now()
 WHERE id = @id RETURNING *;
+
+-- name: LockKeyVaults :exec
+-- Makes changes of Key Vault settings wait for each other until the end of the transaction,
+-- since each has to see those of all environments.
+SELECT pg_advisory_xact_lock(hashtextextended('nanaki:key-vaults', 0));
 
 -- name: HasManagedInstances :one
 SELECT EXISTS (

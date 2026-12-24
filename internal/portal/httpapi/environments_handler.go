@@ -47,6 +47,7 @@ func newEnvironment(row dbgen.ListEnvironmentsRow) (apigen.Environment, error) {
 	item := apigen.Environment{
 		ID: parseID(environment.ID), Name: environment.Name, DisplayName: environment.DisplayName, Active: environment.Active,
 		SortOrder: int(environment.SortOrder), CreatedAt: environment.CreatedAt, UpdatedAt: environment.UpdatedAt,
+		Etag: catalog.EnvironmentETag(environment),
 	}
 	item.Cluster.ID, item.Cluster.Name = parseID(environment.ClusterID), row.ClusterName
 	// The generated type describes the same document.
@@ -123,6 +124,7 @@ func (h *environmentsHandler) UpdateEnvironment(
 		return nil, err
 	}
 	input := catalog.EnvironmentInput{
+		ETag: new(orZero(request.Params.IfMatch)),
 		Name: body.Name, ClusterID: optionalID(body.ClusterID), DisplayName: body.DisplayName, Active: body.Active,
 		SortOrder: body.SortOrder,
 	}

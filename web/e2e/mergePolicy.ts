@@ -16,7 +16,7 @@ export async function setMergePolicy(page: Page, mergePolicy: MergePolicy): Prom
     throw new Error(`There is no environment ${environmentName}. Has "make dev-up" been run?`);
   }
   const answer = await page.request.put(`/api/v1/admin/environments/${environment.id}`, {
-    headers: { 'X-CSRF-Token': me.csrfToken ?? '' },
+    headers: { 'X-CSRF-Token': me.csrfToken ?? '', 'If-Match': environment.etag },
     data: { settings: { ...environment.settings, mergePolicy } },
   });
   expect(answer.ok(), await answer.text()).toBe(true);

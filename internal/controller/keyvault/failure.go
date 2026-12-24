@@ -19,7 +19,9 @@ import (
 const (
 	// ReasonRestoring means that the secret had been deleted and is being restored.
 	// That takes a while and is not an error.
-	ReasonRestoring            = "RestoringDeletedSecret"
+	ReasonRestoring = "RestoringDeletedSecret"
+	// ReasonOwnedByOther means that the secret is not that of an instance of this cluster.
+	ReasonOwnedByOther         = "SecretOwnedByOther"
 	ReasonForbidden            = "Forbidden"
 	ReasonAuthenticationFailed = "AuthenticationFailed"
 	ReasonThrottled            = "Throttled"

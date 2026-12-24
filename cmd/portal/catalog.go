@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
+	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/portal/audit"
 	"github.com/jkratz55/nanaki/internal/portal/catalogfile"
 	"github.com/jkratz55/nanaki/internal/portal/config"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 )
+
+// defaultBackups is how many files "catalog export --directory" keeps.
+const defaultBackups = 30
 
 func newCatalogCommand(configFile *string) *cobra.Command {
 	command := &cobra.Command{
@@ -25,17 +28,24 @@ func newCatalogCommand(configFile *string) *cobra.Command {
 			"Of the configuration, only the sections db and log are needed.",
 	}
 	var file string
+	var to destination
 	export := &cobra.Command{
 		Use:   "export",
 		Short: "Write everything to a file",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
+			if to.keep < 1 {
+				return errors.New("--keep must be at least 1")
+			}
 			return withStore(command.Context(), *configFile, func(ctx context.Context, _ config.Config, store *db.Store, _ *zap.Logger) error {
-				return exportCatalog(ctx, store, file, command.OutOrStdout())
+				return exportCatalog(ctx, store, to, command.OutOrStdout())
 			})
 		},
 	}
-	export.Flags().StringVar(&file, "file", "", "path of the file; standard output if empty")
+	export.Flags().StringVar(&to.file, "file", "", "path of the file; standard output if empty")
+	export.Flags().StringVar(&to.directory, "directory", "", "directory for backups: each export gets a file of its own, named after the time")
+	export.Flags().IntVar(&to.keep, "keep", defaultBackups, "how many files stay in the directory")
+	export.MarkFlagsMutuallyExclusive("file", "directory")
 
 	load := &cobra.Command{
 		Use:   "import",
@@ -85,31 +95,32 @@ func withStore(
 	return run(ctx, settings, store, logger)
 }
 
-// exportCatalog writes to path, or to output if it is empty. An existing file is
-// replaced only once the new one is complete.
-func exportCatalog(ctx context.Context, store *db.Store, path string, output io.Writer) error {
+// destination is where an export goes: to a file, to a directory of backups, or to
+// standard output.
+type destination struct {
+	file, directory string
+	keep            int
+}
+
+func exportCatalog(ctx context.Context, store *db.Store, to destination, output io.Writer) error {
 	file, err := catalogfile.Export(ctx, store)
 	if err != nil {
 		return err
 	}
-	content, err := file.Encode()
-	if err != nil {
+	switch {
+	case to.directory != "":
+		_, err := catalogfile.Backups{Directory: to.directory, Keep: to.keep}.Add(file, clock.System{}.Now())
+		return err
+	case to.file != "":
+		return file.WriteTo(to.file)
+	default:
+		content, err := file.Encode()
+		if err != nil {
+			return err
+		}
+		_, err = output.Write(content)
 		return err
 	}
-	if path == "" {
-		_, err := output.Write(content)
-		return err
-	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(temporary.Name()) }() // Does nothing after the renaming.
-	_, err = temporary.Write(content)
-	if err := errors.Join(err, temporary.Sync(), temporary.Close()); err != nil {
-		return err
-	}
-	return os.Rename(temporary.Name(), path)
 }
 
 func importCatalog(ctx context.Context, store *db.Store, path string, input io.Reader) error {

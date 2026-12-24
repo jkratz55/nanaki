@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,7 +92,7 @@ func goldenInputs() map[string]input {
 	}
 }
 
-// A difference here makes every file in every fleet repository look edited by hand.
+// A difference here means that the next change of every instance also changes this.
 func TestRender_MatchesGoldenFiles(t *testing.T) {
 	for name, in := range goldenInputs() {
 		t.Run(name, func(t *testing.T) {
@@ -110,7 +111,7 @@ func TestRender_MatchesGoldenFiles(t *testing.T) {
 
 func TestRender_FormatsTheFile(t *testing.T) {
 	text := string(mustRender(t, full(instancespec.EngineDragonfly)))
-	assert.True(t, strings.HasPrefix(text, "# Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.\napiVersion: "))
+	assert.True(t, strings.HasPrefix(text, "# Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.\n# Checksum: sha256:"))
 	assert.True(t, strings.HasSuffix(text, "\n") && !strings.HasSuffix(text, "\n\n"))
 	assert.NotContains(t, text, "\r")
 	assert.NotContains(t, text, "null")
@@ -119,6 +120,8 @@ func TestRender_FormatsTheFile(t *testing.T) {
 	var kinds []string
 	for _, object := range objectsOf(t, []byte(text)) {
 		kinds = append(kinds, object.GetKind())
+		assert.Equal(t, "Delete=false", object.GetAnnotations()["argocd.argoproj.io/sync-options"],
+			"deleting the Application in Argo CD must not delete the %s", object.GetKind())
 	}
 	assert.Equal(t, []string{"InstanceCredential", "Certificate", "NetworkPolicy", "Dragonfly"}, kinds)
 }
@@ -220,8 +223,38 @@ func TestIsCanonical(t *testing.T) {
 			broken.version.Image = ""
 			assert.False(t, isCanonical(data, broken), "cannot be rendered")
 			assert.False(t, isCanonical(nil, broken), "nor is it nothing")
+
+			withoutChecksum := bytes.Join(slices.Delete(bytes.Split(data[:len(data):len(data)], []byte("\n")), 1, 2), []byte("\n"))
+			assert.True(t, isCanonical(withoutChecksum, in), "without its checksum")
 		})
 	}
+}
+
+func TestIsUntouched(t *testing.T) {
+	for name, in := range goldenInputs() {
+		t.Run(name, func(t *testing.T) {
+			data := mustRender(t, in)
+			assert.True(t, IsUntouched(data))
+			assert.False(t, IsUntouched(bytes.Replace(data, []byte("replicas: "), []byte("replicas: 1"), 1)), "an edited field")
+			assert.False(t, IsUntouched(append(bytes.Clone(data), '\n')), "one more character")
+			assert.False(t, IsUntouched(bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n"))), "other line ends")
+			assert.False(t, IsUntouched(append([]byte("# mine\n"), data...)), "a comment above")
+			assert.False(t, IsUntouched(bytes.Replace(data, []byte("sha256:"), []byte("sha256:0"), 1)), "another checksum")
+		})
+	}
+	assert.False(t, IsUntouched(nil))
+	assert.False(t, IsUntouched([]byte(header+"kind: Dragonfly\n")), "no checksum")
+	assert.False(t, IsUntouched([]byte(header+checksumPrefix)), "nothing else")
+}
+
+// A new release may add a label, or the library may wrap lines in another way. That must
+// not look as if somebody had edited every file there is.
+func TestIsUntouched_KnowsTheFilesOfOtherReleases(t *testing.T) {
+	in := minimal(instancespec.EngineRedis)
+	_, objects, _ := bytes.Cut(mustRender(t, in)[len(header):], []byte("\n"))
+	older := seal(bytes.Replace(objects, []byte("  labels:\n"), []byte("  labels:\n    old: label\n"), 1))
+	assert.False(t, IsCanonical(older, in.spec, in.env, in.version, in.meta))
+	assert.True(t, IsUntouched(older))
 }
 
 // objectsOf returns the objects in a file.

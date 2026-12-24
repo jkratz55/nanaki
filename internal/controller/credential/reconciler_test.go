@@ -47,12 +47,14 @@ func newFixture(t *testing.T) *fixture {
 	kube := kubetest.Start(t, scheme, "api/crds", "test/fixtures/crds")
 	recorder := events.NewFakeRecorder(100)
 	core, logs := observer.New(zap.DebugLevel)
+	settings := config.Default()
+	settings.ClusterName = "test"
 	f := &fixture{
 		kube: kube, servers: &fakeServers{}, store: newFakeStore(), clock: clock.NewFake(time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)),
 		events: recorder.Events, logs: logs,
 	}
 	f.reconciler = newReconciler(Dependencies{
-		Client: kube, Live: kube, Store: f.store, Config: config.Default(), Recorder: recorder, Clock: f.clock, Logger: zap.New(core),
+		Client: kube, Live: kube, Store: f.store, Config: settings, Recorder: recorder, Clock: f.clock, Logger: zap.New(core),
 	}, f.servers)
 	return f
 }
@@ -181,6 +183,7 @@ func TestReconciler_Reconcile(t *testing.T) {
 	t.Run("repairs metadata", func(t *testing.T) { testRepair(t, f) })
 	t.Run("refuses the secret of someone else", func(t *testing.T) { testForeignSecret(t, f) })
 	t.Run("never replaces a lost password", func(t *testing.T) { testLostPassword(t, f) })
+	t.Run("invents no password for a running instance", func(t *testing.T) { testRecreated(t, f) })
 	t.Run("takes a restored password", func(t *testing.T) { testRestoredPassword(t, f) })
 	t.Run("ignores what does not exist", func(t *testing.T) {
 		_, err := f.reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "default", Name: "nobody"}})
@@ -281,6 +284,42 @@ func testLostPassword(t *testing.T, f *fixture) {
 	require.NoError(t, f.kube.Delete(t.Context(), f.secret(t, "deleted")))
 	assertCondition(t, f.reconcile(t, "deleted"), v1alpha1.ConditionSecretReady, metav1.ConditionFalse, "SecretMissing")
 	assert.Contains(t, <-f.events, "SecretMissing")
+}
+
+// Whoever deletes the credential of a running instance deletes the Secret, too. The status
+// of the next credential knows nothing about it.
+func testRecreated(t *testing.T, f *fixture) {
+	for _, r := range []*rotation{f.runRedis(t, "recreated-redis"), f.runDragonfly(t, "recreated-dragonfly", "Ready")} {
+		engine := f.secret(t, r.name).Labels[naming.LabelEngine]
+		lost := f.secret(t, r.name)
+		require.NoError(t, f.kube.Delete(t.Context(), lost.DeepCopy())) // as Kubernetes does
+		f.remove(t, r.name)
+		f.drainEvents()
+		f.create(t, r.name, func(c *v1alpha1.InstanceCredential) { c.Spec.Engine = engine })
+		assertCondition(t, f.reconcile(t, r.name), v1alpha1.ConditionSecretReady, metav1.ConditionFalse, "SecretMissing")
+		assert.Contains(t, <-f.events, "SecretMissing")
+
+		// The administrator puts it back.
+		lost.ObjectMeta = metav1.ObjectMeta{Namespace: "default", Name: lost.Name, Labels: lost.Labels}
+		require.NoError(t, f.kube.Create(t.Context(), lost))
+		assertCondition(t, f.reconcile(t, r.name), v1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")
+	}
+
+	// Pods that wait for the Secret know no password yet.
+	f.create(t, "waiting-pods")
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "waiting-pods-server-0",
+			Labels: map[string]string{naming.LabelInstance: "waiting-pods", naming.LabelEngine: "redis", naming.LabelComponent: naming.ComponentRedis},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "server", Image: "server"}}},
+	}
+	require.NoError(t, f.kube.Create(t.Context(), pod))
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{Name: "server", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CreateContainerConfigError"}}},
+	}
+	require.NoError(t, f.kube.Status().Update(t.Context(), pod))
+	assertCondition(t, f.reconcile(t, "waiting-pods"), v1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")
 }
 
 func testRestoredPassword(t *testing.T, f *fixture) {

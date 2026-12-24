@@ -70,6 +70,8 @@ func checkConstraints(e *edit.Edit, row dbgen.ConfigKey) {
 		e.Require(false, "valueType", problem.FieldInvalid, "must be string, int, bool or enum")
 		return
 	}
+	e.Require(row.ValueType != instancespec.ValueTypeBool || row.Engine != instancespec.EngineRedis,
+		"valueType", problem.FieldInvalid, "must be enum with the values yes and no: Redis does not know true and false")
 	if row.ValueType == instancespec.ValueTypeEnum {
 		checkEnumValues(e, row.EnumValues)
 	} else {

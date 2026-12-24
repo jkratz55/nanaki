@@ -5,6 +5,7 @@ import type { FieldError } from '@/api/generated';
 interface SubmissionOptions<Request, Result> {
   send: (request: Request) => Promise<Result>;
   onSuccess: (result: Result) => void;
+  onError?: (error: Error) => void;
 }
 
 /**
@@ -15,9 +16,13 @@ interface SubmissionOptions<Request, Result> {
  */
 export function useSubmission<Request, Result>(
   request: Request | null,
-  { send, onSuccess }: SubmissionOptions<Request, Result>,
+  { send, onSuccess, onError }: SubmissionOptions<Request, Result>,
 ) {
-  const mutation = useMutation({ mutationFn: send, onSuccess });
+  const mutation = useMutation({
+    mutationFn: send,
+    onSuccess,
+    ...(onError !== undefined && { onError }),
+  });
   const isCurrent = JSON.stringify(mutation.variables) === JSON.stringify(request);
   const error = isCurrent ? mutation.error : null;
   const fields: readonly FieldError[] | null =

@@ -68,11 +68,20 @@ func New(options Options) (*Client, error) {
 }
 
 // Set adds a version to a secret, creating the secret if necessary, and returns Key
-// Vault's identifier of that version. An error is always a *Failure.
+// Vault's identifier of that version. It does not touch a secret of another cluster. An
+// error is always a *Failure.
 func (c *Client) Set(ctx context.Context, location Location, content Secret) (version string, err error) {
 	vault, err := c.vault(location)
 	if err != nil {
 		return "", failureOf(err, content.Password)
+	}
+	tags, exists, err := c.tags(ctx, vault, location)
+	if err != nil {
+		return "", failureOf(err, content.Password)
+	}
+	if exists && !content.mayReplace(tags) {
+		return "", &Failure{ReasonOwnedByOther, "the secret " + location.SecretName + " " + describeOwner(tags) +
+			"; every environment needs a prefix or a vault of its own"}
 	}
 	parameters := azsecrets.SetSecretParameters{
 		Value: new(content.Password.Reveal()), ContentType: new("text/plain"), Tags: content.tags(),
@@ -115,17 +124,12 @@ func (c *Client) Delete(ctx context.Context, location Location, owner Owner) err
 	if err != nil {
 		return failureOf(err, nothing)
 	}
-	var tags map[string]*string
-	err = c.call(ctx, "get", func(ctx context.Context) error {
-		response, err := vault.GetSecret(ctx, location.SecretName, latestVersion, nil)
-		tags = response.Tags
-		return err
-	})
-	if hasStatus(err, http.StatusNotFound) {
-		return nil
-	}
+	tags, exists, err := c.tags(ctx, vault, location)
 	if err != nil {
 		return failureOf(err, nothing)
+	}
+	if !exists {
+		return nil
 	}
 	if !owner.owns(tags) {
 		c.logger.Warn("left a secret alone that belongs to something else", zap.Stringer("secret", location))
@@ -139,6 +143,27 @@ func (c *Client) Delete(ctx context.Context, location Location, owner Owner) err
 		return failureOf(err, nothing)
 	}
 	return nil
+}
+
+// tags returns the tags of a secret, and whether there is one that is not deleted.
+func (c *Client) tags(ctx context.Context, vault *azsecrets.Client, location Location) (tags map[string]*string, exists bool, err error) {
+	err = c.call(ctx, "get", func(ctx context.Context) error {
+		response, err := vault.GetSecret(ctx, location.SecretName, latestVersion, nil)
+		tags = response.Tags
+		return err
+	})
+	if hasStatus(err, http.StatusNotFound) {
+		return nil, false, nil
+	}
+	return tags, err == nil, err
+}
+
+// describeOwner says whose secret it is that has the tags.
+func describeOwner(tags map[string]*string) string {
+	if cluster := tags[tagCluster]; cluster != nil {
+		return "belongs to an instance in the cluster " + *cluster
+	}
+	return "was not created by Nanaki"
 }
 
 func (c *Client) call(ctx context.Context, operation string, request func(context.Context) error) error {

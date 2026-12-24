@@ -67,10 +67,35 @@ func (r *rotation) startPod(t *testing.T, ordinal int, engine, version string) {
 	require.NoError(t, r.kube.Create(t.Context(), pod))
 	pod.Status = corev1.PodStatus{
 		PodIP: r.ips[ordinal], PodIPs: []corev1.PodIP{{IP: r.ips[ordinal]}},
-		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		Conditions:        []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		ContainerStatuses: []corev1.ContainerStatus{{Name: "server", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}},
 	}
 	require.NoError(t, r.kube.Status().Update(t.Context(), pod))
 	r.servers.start(r.ips[ordinal], r.password(t, v1alpha1.SecretKeyPassword))
+}
+
+// startProxies creates the HAProxy pods, or replaces those there are.
+func (r *rotation) startProxies(t *testing.T, version string) {
+	t.Helper()
+	for i := range 3 {
+		r.startProxy(t, i, version, corev1.ConditionTrue)
+	}
+}
+
+func (r *rotation) startProxy(t *testing.T, i int, version string, isReady corev1.ConditionStatus) {
+	t.Helper()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: fmt.Sprintf("%s-haproxy-%d", r.name, i),
+			Labels:      map[string]string{naming.LabelInstance: r.name, naming.LabelEngine: "redis", naming.LabelComponent: naming.ComponentProxy},
+			Annotations: map[string]string{naming.AnnotationCredentialsVersion: version},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "haproxy", Image: "haproxy"}}},
+	}
+	require.NoError(t, client.IgnoreNotFound(r.kube.Delete(t.Context(), pod.DeepCopy(), client.GracePeriodSeconds(0))))
+	require.NoError(t, r.kube.Create(t.Context(), pod))
+	pod.Status = corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: isReady}}}
+	require.NoError(t, r.kube.Status().Update(t.Context(), pod))
 }
 
 func (r *rotation) password(t *testing.T, key string) string {
@@ -109,6 +134,7 @@ func (r *rotation) server(ordinal int) *fakeServer { return r.servers.servers[r.
 func TestRotator_Advance(t *testing.T) {
 	f := newFixture(t)
 	t.Run("rotates Redis with a grace period", func(t *testing.T) { testRedisRotation(t, f) })
+	t.Run("waits until HAProxy uses the new password", func(t *testing.T) { testOutdatedProxies(t, f) })
 	t.Run("holds a second request back", func(t *testing.T) { testSecondRequest(t, f) })
 	t.Run("does not use a password some server refuses", func(t *testing.T) { testUnreachablePod(t, f) })
 	t.Run("goes on after a crash", func(t *testing.T) { testCrashes(t, f) })
@@ -157,6 +183,7 @@ func testRedisRotation(t *testing.T, f *fixture) {
 	assert.NotContains(t, r.server(1).accepts, first)
 	r.step(t)
 	assert.Contains(t, r.server(1).accepts, first, "it has to work during the whole grace period")
+	r.startProxies(t, "2")
 
 	f.clock.Advance(14*time.Minute + 50*time.Second)
 	_, wait = r.step(t)
@@ -205,6 +232,39 @@ func versions(credential *v1alpha1.InstanceCredential) []int64 {
 	return []int64{status.PasswordVersion, status.AcceptedVersion, status.FinalizedVersion}
 }
 
+// Without the previous password, an old HAProxy pod would lose every server and stay ready.
+func testOutdatedProxies(t *testing.T, f *fixture) {
+	r := f.runRedis(t, "outdated-proxies")
+	first := r.password(t, v1alpha1.SecretKeyPassword)
+	r.request(t, "r1")
+	r.step(t)
+	f.clock.Advance(time.Hour)
+	assertBothWork := func(why string) {
+		r.startPod(t, 1, "redis", "1") // It comes back with the new password only.
+		credential, wait := r.step(t)
+		assert.Equal(t, v1alpha1.RotationDualPassword, credential.Status.Rotation.Phase, why)
+		assert.Equal(t, []int64{2, 2, 1}, versions(credential), why)
+		assert.Contains(t, credential.Status.Rotation.Message, "HAProxy pods still use the previous password", why)
+		assert.Contains(t, r.server(1).accepts, first, why)
+		assert.Equal(t, 30*time.Second, wait, why)
+	}
+	assertBothWork("there is no HAProxy pod")
+	r.startProxy(t, 0, "2", corev1.ConditionFalse)
+	assertBothWork("the new one does not work yet")
+	r.startProxy(t, 0, "2", corev1.ConditionTrue)
+	r.startProxy(t, 1, "1", corev1.ConditionTrue)
+	assertBothWork("one is left")
+
+	// A pod that was evicted stays in the list for days.
+	evicted := &corev1.Pod{}
+	require.NoError(t, f.kube.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "outdated-proxies-haproxy-1"}, evicted))
+	evicted.Status.Phase = corev1.PodFailed
+	require.NoError(t, f.kube.Status().Update(t.Context(), evicted))
+	credential, _ := r.step(t)
+	assert.Equal(t, v1alpha1.RotationFinalizing, credential.Status.Rotation.Phase)
+	assert.Empty(t, credential.Status.Rotation.Message)
+}
+
 func testSecondRequest(t *testing.T, f *fixture) {
 	r := f.runRedis(t, "twice")
 	r.request(t, "r1")
@@ -219,6 +279,7 @@ func testSecondRequest(t *testing.T, f *fixture) {
 	assert.Len(t, f.drainEvents(), 1, "reported once")
 
 	f.clock.Advance(15 * time.Minute)
+	r.startProxies(t, "2")
 	credential, _ := r.step(t)
 	assert.Equal(t, v1alpha1.RotationFinalizing, credential.Status.Rotation.Phase)
 	assert.Equal(t, password, r.password(t, v1alpha1.SecretKeyPassword), "pods still depend on the previous one")
@@ -299,6 +360,7 @@ func testLostStatus(t *testing.T, f *fixture) {
 	assert.Equal(t, "r1", credential.Status.ObservedRotationRequest)
 
 	f.clock.Advance(15 * time.Minute)
+	r.startProxies(t, "2")
 	r.step(t)
 	for ordinal := range 3 {
 		r.startPod(t, ordinal, "redis", "2")

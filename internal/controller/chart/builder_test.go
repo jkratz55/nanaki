@@ -62,7 +62,7 @@ func TestBuilder_Build_MatchesGoldenFiles(t *testing.T) {
 		})},
 		"custom-config": {instance: redistest.NewInstance(func(i *v1alpha1.RedisInstance) {
 			i.Spec.Config = map[string]v1alpha1.ConfigValue{
-				"maxmemory-policy": "allkeys-lfu", "notify-keyspace-events": `"Ex"`, "hz": "20",
+				"maxmemory-policy": "allkeys-lfu", "notify-keyspace-events": "", "hz": "20", "client-output-buffer-limit": "normal 0 0 0",
 			}
 			i.Spec.Scheduling = &v1alpha1.SchedulingSpec{
 				NodeSelector: map[string]string{"pool": "cache"},

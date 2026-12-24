@@ -13,6 +13,7 @@ import (
 
 // ControllerConfig is the content of the configuration file.
 type ControllerConfig struct {
+	ClusterName     string             `koanf:"clusterName"`     // the identifier in the Portal
 	WatchNamespaces []string           `koanf:"watchNamespaces"` // empty means all
 	ClusterDomain   string             `koanf:"clusterDomain"`
 	Redis           RedisConfig        `koanf:"redis"`
@@ -152,6 +153,8 @@ func (c ControllerConfig) validate() error {
 			problems = append(problems, errors.New(message))
 		}
 	}
+	require(c.ClusterName != "" || !c.KeyVault.Enabled,
+		"clusterName must not be empty: it tells apart the secrets of clusters that share a Key Vault")
 	require(c.ClusterDomain != "", "clusterDomain must not be empty")
 	require(c.Redis.TerminationGracePeriodSeconds > 0, "redis.terminationGracePeriodSeconds must be positive")
 	require(c.Rollout.ClientPauseMs >= 0, "rollout.clientPauseMs must not be negative")

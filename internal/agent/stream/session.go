@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jkratz55/nanaki/internal/agentpb"
+	"github.com/jkratz55/nanaki/internal/logging"
 	"github.com/jkratz55/nanaki/internal/naming"
 )
 
@@ -202,7 +203,15 @@ func (s *session) sendHeartbeat() error {
 func (s *session) send(message *agentpb.AgentMessage) error {
 	s.sequence++
 	message.Seq = s.sequence
-	return s.stream.Send(message)
+	valid, problem := sendable(message)
+	if problem != nil {
+		logger := s.logger
+		if ref := message.GetInstanceUpdate().GetInstance().GetRef(); ref != nil {
+			logger = logger.With(logging.Instance(ref.GetNamespace(), ref.GetName()))
+		}
+		logger.Warn("replaced text that is not UTF-8 in a message", zap.String("type", fmt.Sprintf("%T", message.GetBody())), zap.Error(problem))
+	}
+	return s.stream.Send(valid)
 }
 
 func count(instances []*agentpb.Instance) uint32 {

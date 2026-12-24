@@ -86,6 +86,15 @@ func testRedisInstanceCreation(t *testing.T, kube client.Client) {
 		{"setting value with a carriage return", func(s *spec) {
 			s.Config = map[string]v1alpha1.ConfigValue{"timeout": "0\rrequirepass hacked"}
 		}, "spec.config.timeout"},
+		{"setting value with a next line character", func(s *spec) {
+			s.Config = map[string]v1alpha1.ConfigValue{"timeout": "0\u0085requirepass hacked"}
+		}, "spec.config.timeout"},
+		{"setting value with a line separator", func(s *spec) {
+			s.Config = map[string]v1alpha1.ConfigValue{"timeout": "0\u2028requirepass hacked"}
+		}, "spec.config.timeout"},
+		{"setting value with other letters", func(s *spec) {
+			s.Config = map[string]v1alpha1.ConfigValue{"syslog-ident": "caf\u00e9 \u20ac"}
+		}, ""},
 		{"long setting value", func(s *spec) {
 			s.Config = map[string]v1alpha1.ConfigValue{"timeout": v1alpha1.ConfigValue(strings.Repeat("1", 257))}
 		}, "spec.config.timeout"},

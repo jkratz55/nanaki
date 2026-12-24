@@ -1,5 +1,6 @@
 # Deploys the instances of the cluster prod-eastus2 (SPEC §10.5). The path is
-# <gitops.basePath>/<identifier of the cluster in the Portal>.
+# <gitops.basePath>/<identifier of the cluster in the Portal>. Deleting this Application keeps the
+# instances and their data: Nanaki marks every object with Delete=false.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -17,7 +18,9 @@ spec:
     namespace: redis # only a default: every manifest names its own namespace
   syncPolicy:
     automated:
-      prune: true # Nanaki deletes an instance by removing its file.
+      # Nanaki deletes an instance by removing its file. Whatever else makes files disappear from
+      # the path above deletes instances with their data, too.
+      prune: true
       selfHeal: true
     syncOptions:
       # Argo CD then owns only the fields that are in Git, and leaves the requests of the Agent

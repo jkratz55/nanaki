@@ -51,8 +51,8 @@ teams.
 | Mapper | | *Audience*: included client audience `nanaki-portal`, added to the access token |
 | Default scopes | `email`, `profile` | `email`, `profile` |
 
-- E-mail addresses have to be marked as **verified**. Otherwise nobody becomes an administrator, and
-  invitations to a team are not matched with the user who signs in.
+- E-mail addresses have to be marked as **verified**. Nobody can sign in with another one: people are added
+  to teams by their address, so it must be certain whose it is.
 - The *client session idle* time of `nanaki-cli` decides after how long a pause somebody has to sign in
   again on the command line.
 
@@ -207,7 +207,8 @@ If you have a file from `portal catalog export`, import it instead: see
    beyond what its volume holds.
 5. At least as many nodes as an instance has pods, because each pod gets a node of its own.
 6. **Argo CD**, which deploys the fleet repository: see [deploy/argocd](../deploy/argocd/README.md). Do
-   not skip the project that limits what the repository may contain.
+   not skip the project that limits what the repository may contain. **Remove instances in the Portal**, not
+   by deleting something in Argo CD.
 
 ### Azure Key Vault
 
@@ -219,6 +220,8 @@ Only if passwords should be published there. For each cluster:
 2. Give it the role **Key Vault Secrets Officer** for the vault, which has to use the Azure RBAC
    permission model.
 3. Set `controller.azureWorkloadIdentity.clientId` below to the client ID of the identity.
+4. Give every environment a vault of its own, or at least a prefix that does not begin like that of another
+   one. The Portal refuses anything else, because instances of the same name would have the same secret.
 
 ### The chart
 

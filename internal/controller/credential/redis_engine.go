@@ -100,6 +100,26 @@ func (e *redisEngine) configure(ctx context.Context, pods []corev1.Pod, known pa
 	})
 }
 
+// isUnused looks at the HAProxy pods, which read the password when they start. One that
+// cannot be replaced, for lack of a node or an image, keeps the others from being replaced.
+func (e *redisEngine) isUnused(ctx context.Context, credential *v1alpha1.InstanceCredential, version int64) (bool, error) {
+	pods, err := listPods(ctx, e.live, credential, client.MatchingLabels{naming.LabelComponent: naming.ComponentProxy})
+	if err != nil {
+		return false, err
+	}
+	hasNew := false
+	for _, pod := range pods {
+		switch isNew := pod.Annotations[naming.AnnotationCredentialsVersion] == strconv.FormatInt(version, 10); {
+		case !isAlive(pod):
+		case !isNew:
+			return false, nil
+		case isReady(pod):
+			hasNew = true
+		}
+	}
+	return hasNew, nil
+}
+
 // hasForgotten looks at the pods themselves. The status of the instance may still
 // describe the time before it noticed that it has to replace them.
 func (e *redisEngine) hasForgotten(ctx context.Context, credential *v1alpha1.InstanceCredential, version int64) (bool, error) {

@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
@@ -137,6 +138,7 @@ func TestReconciler_Reconcile(t *testing.T) {
 	t.Run("keeps volumes that cannot grow", func(t *testing.T) { testCannotGrow(t, f) })
 	t.Run("refuses invalid specs", func(t *testing.T) { testInvalidSpecs(t, f) })
 	t.Run("refuses the volumes of an earlier instance", func(t *testing.T) { testStaleVolumes(t, f) })
+	t.Run("refuses a name that is in use", func(t *testing.T) { testNameInUse(t, f) })
 	t.Run("does nothing while paused", func(t *testing.T) { testPaused(t, f) })
 	t.Run("deletes in order", func(t *testing.T) { testDeletion(t, f) })
 }
@@ -575,6 +577,88 @@ func testStaleVolumes(t *testing.T, f *fixture) {
 	f.assertDeletionKeeps(t, instance, claim)
 }
 
+func testNameInUse(t *testing.T, f *fixture) {
+	f.create(t, "in-use")
+	f.reconcile(t, "in-use")
+	f.drainEvents()
+	installed := f.installRelease(t, "in-use", "StatefulSet", "Deployment", "ConfigMap", "Service")
+	f.createClaim(t, "in-use", 0) // It is younger than the instance.
+	instance, _ := f.reconcile(t, "in-use")
+	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionFalse, reasonNameInUse)
+	assert.Equal(t, v1alpha1.PhaseFailed, instance.Status.Phase)
+	assert.Contains(t, <-f.events, "StatefulSet in-use-server exists already, and it does not belong to this instance")
+	require.NoError(t, f.kube.Delete(t.Context(), instance))
+	f.reconcile(t, "in-use") // Deletes the credential.
+	f.assertDeletionKeeps(t, instance, naming.RedisDataVolumeClaim("in-use", 0))
+	f.assertUntouched(t, installed)
+
+	// A release has more than its StatefulSet.
+	installed = f.installRelease(t, "partly-in-use", "Service")
+	f.create(t, "partly-in-use")
+	f.reconcile(t, "partly-in-use")
+	_, err := f.credential.Reconcile(t.Context(), request("partly-in-use"))
+	require.NoError(t, err)
+	instance, _ = f.reconcile(t, "partly-in-use")
+	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionFalse, reasonNameInUse)
+	f.assertUntouched(t, installed)
+	assert.False(t, f.exists(t, &corev1.ConfigMap{}, naming.RedisConfigMap("partly-in-use")), "nothing is applied at all")
+	for _, object := range installed {
+		require.NoError(t, f.kube.Delete(t.Context(), object))
+	}
+	f.converge(t, "partly-in-use")
+	f.drainEvents()
+
+	// Nor does an instance take over what is left of another one.
+	leftover := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Namespace: namespace, Name: naming.RedisConfigMap("again"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: v1alpha1.GroupVersion.String(), Kind: v1alpha1.KindRedisInstance, Name: "again", UID: "earlier", Controller: new(true),
+		}},
+	}}
+	require.NoError(t, f.kube.Create(t.Context(), leftover))
+	f.create(t, "again")
+	f.reconcile(t, "again")
+	_, err = f.credential.Reconcile(t.Context(), request("again"))
+	require.NoError(t, err)
+	instance, _ = f.reconcile(t, "again")
+	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionFalse, "WaitingForCleanUp")
+	assert.Equal(t, v1alpha1.PhasePending, instance.Status.Phase, "it will be gone soon")
+	require.NoError(t, f.kube.Delete(t.Context(), leftover))
+	f.converge(t, "again")
+	f.drainEvents()
+}
+
+// installRelease creates objects as a Helm release of the same chart has them, with the
+// names of an instance.
+func (f *fixture) installRelease(t *testing.T, name string, kinds ...string) (installed []*unstructured.Unstructured) {
+	t.Helper()
+	embedded, err := chart.Load()
+	require.NoError(t, err)
+	release := redistest.NewInstance(func(i *v1alpha1.RedisInstance) { i.Name = name })
+	objects, err := chart.NewBuilder(embedded, "nanaki-system").Build(t.Context(), chart.ValuesInput{
+		Instance: release, Config: config.Default(), CredentialsSecret: "release", KubeVersion: "v1.37.0",
+		EffectiveStorage: release.Spec.Persistence.Size,
+	})
+	require.NoError(t, err)
+	for _, object := range objects {
+		if slices.Contains(kinds, object.GetKind()) {
+			object.SetOwnerReferences(nil)
+			require.NoError(t, f.kube.Create(t.Context(), object))
+			installed = append(installed, object)
+		}
+	}
+	return installed
+}
+
+func (f *fixture) assertUntouched(t *testing.T, objects []*unstructured.Unstructured) {
+	t.Helper()
+	for _, object := range objects {
+		current := object.DeepCopy()
+		require.True(t, f.exists(t, current, object.GetName()), object.GetName())
+		assert.Equal(t, object.GetResourceVersion(), current.GetResourceVersion(), object.GetName())
+	}
+}
+
 // createAfterClaim creates an instance for which there already is a volume. It
 // returns the name of the claim.
 func (f *fixture) createAfterClaim(t *testing.T, name string, changes ...func(*v1alpha1.RedisInstance)) string {
@@ -593,7 +677,7 @@ func (f *fixture) createAfterClaim(t *testing.T, name string, changes ...func(*v
 
 func (f *fixture) assertDeletionKeeps(t *testing.T, instance *v1alpha1.RedisInstance, claimName string) {
 	t.Helper()
-	require.NoError(t, f.kube.Delete(t.Context(), instance))
+	require.NoError(t, client.IgnoreNotFound(f.kube.Delete(t.Context(), instance)))
 	f.reconcile(t, instance.Name)
 	assert.False(t, f.exists(t, &v1alpha1.RedisInstance{}, instance.Name))
 	claim := &corev1.PersistentVolumeClaim{}

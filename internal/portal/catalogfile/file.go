@@ -3,7 +3,10 @@ package catalogfile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/oapi-codegen/nullable"
 	"sigs.k8s.io/yaml"
@@ -113,6 +116,31 @@ func Parse(content []byte) (File, error) {
 // Encode returns the file as YAML.
 func (f File) Encode() ([]byte, error) {
 	return yaml.Marshal(f)
+}
+
+// WriteTo writes the file to path. An existing file is replaced only once the new one is
+// complete.
+func (f File) WriteTo(path string) error {
+	content, err := f.Encode()
+	if err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(temporary.Name()) }() // Does nothing after the renaming.
+	_, err = temporary.Write(content)
+	if err := errors.Join(err, temporary.Sync(), temporary.Close()); err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), path)
+}
+
+// isEmpty reports whether the file has nothing that somebody has entered. Versions and
+// settings are in every new database.
+func (f File) isEmpty() bool {
+	return len(f.CostCenters) == 0 && len(f.Teams) == 0 && len(f.Clusters) == 0 && len(f.Environments) == 0
 }
 
 func (f *File) readCostCenters(ctx context.Context, queries *dbgen.Queries) error {

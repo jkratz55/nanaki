@@ -59,6 +59,9 @@ type engine interface {
 	// restore does the same for servers that have been restarted meanwhile. If
 	// keepPrevious is set, it also makes them accept the previous password.
 	restore(ctx context.Context, credential *v1alpha1.InstanceCredential, known passwords, keepPrevious bool) error
+	// isUnused reports whether nothing that belongs to the instance connects to the servers
+	// with an older password than that of the given version.
+	isUnused(ctx context.Context, credential *v1alpha1.InstanceCredential, version int64) (bool, error)
 	// hasForgotten reports whether every server accepts only the password of the
 	// given version.
 	hasForgotten(ctx context.Context, credential *v1alpha1.InstanceCredential, version int64) (bool, error)
@@ -177,6 +180,16 @@ func (r *rotator) proceed(
 		if remaining := r.remainingGrace(status.Rotation); remaining > 0 {
 			r.restore(ctx, engine, credential, passwordsOf(existing), true)
 			return progress{checkAfter: min(remaining, r.config.DualPasswordCheckInterval)}, nil
+		}
+		// The time is up, but HAProxy would lose every server if it still had the old password.
+		isUnused, err := engine.isUnused(ctx, credential, status.PasswordVersion)
+		if err != nil {
+			return progress{}, err
+		}
+		if !isUnused {
+			status.Rotation.Message = "HAProxy pods still use the previous password, so it stays valid until they have been replaced"
+			r.restore(ctx, engine, credential, passwordsOf(existing), true)
+			return progress{checkAfter: r.config.DualPasswordCheckInterval}, nil
 		}
 		status.FinalizedVersion = status.PasswordVersion // This makes the RedisInstance replace its pods.
 		logging.FromContext(ctx, r.logger).Info("the grace period of the previous password has ended")

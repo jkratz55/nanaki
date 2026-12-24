@@ -81,6 +81,7 @@ func newReconciler(dependencies Dependencies, servers servers) *Reconciler {
 		publisher: &publisher{
 			store:         dependencies.Store,
 			isEnabled:     dependencies.Config.KeyVault.Enabled,
+			clusterName:   dependencies.Config.ClusterName,
 			clusterDomain: dependencies.Config.ClusterDomain,
 			retries:       newRetries(dependencies.Clock),
 			clock:         dependencies.Clock,
@@ -133,7 +134,7 @@ func (r *Reconciler) reconcile(ctx context.Context, credential *v1alpha1.Instanc
 	before := credential.DeepCopy()
 	existing, err := r.ensureSecret(ctx, credential)
 	refused, isRefused := errors.AsType[*refusal](err)
-	progress := progress{checkAfter: resyncInterval}
+	progress := progress{checkAfter: obstacleRetryInterval} // Nobody says when a human has acted.
 	if err == nil {
 		updateVersions(&credential.Status, existing)
 		progress, err = r.rotator.advance(ctx, credential, existing)
@@ -229,10 +230,18 @@ func (r *Reconciler) ensureSecret(ctx context.Context, credential *v1alpha1.Inst
 }
 
 func (r *Reconciler) createSecret(ctx context.Context, credential *v1alpha1.InstanceCredential) (*corev1.Secret, error) {
-	name := naming.CredentialsSecret(credential.Name)
-	if credential.Status.PasswordVersion > 0 {
-		return nil, &refusal{"SecretMissing", "Secret " + name + " was deleted. The running instance still uses " +
-			"its password, so no new one was generated; put the old one back"}
+	isLost := credential.Status.PasswordVersion > 0
+	if !isLost {
+		// The credential may be the one that was deleted, and the Secret with it.
+		pods, err := listPods(ctx, r.live, credential, serverLabels(credential))
+		if err != nil {
+			return nil, err
+		}
+		isLost = haveStarted(pods)
+	}
+	if isLost {
+		return nil, &refusal{"SecretMissing", "Secret " + naming.CredentialsSecret(credential.Name) + " was deleted. " +
+			"The running instance still uses its password, so no new one was generated; put the old one back"}
 	}
 	password, err := generatePassword(cmp.Or(int(credential.Spec.PasswordLength), defaultPasswordLength))
 	if err != nil {

@@ -145,11 +145,36 @@ kubectl describe redisinstance orders --namespace redis
 | `RolloutComplete=False/PodsNotReady` | A pod was lost. Kubernetes replaces it. If it is `Pending`, there may be fewer nodes than pods |
 | `VolumesReady=False/ExpansionNotSupported` | The storage class cannot make volumes larger. Everything else goes on working with the old size |
 | `VolumesReady=False/StaleVolumesFound` | There are volumes of an earlier instance with the same name, with its data. If nobody needs them, delete them by hand. Nanaki never does that |
+| `Reconciled=False/NameInUse` | Something that Nanaki does not manage has objects of these names, such as a release of the chart redis-ha. The message names one. Nanaki changes nothing about it, and deleting the instance does not touch it either. Give the instance another name, or remove the other one |
+| `CredentialsReady=False/SecretMissing` | Somebody has deleted the Secret with the password, or the `InstanceCredential` with it, while the instance runs. [Put it back](#the-secret-with-a-password-is-gone) |
 | `CertificateReady=False` | cert-manager has not issued the certificate: `kubectl describe certificate` |
 | `Reconciled=False/InvalidSpec` | Somebody has edited the file by hand. Correct it in Git, or save the instance once more in the Portal |
 
 **Stop the Controller from touching an instance**, for example to repair it by hand: set `spec.paused: true`
 in its file in the fleet repository. In the cluster, Argo CD would undo it. Do not forget to remove it.
+
+## The Secret with a password is gone
+
+*The instance goes on working, but nobody can reveal or replace the password. `kubectl describe
+instancecredential <name>` says `SecretMissing`.*
+
+Nanaki does not invent another password, because the servers still have the old one. It is in the Key
+Vault, if passwords are published there, and in the pods. For Redis:
+
+```bash
+password=$(kubectl exec --namespace redis orders-server-0 --container redis -- printenv AUTH)
+kubectl create secret generic orders-credentials --namespace redis --from-literal=password="$password"
+kubectl label secret orders-credentials --namespace redis app.kubernetes.io/managed-by=nanaki \
+  nanaki.jkratz55.github.io/instance=orders nanaki.jkratz55.github.io/engine=redis
+```
+
+For Dragonfly, the pod is `<name>-0` in the namespace `dragonfly`, the container `dragonfly`, the variable
+`DFLY_requirepass` and the engine `dragonfly`. If its password was replaced after the pod had started, the
+variable still has the one from before. Then only the Key Vault knows it. If nobody does, restart all pods
+after creating a Secret with a new password.
+
+Within half a minute, the Controller takes over the Secret. Then replace the password in the Portal, because
+other people may have seen the old one meanwhile.
 
 ## The password is not in the Key Vault
 
@@ -162,6 +187,7 @@ in its file in the fleet repository. In the cluster, Argo CD would undo it. Do n
 | `Forbidden` | The identity lacks the role Key Vault Secrets Officer, the vault uses access policies instead of Azure RBAC, or its firewall refuses the cluster |
 | `AuthenticationFailed` | The federated credential does not fit: compare issuer, subject and audience with [the installation](install.md#azure-key-vault). Is `controller.azureWorkloadIdentity.clientId` set? |
 | `RestoringDeletedSecret` | An earlier secret of the same name is being restored. It takes a minute |
+| `SecretOwnedByOther` | The vault has a secret of this name that belongs to an instance in another cluster, or that Nanaki has not created. Nothing is overwritten. Give the environment another prefix or a vault of its own |
 | `Throttled`, `RequestFailed` | It is tried again, after at most ten minutes |
 | `Disabled` | `keyVault.enabled` is false in the configuration of the Controller |
 
@@ -207,8 +233,9 @@ kubectl logs --namespace nanaki deployment/nanaki --tail 50
   `<publicUrl>/auth/callback`.
 - The page says that the address belongs to somebody else: a user with this e-mail address exists with
   another ID in Keycloak, for example after a move to another realm.
-- Nobody is an administrator: the address in `config.auth.bootstrapAdmins` has to be verified in
-  Keycloak. It takes effect with the next login.
+- The page says that the address is not verified: Keycloak has to vouch for it with the claim
+  `email_verified`. Mark the address as verified there, or let the user confirm it.
+- Nobody is an administrator: the address in `config.auth.bootstrapAdmins` takes effect with the next login.
 
 ## The database is lost
 
@@ -217,25 +244,35 @@ changed in the fleet repository since, and the Agents report the current state. 
 
 Without a backup:
 
-1. Start the Portal with an empty database, and wait until it is ready.
-2. Get the last exported catalog from the volume `nanaki-catalog`, which `catalogExport.enabled` fills
-   every night, and import it. The image has no shell, but reads standard input:
+1. Stop the nightly export, so that nothing happens to the files from before:
+
+   ```bash
+   kubectl patch cronjob nanaki-catalog-export --namespace nanaki --patch '{"spec": {"suspend": true}}'
+   ```
+
+   It refuses to add an empty catalog to files that are not empty, but as soon as somebody has created
+   the first team by hand, it would begin to replace the oldest of them.
+2. Start the Portal with an empty database, and wait until it is ready.
+3. Get the last exported catalog from the volume `nanaki-catalog`, which `catalogExport.enabled` fills
+   every night, as described below, and import it. The image has no shell, but reads standard input:
 
    ```bash
    kubectl exec --stdin --namespace nanaki deployment/nanaki -- \
      /nanaki-portal catalog import --config /etc/nanaki/config/config.yaml --file - < catalog.yaml
    ```
 
-3. Click *Administration → Fleet repository → Re-index now*. All managed instances are back, with their
+4. Click *Administration → Fleet repository → Re-index now*. All managed instances are back, with their
    old IDs.
-4. Tokens of Agents are not in the export. Create one for every cluster and
+5. Tokens of Agents are not in the export. Create one for every cluster and
    [replace it there](#a-token-has-leaked). Instances that Nanaki does not manage appear as soon as the
    Agents are connected.
+6. Start the nightly export again: the same command as above with `false`.
 
 The audit log, the history of changes and operations, the metrics, and the teams of instances that
 Nanaki does not manage are gone.
 
-To copy the exported file out of the volume, let a pod that has a shell mount it for a moment:
+Each export is a file of its own, named after the time in UTC. To copy the newest one out of the volume, let
+a pod that has a shell mount it for a moment. Look at the file before you import it:
 
 ```bash
 kubectl apply --namespace nanaki --filename - <<'END'
@@ -253,7 +290,7 @@ spec:
   volumes: [{name: export, persistentVolumeClaim: {claimName: nanaki-catalog}}]
 END
 kubectl wait --namespace nanaki --for=condition=Ready pod/catalog-copy
-kubectl exec --namespace nanaki catalog-copy -- cat /export/catalog.yaml > catalog.yaml
+kubectl exec --namespace nanaki catalog-copy -- sh -c 'ls -l /export >&2; cat "$(ls /export/catalog-*.yaml | tail -n 1)"' > catalog.yaml
 kubectl delete pod --namespace nanaki catalog-copy
 ```
 

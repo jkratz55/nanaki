@@ -18,13 +18,18 @@ func write(t *testing.T, content string) string {
 }
 
 func TestDefault_IsValid(t *testing.T) {
-	config, err := Load("", nil)
+	config, err := Load("", []string{"NANAKI_CLUSTERNAME=prod"})
 	require.NoError(t, err)
-	assert.Equal(t, Default(), config)
+	want := Default()
+	want.ClusterName = "prod"
+	assert.Equal(t, want, config)
+	_, err = Load("", []string{"NANAKI_KEYVAULT__ENABLED=false"})
+	require.NoError(t, err, "only Key Vault needs to know the cluster")
 }
 
 func TestLoad_OverlaysFileAndEnvironment(t *testing.T) {
 	file := write(t, `
+clusterName: prod
 watchNamespaces: [redis, dragonfly]
 redis:
   hardAntiAffinity: false
@@ -36,6 +41,7 @@ rollout: {podReadyTimeout: 3m}
 	require.NoError(t, err)
 
 	want := Default()
+	want.ClusterName = "prod"
 	want.WatchNamespaces = []string{"redis", "dragonfly"}
 	want.Redis.HardAntiAffinity = false
 	want.Rollout.PodReadyTimeout = 3 * time.Minute
@@ -50,7 +56,8 @@ func TestLoad_RefusesInvalidFiles(t *testing.T) {
 	for name, tt := range map[string]struct{ content, want string }{
 		"unknown key":     {"redis: {antiAffinity: true}", "antiAffinity"},
 		"unknown mode":    {"serviceMonitors: maybe", "serviceMonitors must be"},
-		"no cluster name": {`clusterDomain: ""`, "clusterDomain"},
+		"no domain":       {`clusterDomain: ""`, "clusterDomain"},
+		"no cluster name": {"keyVault: {enabled: true}", "clusterName must not be empty"},
 		"zero timeout":    {"rollout: {failoverTimeout: 0s}", "rollout.failoverTimeout must be positive"},
 	} {
 		t.Run(name, func(t *testing.T) {

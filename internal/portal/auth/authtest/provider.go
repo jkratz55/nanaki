@@ -91,7 +91,7 @@ func (p *Provider) AccessToken(user Claims) string {
 
 func (p *Provider) sign(claims ...Claims) string {
 	now := time.Now()
-	all := Claims{"iss": p.IssuerURL(), "iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix()}
+	all := Claims{"iss": p.IssuerURL(), "iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "email_verified": true}
 	for _, some := range claims {
 		maps.Copy(all, some)
 	}

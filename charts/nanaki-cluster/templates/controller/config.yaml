@@ -3,7 +3,8 @@
 {{- if not .Values.controller.watchAllNamespaces }}
 {{- $watched = include "nanaki-cluster.namespaces" (dict "root" $ "values" .Values.controller) | fromJsonArray }}
 {{- end }}
-{{- $owned := dict "watchNamespaces" $watched "clusterDomain" .Values.clusterDomain }}
+{{- $clusterName := required "agent.clusterName is required: the identifier of the cluster in the Portal" .Values.agent.clusterName }}
+{{- $owned := dict "clusterName" $clusterName "watchNamespaces" $watched "clusterDomain" .Values.clusterDomain }}
 {{- if .Values.controller.extraCa.configMapName }}
 {{- $_ := set $owned "tls" (dict "extraCaFile" "/etc/nanaki/ca/ca.crt") }}
 {{- end }}

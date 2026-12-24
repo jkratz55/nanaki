@@ -63,6 +63,23 @@ describe('ConfigKeysPage', () => {
     });
   });
 
+  it('does not offer on and off for Redis, which has yes and no', async () => {
+    const { user, dialog } = await open('Allow a setting', 'Allow a setting');
+    await choose(user, dialog.getByRole('combobox', { name: 'Engine' }), 'Dragonfly');
+    await choose(user, dialog.getByRole('combobox', { name: 'Type' }), 'On or off');
+    await choose(user, dialog.getByRole('combobox', { name: 'Engine' }), 'Redis');
+    await user.type(dialog.getByRole('textbox', { name: 'Setting' }), 'activedefrag');
+    await user.click(dialog.getByRole('button', { name: 'Allow setting' }));
+    expect(dialog.getByRole('combobox', { name: 'Type' })).toHaveAccessibleDescription(
+      'Redis has yes and no instead: choose one of several values',
+    );
+    await user.click(dialog.getByRole('combobox', { name: 'Type' }));
+    expect(await screen.findByRole('option', { name: 'On or off' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  });
+
   it('asks whether Dragonfly knows a flag before allowing it', async () => {
     server.use(
       http.get('/api/v1/admin/config-keys', () =>

@@ -62,7 +62,8 @@ func newCertificatePEM(t *testing.T, notAfter time.Time) string {
 }
 
 func TestDetailReader_Certificate_IsReadOnceForEachIssue(t *testing.T) {
-	kube := &fakeReader{data: map[string]string{"ca.crt": "one", "tls.crt": newCertificatePEM(t, now.Add(time.Hour))}}
+	one, two, three := newCertificatePEM(t, now), newCertificatePEM(t, now), newCertificatePEM(t, now)
+	kube := &fakeReader{data: map[string]string{"ca.crt": one, "tls.crt": newCertificatePEM(t, now.Add(time.Hour))}}
 	reader, name := newDetailReader(kube, zaptest.NewLogger(t)), types.NamespacedName{Namespace: "redis", Name: "a-tls"}
 	issued := &foreignapi.Certificate{ObjectMeta: metav1.ObjectMeta{UID: "u"}}
 	found := newObjects()
@@ -76,23 +77,23 @@ func TestDetailReader_Certificate_IsReadOnceForEachIssue(t *testing.T) {
 	assert.Zero(t, kube.reads)
 
 	issued.Status.Revision = new(1)
-	assert.Equal(t, "one", ask(now).caPEM)
+	assert.Equal(t, one, ask(now).caPEM)
 	assert.Equal(t, now.Add(time.Hour), ask(now).notAfter.UTC())
 	issued.Status.NotAfter = &metav1.Time{Time: now.Add(2 * time.Hour)}
 	assert.Equal(t, now.Add(2*time.Hour), ask(now.Add(24*time.Hour)).notAfter.Time, "cert-manager knows better")
 	assert.Equal(t, 1, kube.reads)
 
-	issued.Status.Revision, kube.data = new(2), map[string]string{"ca.crt": "two"}
-	assert.Equal(t, "two", ask(now).caPEM)
+	issued.Status.Revision, kube.data = new(2), map[string]string{"ca.crt": two}
+	assert.Equal(t, two, ask(now).caPEM)
 	assert.Equal(t, 2, kube.reads)
 
 	issued.Status.Revision, kube.err = new(3), errors.New("away")
-	assert.Equal(t, "two", ask(now).caPEM, "better than nothing")
-	assert.Equal(t, "two", ask(now.Add(detailRetryInterval-1)).caPEM)
+	assert.Equal(t, two, ask(now).caPEM, "better than nothing")
+	assert.Equal(t, two, ask(now.Add(detailRetryInterval-1)).caPEM)
 	assert.Equal(t, 3, kube.reads)
-	kube.err, kube.data = nil, map[string]string{"ca.crt": "three"}
-	assert.Equal(t, "three", ask(now.Add(detailRetryInterval)).caPEM)
-	assert.Equal(t, "three", ask(now.Add(24*time.Hour)).caPEM)
+	kube.err, kube.data = nil, map[string]string{"ca.crt": three}
+	assert.Equal(t, three, ask(now.Add(detailRetryInterval)).caPEM)
+	assert.Equal(t, three, ask(now.Add(24*time.Hour)).caPEM)
 	assert.Equal(t, 4, kube.reads)
 }
 
@@ -115,6 +116,19 @@ func TestDetailReader_Certificate_IsReadRegularlyIfNobodyTellsOfChanges(t *testi
 
 	reader.at(t.Context(), newObjects(), now).finish()
 	assert.Empty(t, reader.certificates, "the instance is gone")
+}
+
+func TestCertificatesIn(t *testing.T) {
+	first, second := newCertificatePEM(t, now), newCertificatePEM(t, now)
+	assert.Equal(t, first+second, certificatesIn([]byte("# Caf\xe9\n"+first+"\xff\n"+second)))
+	for name, data := range map[string]string{
+		"nothing":     "",
+		"binary":      "\x30\x82\xff",
+		"a key":       string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("secret")})),
+		"a wrong one": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("x")})),
+	} {
+		assert.Empty(t, certificatesIn([]byte(data)), name)
+	}
 }
 
 func TestDetailReader_MasterGroup(t *testing.T) {

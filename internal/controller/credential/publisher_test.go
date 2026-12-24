@@ -110,7 +110,7 @@ func testPublishesOnce(t *testing.T, f *fixture) {
 	assert.Equal(t, "publish-haproxy.default.svc.cluster.local", content.Host)
 	assert.Equal(t, 6379, content.Port)
 	assert.EqualValues(t, 1, content.Version)
-	assert.Equal(t, keyvault.Owner{Namespace: "default", Engine: "redis", Instance: "publish"}, content.Owner)
+	assert.Equal(t, keyvault.Owner{Cluster: "test", Namespace: "default", Engine: "redis", Instance: "publish"}, content.Owner)
 
 	again := f.reconcile(t, "publish")
 	assert.Equal(t, credential.ResourceVersion, again.ResourceVersion, "nothing to do")

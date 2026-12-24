@@ -124,6 +124,8 @@ grpc:
 catalogExport:
   enabled: false
   schedule: "0 2 * * *"
+  # Every export is a file of its own. The oldest ones are removed.
+  keep: 30
   persistence:
     existingClaim: ""
     size: 1Gi

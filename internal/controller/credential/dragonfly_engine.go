@@ -70,6 +70,11 @@ func (e *dragonflyEngine) restore(context.Context, *v1alpha1.InstanceCredential,
 	return nil
 }
 
+// isUnused is true, because only clients connect with the password.
+func (e *dragonflyEngine) isUnused(context.Context, *v1alpha1.InstanceCredential, int64) (bool, error) {
+	return true, nil
+}
+
 func (e *dragonflyEngine) hasForgotten(context.Context, *v1alpha1.InstanceCredential, int64) (bool, error) {
 	return true, nil
 }

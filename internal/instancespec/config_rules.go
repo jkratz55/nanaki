@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -74,10 +75,13 @@ func CheckConfigKey(engine Engine, key string) error {
 
 // CheckConfigText reports why value is unsafe for any setting, or nil. Each
 // setting becomes one line of a configuration file or one argument, and must not
-// be able to start another.
+// be able to start another. The file is also written as YAML on its way, which has
+// more line breaks than "\n" and "\r": U+0085, U+2028 and U+2029.
 func CheckConfigText(value string) error {
-	if strings.ContainsAny(value, "\n\r\x00") {
-		return errors.New("must be a single line")
+	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}) {
+		return errors.New("must be a single line without control characters")
 	}
 	if utf8.RuneCountInString(value) > maxConfigValueLength {
 		return fmt.Errorf("must be at most %d characters long", maxConfigValueLength)

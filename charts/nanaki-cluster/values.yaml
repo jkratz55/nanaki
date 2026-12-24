@@ -41,7 +41,7 @@ controller:
   extraNamespaces: []
 
   # The configuration file (SPEC §8.2), as far as it differs from the defaults. The chart
-  # itself sets watchNamespaces, clusterDomain and tls.extraCaFile.
+  # itself sets clusterName, watchNamespaces, clusterDomain and tls.extraCaFile.
   config: {}
 
   serviceAccount:
@@ -85,7 +85,8 @@ agent:
     level: info
     format: json
 
-  # Required. The identifier of the cluster in the Portal.
+  # Required. The identifier of the cluster in the Portal. The Controller writes it to the
+  # secrets in Key Vault, so that no other cluster overwrites them.
   clusterName: ""
   portal:
     # Required. Where the Portal expects Agents, such as nanaki-agents.example.com:443.

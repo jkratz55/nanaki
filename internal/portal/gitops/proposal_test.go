@@ -103,6 +103,18 @@ func TestProposal_Run_ManualEdits(t *testing.T) {
 	assert.False(t, f.instance(t, id).ManifestDrift)
 }
 
+// Otherwise people would have to confirm after every update of Nanaki that their edits are
+// to be overwritten, although there are none.
+func TestProposal_Run_FileOfAnotherRelease(t *testing.T) {
+	f := newFixture(t)
+	id := f.provision(t)
+	submission := f.resize(t, id)
+	f.host.push(map[string]string{redisFile: f.writtenByAnotherRelease(t, f.host.file(redisFile))})
+	f.run(t)
+	assert.Equal(t, "merged", f.change(t, submission).Status)
+	assert.NotContains(t, f.host.file(redisFile), "another: release")
+}
+
 func TestProposal_Run_FileOfAnotherInstance(t *testing.T) {
 	f := newFixture(t)
 	submission := f.create(t)

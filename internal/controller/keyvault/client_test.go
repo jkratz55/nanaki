@@ -35,7 +35,7 @@ import (
 const password = "correcthorsebatterystaple"
 
 var (
-	orders  = Owner{Namespace: "redis", Engine: "redis", Instance: "orders"}
+	orders  = Owner{Cluster: "prod", Namespace: "redis", Engine: "redis", Instance: "orders"}
 	content = Secret{Owner: orders, Password: secret.New(password), Version: 3, Host: "orders-haproxy.redis.svc.cluster.local", Port: 6379}
 	target  = Location{VaultURL: "https://my-vault.vault.azure.net", SecretName: "nanaki-orders"}
 )
@@ -191,7 +191,7 @@ func TestClient_SetAddsVersions(t *testing.T) {
 	assert.Equal(t, "version1", version)
 	assert.Equal(t, &storedSecret{
 		Value: password, ContentType: "text/plain", versions: 1, Tags: map[string]string{
-			"managed-by": "nanaki", "namespace": "redis", "engine": "redis", "instance": "orders",
+			"managed-by": "nanaki", "cluster": "prod", "namespace": "redis", "engine": "redis", "instance": "orders",
 			"host": "orders-haproxy.redis.svc.cluster.local", "port": "6379", "password-version": "3",
 		},
 	}, vault.secrets["nanaki-orders"])
@@ -200,13 +200,36 @@ func TestClient_SetAddsVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "version2", version)
 	assert.Len(t, client.vaults, 1, "the same vault")
-	assert.Equal(t, []string{
-		"PUT my-vault.vault.azure.net/secrets/nanaki-orders", "PUT my-vault.vault.azure.net/secrets/nanaki-orders",
-	}, vault.requests)
+	const address = " my-vault.vault.azure.net/secrets/nanaki-orders"
+	assert.Equal(t, []string{"GET" + address, "PUT" + address, "GET" + address, "PUT" + address}, vault.requests)
 	assert.InDelta(t, 2, testutil.ToFloat64(client.metrics.requests.WithLabelValues("set", "succeeded")), 0)
 	count, err := testutil.GatherAndCount(registry, "nanaki_controller_keyvault_requests_total")
 	require.NoError(t, err)
-	assert.Equal(t, 1, count)
+	assert.Equal(t, 3, count, "set, and get with and without an answer")
+}
+
+func TestClient_SetLeavesTheSecretsOfOthersAlone(t *testing.T) {
+	client, vault, _ := start(t)
+	store := func(owner Owner) (version string, err error) {
+		theirs := content
+		theirs.Owner = owner
+		return client.Set(t.Context(), target, theirs)
+	}
+	_, err := store(Owner{Cluster: "prod", Namespace: "redis", Engine: "redis", Instance: "orders"})
+	require.NoError(t, err)
+	before := *vault.secrets["nanaki-orders"]
+	_, err = store(Owner{Cluster: "test", Namespace: "redis", Engine: "redis", Instance: "orders"})
+	assertFailure(t, err, ReasonOwnedByOther, "the secret nanaki-orders belongs to an instance in the cluster prod")
+	assert.Equal(t, before, *vault.secrets["nanaki-orders"])
+	require.NoError(t, client.Delete(t.Context(), target, Owner{Cluster: "test", Namespace: "redis", Engine: "redis", Instance: "orders"}))
+	assert.False(t, vault.secrets["nanaki-orders"].isDeleted)
+
+	_, err = store(Owner{Cluster: "prod", Namespace: "dragonfly", Engine: "dragonfly", Instance: "orders"})
+	require.NoError(t, err, "the name was used before in this cluster")
+
+	vault.secrets["nanaki-orders"].Tags = nil
+	_, err = store(orders)
+	assertFailure(t, err, ReasonOwnedByOther, "the secret nanaki-orders was not created by Nanaki")
 }
 
 func TestClient_SetRestoresADeletedSecret(t *testing.T) {
@@ -230,9 +253,12 @@ func TestClient_SetWaitsForAzure(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusConflict} {
 		client, vault, _ := start(t)
 		vault.answer = func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Method == http.MethodPut {
+			switch r.Method {
+			case http.MethodGet:
+				return false
+			case http.MethodPut:
 				refuse(w, http.StatusConflict, "Conflict", "ObjectIsBeingDeleted")
-			} else {
+			default:
 				refuse(w, status, "Conflict", "ObjectIsBeingDeleted")
 			}
 			return true
@@ -258,15 +284,19 @@ func TestClient_SetExplainsFailures(t *testing.T) {
 			_, err := client.Set(t.Context(), target, content)
 			assertFailure(t, err, want.reason, want.message)
 			assert.Len(t, vault.requests, 1, "a second attempt cannot help")
-			assert.InDelta(t, 1, testutil.ToFloat64(client.metrics.requests.WithLabelValues("set", "failed")), 0)
+			assert.InDelta(t, 1, testutil.ToFloat64(client.metrics.requests.WithLabelValues("get", "failed")), 0)
 		})
 	}
 }
 
 func TestClient_SetRepeatsAfterAnOutage(t *testing.T) {
 	client, vault, _ := start(t)
-	vault.answer = func(w http.ResponseWriter, _ *http.Request) bool {
-		if len(vault.requests) > 1 {
+	attempts := 0
+	vault.answer = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut {
+			return false
+		}
+		if attempts++; attempts > 1 {
 			return false
 		}
 		refuse(w, http.StatusServiceUnavailable, "Unavailable", "")
@@ -315,7 +345,7 @@ func TestClient_Delete(t *testing.T) {
 	_, err := client.Set(t.Context(), target, content)
 	require.NoError(t, err)
 
-	require.NoError(t, client.Delete(t.Context(), target, Owner{Namespace: "redis", Engine: "redis", Instance: "sessions"}))
+	require.NoError(t, client.Delete(t.Context(), target, Owner{Cluster: "prod", Namespace: "redis", Engine: "redis", Instance: "sessions"}))
 	assert.False(t, vault.secrets["nanaki-orders"].isDeleted, "belongs to another instance")
 	require.NoError(t, client.Delete(t.Context(), target, orders))
 	assert.True(t, vault.secrets["nanaki-orders"].isDeleted)

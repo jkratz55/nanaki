@@ -40,6 +40,9 @@ describe('checkConfigValue', () => {
     const text = { ...configKeys[2], valueType: 'string', key: 'x' } as (typeof configKeys)[0];
     expect(checkConfigValue({ ...text, pattern: 'a|b' }, 'ab')).toBe('Must match a|b');
     expect(checkConfigValue({ ...text, pattern: '(?i:a)(?P<n>b)' }, 'c')).toBeNull();
+    expect(checkConfigValue({ ...text, pattern: null }, 'a\u0085requirepass b')).toBe(
+      'Must be a single line without control characters',
+    );
     expect(checkConfigValue({ ...text, pattern: null }, 'x'.repeat(257))).toBe(
       'Must be at most 256 characters long',
     );

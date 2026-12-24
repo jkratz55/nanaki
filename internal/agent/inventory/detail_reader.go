@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -80,13 +81,31 @@ func (r *detailReader) readCertificate(ctx context.Context, name types.Namespace
 	if err := r.live.Get(ctx, name, found); err != nil {
 		return certificateDetails{}, err
 	}
-	details := certificateDetails{caPEM: string(found.Data[keyCACertificate])}
+	details := certificateDetails{caPEM: certificatesIn(found.Data[keyCACertificate])}
+	if details.caPEM == "" && len(found.Data[keyCACertificate]) > 0 {
+		r.logger.Warn("the CA certificate of an instance cannot be read", zap.Stringer("secret", name))
+	}
 	if block, _ := pem.Decode(found.Data[corev1.TLSCertKey]); block != nil {
 		if leaf, err := x509.ParseCertificate(block.Bytes); err == nil {
 			details.notAfter = &metav1.Time{Time: leaf.NotAfter}
 		}
 	}
 	return details, nil
+}
+
+// certificatesIn returns the certificates of a PEM file, and nothing else. Anybody who may
+// write the Secret decides what is in it, and there may be a comment or a key beside them.
+func certificatesIn(data []byte) string {
+	var result strings.Builder
+	for {
+		var block *pem.Block
+		if block, data = pem.Decode(data); block == nil {
+			return result.String()
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err == nil && block.Type == "CERTIFICATE" {
+			result.Write(pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes}))
+		}
+	}
 }
 
 func (r *detailReader) readMasterGroup(ctx context.Context, release types.NamespacedName) (string, error) {

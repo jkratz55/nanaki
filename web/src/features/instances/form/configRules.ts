@@ -1,6 +1,8 @@
 import type { CatalogConfigKey } from '@/api/generated';
 
 const maxValueLength = 256;
+/** Characters that could begin another line in a configuration file. */
+const controlCharacters = /[\p{Cc}\u2028\u2029]/u;
 
 /**
  * Says what is wrong with the value of a setting, or returns null. The Portal applies the same
@@ -32,6 +34,9 @@ function checkNumber({ min, max }: CatalogConfigKey, value: string): string | nu
 function checkText({ pattern }: CatalogConfigKey, value: string): string | null {
   if (value.length > maxValueLength) {
     return `Must be at most ${maxValueLength} characters long`;
+  }
+  if (controlCharacters.test(value)) {
+    return 'Must be a single line without control characters';
   }
   return pattern === null || matches(pattern, value) ? null : `Must match ${pattern}`;
 }

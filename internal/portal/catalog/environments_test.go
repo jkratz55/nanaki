@@ -102,6 +102,39 @@ func TestUpdateEnvironment(t *testing.T) {
 	requireProblem(t, err, problem.CodeInvalid, "name immutable_field", "clusterId immutable_field")
 }
 
+// Names are only unique within an environment, so two with the same vault and prefix would
+// overwrite the passwords of each other's instances.
+func TestCheckKeyVault_KeepsSecretsApart(t *testing.T) {
+	store := dbtest.NewStore(t)
+	f := newFixture(t, store)
+	vault := func(name, prefix string) []byte {
+		return []byte(`{"keyVault": {"vaultUrl": "https://` + name + `.vault.azure.net", "secretNamePrefix": "` + prefix + `"}}`)
+	}
+	_, err := f.update(t, EnvironmentInput{Settings: vault("kv-shared", "nanaki-")})
+	require.NoError(t, err)
+	_, err = f.update(t, EnvironmentInput{Settings: vault("kv-shared", "nanaki-prod-")})
+	require.NoError(t, err, "its own prefix is no obstacle")
+	other := createCluster(t, store, "other")
+	create := func(settings []byte) (dbgen.Environment, error) {
+		return createEnvironment(t, store, EnvironmentInput{Name: new("test"), DisplayName: new("Test"), ClusterID: &other.ID, Settings: settings})
+	}
+	const field = "settings.keyVault.secretNamePrefix invalid_setting"
+	for _, settings := range [][]byte{
+		vault("kv-shared", "nanaki-prod-"), vault("KV-Shared", "Nanaki-Prod-"),
+		vault("kv-shared", "nanaki-"),        // The instance prod-orders would have the secret of orders.
+		vault("kv-shared", "nanaki-prod-x-"), // and the other way round
+	} {
+		_, err := create(settings)
+		requireProblem(t, err, problem.CodeInvalid, field)
+	}
+	f.environment, err = create(vault("kv-shared", "nanaki-test-"))
+	require.NoError(t, err)
+	_, err = f.update(t, EnvironmentInput{Settings: vault("kv-shared", "nanaki-prod-")})
+	requireProblem(t, err, problem.CodeInvalid, field)
+	_, err = f.update(t, EnvironmentInput{Settings: vault("kv-another", "nanaki-prod-")})
+	require.NoError(t, err)
+}
+
 func TestUpdateEnvironment_NamespaceOfAnEngineInUse(t *testing.T) {
 	store := dbtest.NewStore(t)
 	f := newFixture(t, store)

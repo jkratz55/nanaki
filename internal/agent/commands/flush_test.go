@@ -10,26 +10,55 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/jkratz55/nanaki/api/v1alpha1"
 	"github.com/jkratz55/nanaki/internal/agent/access"
+	"github.com/jkratz55/nanaki/internal/agent/inventory"
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/engine/redisconn"
 	"github.com/jkratz55/nanaki/internal/secret"
 	"github.com/jkratz55/nanaki/internal/testutil/enginetest"
 )
 
+// testRef is the instance of newTestServers.
+var testRef = &agentpb.InstanceRef{
+	Kind: agentpb.ResourceKind_RESOURCE_KIND_REDIS_INSTANCE, Namespace: "redis", Name: "orders", Uid: "u1",
+}
+
+// newTestCluster returns a cluster with an instance and its master.
+func newTestCluster(change func(pod *corev1.Pod), resource client.Object, ip string) client.Client {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "redis", Name: testMaster}, Status: corev1.PodStatus{PodIP: ip}}
+	change(pod)
+	return fake.NewClientBuilder().WithScheme(inventory.NewScheme()).WithObjects(resource, pod).Build()
+}
+
+func ordersInstance(uid types.UID) *v1alpha1.RedisInstance {
+	return &v1alpha1.RedisInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "redis", Name: "orders", UID: uid}}
+}
+
 // newTestFlusher returns a flusher for an instance whose master has the address.
 func newTestFlusher(t *testing.T, address string, passwords ...string) *flusher {
 	t.Helper()
-	return &flusher{servers: newTestServers(t, address, passwords...)}
+	servers := newTestServers(t, address, passwords...)
+	target, err := servers.resolve(t.Context(), nil)
+	require.NoError(t, err)
+	return &flusher{servers: servers, kubernetes: newTestCluster(func(*corev1.Pod) {}, ordersInstance("u1"), target.Pods[0].IP)}
 }
 
 // executeFlush runs a command that empties a database, or all of them.
 func executeFlush(t *testing.T, f *flusher, database *int32) (map[string]any, error) {
 	t.Helper()
-	output, err := f.execute(t.Context(), work{command: &agentpb.Command{Action: &agentpb.Command_Flush{Flush: &agentpb.FlushCommand{Db: database}}}})
+	output, err := f.execute(t.Context(), work{
+		instance: &agentpb.Instance{Ref: testRef},
+		command:  &agentpb.Command{Action: &agentpb.Command_Flush{Flush: &agentpb.FlushCommand{Db: database}}},
+	})
 	return output.content, err
 }
 
@@ -96,6 +125,50 @@ func TestFlusher_Execute_EmptiesOnlyWhatItShould(t *testing.T) {
 			assert.Equal(t, [2]int64{0, 0}, count())
 		})
 	}
+}
+
+// What the Agent remembers may be out of date. The address may belong to another instance by
+// now, and Dragonfly's admin port wants no password.
+func TestFlusher_Execute_MakesSureThatTheAddressIsStillRight(t *testing.T) {
+	address := enginetest.StartRedis(t)
+	count := fill(t, address, "")
+	f := newTestFlusher(t, address)
+	target, err := f.resolve(t.Context(), nil)
+	require.NoError(t, err)
+	ip := target.Pods[0].IP
+	unchanged := func(*corev1.Pod) {}
+	const noMaster, notFound = agentpb.CommandResult_ERROR_CODE_NO_MASTER, agentpb.CommandResult_ERROR_CODE_NOT_FOUND
+	for name, test := range map[string]struct {
+		kubernetes client.Client
+		want       agentpb.CommandResult_ErrorCode
+	}{
+		"replaced pod": {newTestCluster(unchanged, ordersInstance("u1"), "10.0.0.9"), noMaster},
+		"no pod":       {newTestCluster(func(pod *corev1.Pod) { pod.Name = "another" }, ordersInstance("u1"), ip), noMaster},
+		"stopping pod": {newTestCluster(func(pod *corev1.Pod) {
+			pod.DeletionTimestamp, pod.Finalizers = new(metav1.Now()), []string{"example.com/x"}
+		}, ordersInstance("u1"), ip), noMaster},
+		"another instance": {newTestCluster(unchanged, ordersInstance("u2"), ip), notFound},
+	} {
+		f.kubernetes = test.kubernetes
+		_, err := executeFlush(t, f, nil)
+		assert.Equal(t, test.want, codeOf(t, err), name)
+		assert.Equal(t, [2]int64{2, 3}, count(), name)
+	}
+}
+
+func TestFlusher_Confirm_AsksWhichDragonflyPodIsTheMaster(t *testing.T) {
+	resource := newDragonfly()
+	resource.SetNamespace("redis")
+	resource.SetName("orders")
+	resource.SetUID("u1")
+	ref := &agentpb.InstanceRef{Kind: agentpb.ResourceKind_RESOURCE_KIND_DRAGONFLY, Namespace: "redis", Name: "orders", Uid: "u1"}
+	for role, want := range map[string]bool{"master": true, "replica": false, "": false} {
+		f := &flusher{kubernetes: newTestCluster(func(pod *corev1.Pod) { pod.Labels = map[string]string{"role": role} }, resource.DeepCopy(), "10.0.0.1")}
+		err := f.confirm(t.Context(), ref, access.PodTarget{Name: testMaster, IP: "10.0.0.1"})
+		assert.Equal(t, want, err == nil, "%s: %v", role, err)
+	}
+	ref.Kind = agentpb.ResourceKind_RESOURCE_KIND_UNSPECIFIED
+	assert.Error(t, (&flusher{}).confirm(t.Context(), ref, access.PodTarget{}))
 }
 
 func TestFlusher_Execute_ExplainsWhatTheServerRefuses(t *testing.T) {

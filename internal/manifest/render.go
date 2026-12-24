@@ -2,9 +2,12 @@ package manifest
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
@@ -16,6 +19,16 @@ import (
 const (
 	header    = "# Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.\n"
 	separator = "---\n"
+	// The line after the header proves that nobody has changed the rest of the file.
+	checksumPrefix = "# Checksum: sha256:"
+)
+
+// keepWithApplication makes Argo CD leave an instance alone when somebody deletes the
+// Application that deployed it. Otherwise that would delete every instance of the cluster
+// with its data. An instance is deleted by removing its file, which this does not prevent.
+const (
+	annotationSyncOptions = "argocd.argoproj.io/sync-options"
+	keepWithApplication   = "Delete=false"
 )
 
 // RenderMeta says which change of which instance a file is the result of.
@@ -66,17 +79,45 @@ func Render(
 			return nil, fmt.Errorf("render %s: %w", spec.Name, err)
 		}
 	}
-	return append([]byte(header), bytes.Join(documents, []byte(separator))...), nil
+	return seal(bytes.Join(documents, []byte(separator))), nil
 }
 
-// IsCanonical reports whether data is exactly what Render returns for the other
-// arguments. It is false if they cannot be rendered.
+// seal returns the file with the given objects.
+func seal(objects []byte) []byte {
+	sum := sha256.Sum256(objects)
+	return slices.Concat([]byte(header+checksumPrefix+hex.EncodeToString(sum[:])+"\n"), objects)
+}
+
+// IsUntouched reports whether data is a file as Render has written it, in this release or
+// in another one. It needs no more than the file, because the file has a checksum.
+func IsUntouched(data []byte) bool {
+	_, objects, found := bytes.Cut(data, []byte("\n"+checksumPrefix))
+	if !found {
+		return false
+	}
+	_, objects, _ = bytes.Cut(objects, []byte("\n"))
+	return bytes.Equal(data, seal(objects))
+}
+
+// IsCanonical reports whether data has exactly the objects that Render returns for the
+// other arguments, whatever the checksum says: somebody who edits a file with care cannot
+// be expected to calculate that. It is false if the arguments cannot be rendered.
 func IsCanonical(
 	data []byte, spec instancespec.InstanceSpec, env instancespec.EnvironmentSettings, version instancespec.VersionRef,
 	meta RenderMeta,
 ) bool {
 	rendered, err := Render(spec, env, version, meta)
-	return err == nil && bytes.Equal(data, rendered)
+	return err == nil && bytes.Equal(withoutChecksum(data), withoutChecksum(rendered))
+}
+
+// withoutChecksum returns the file without its second line, if that is the checksum.
+func withoutChecksum(data []byte) []byte {
+	rest, found := bytes.CutPrefix(data, []byte(header+checksumPrefix))
+	if !found {
+		return data
+	}
+	_, objects, _ := bytes.Cut(rest, []byte("\n"))
+	return slices.Concat([]byte(header), objects)
 }
 
 // check finds inputs that do not fit together and would give a file that looks
@@ -107,7 +148,10 @@ func (in input) objectLabels() map[string]string {
 
 // objectMeta describes an object that is not the primary resource.
 func (in input) objectMeta(name string) metav1.ObjectMeta {
-	return metav1.ObjectMeta{Name: name, Namespace: in.namespace(), Labels: in.objectLabels()}
+	return metav1.ObjectMeta{
+		Name: name, Namespace: in.namespace(), Labels: in.objectLabels(),
+		Annotations: map[string]string{annotationSyncOptions: keepWithApplication},
+	}
 }
 
 // primaryMeta describes the primary resource, from which Parse recovers the spec.
@@ -122,11 +166,11 @@ func (in input) primaryMeta() (metav1.ObjectMeta, error) {
 		naming.LabelCostCenter:  in.spec.CostCenter,
 		naming.LabelEnvironment: in.spec.Environment,
 	})
-	object.Annotations = map[string]string{
+	maps.Copy(object.Annotations, map[string]string{
 		naming.AnnotationInstanceID:  in.meta.InstanceID,
 		naming.AnnotationChangeID:    in.meta.ChangeID,
 		naming.AnnotationRequestedBy: in.meta.RequestedBy,
 		naming.AnnotationSpec:        string(spec),
-	}
+	})
 	return object, nil
 }

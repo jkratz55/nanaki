@@ -226,6 +226,25 @@ describe('EnvironmentEditor', () => {
     expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
   });
 
+  it('does not overwrite what somebody else has just saved', async () => {
+    const next = { ...environment, displayName: 'West US', updatedAt: '2026-07-03T08:00:00Z' };
+    const based: (string | null)[] = [];
+    server.use(
+      http.put(`/api/v1${path}`, ({ request }) => {
+        based.push(request.headers.get('If-Match'));
+        return problem(412, 'precondition_failed', 'The environment has changed.');
+      }),
+    );
+    const { user, save } = await edit();
+    await user.click(screen.getByRole('switch', { name: 'Active' }));
+    server.use(http.get(`/api/v1${address}`, () => HttpResponse.json(next)));
+    await user.click(save);
+    expect(await screen.findByText('The environment has changed.')).toBeVisible();
+    expect(based).toEqual([environment.etag]);
+    await user.click(await screen.findByRole('button', { name: 'Reload' }));
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('West US');
+  });
+
   it('begins again with what was saved', async () => {
     const saved = { ...environment, active: false, updatedAt: '2026-07-04T08:00:00Z' };
     record('put', path, saved);

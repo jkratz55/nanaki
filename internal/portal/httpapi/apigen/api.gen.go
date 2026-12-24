@@ -1437,10 +1437,13 @@ type Environment struct {
 		ID   openapi_types.UUID `json:"id"`
 		Name string             `json:"name"`
 	} `json:"cluster"`
-	CreatedAt   time.Time          `json:"createdAt"`
-	DisplayName string             `json:"displayName"`
-	ID          openapi_types.UUID `json:"id"`
-	Name        string             `json:"name"`
+	CreatedAt   time.Time `json:"createdAt"`
+	DisplayName string    `json:"displayName"`
+
+	// Etag Send as If-Match when updating
+	Etag string             `json:"etag"`
+	ID   openapi_types.UUID `json:"id"`
+	Name string             `json:"name"`
 
 	// Settings Every setting with its value (SPEC §6.12)
 	Settings  EnvironmentSettings `json:"settings"`
@@ -2594,6 +2597,13 @@ type ListEnvironmentsParams struct {
 	PageSize *PageSize `form:"pageSize,omitempty" json:"pageSize,omitempty"`
 }
 
+// UpdateEnvironmentParams defines parameters for UpdateEnvironment.
+type UpdateEnvironmentParams struct {
+	// IfMatch The `etag` of the environment the change is based on. Declared optional so that
+	// leaving it out is answered with 428 instead of 400.
+	IfMatch *string `json:"If-Match,omitempty"`
+}
+
 // ListUsersParams defines parameters for ListUsers.
 type ListUsersParams struct {
 	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
@@ -3560,7 +3570,7 @@ type ServerInterface interface {
 	GetEnvironment(ctx *echo.Context, id ID) error
 	// UpdateEnvironment Replace an environment's settings
 	// (PUT /admin/environments/{id})
-	UpdateEnvironment(ctx *echo.Context, id ID) error
+	UpdateEnvironment(ctx *echo.Context, id ID, params UpdateEnvironmentParams) error
 	// ReindexFleetRepository Read the whole fleet repository again
 	// (POST /admin/gitops/reindex)
 	ReindexFleetRepository(ctx *echo.Context) error
@@ -4120,8 +4130,28 @@ func (w *ServerInterfaceWrapper) UpdateEnvironment(ctx *echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Invalid format for parameter id: %s", err))
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UpdateEnvironmentParams
+
+	headers := ctx.Request().Header
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch string
+		n := len(valueList)
+		if n != 1 {
+			return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Expected one value for If-Match, got %d", n))
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Invalid format for parameter If-Match: %s", err))
+		}
+
+		params.IfMatch = &IfMatch
+	}
+
 	// Invoke the callback with all the unmarshaled arguments
-	err = w.Handler.UpdateEnvironment(ctx, id)
+	err = w.Handler.UpdateEnvironment(ctx, id, params)
 	return err
 }
 
@@ -5869,8 +5899,9 @@ func (response GetEnvironmentdefaultJSONResponse) VisitGetEnvironmentResponse(w 
 }
 
 type UpdateEnvironmentRequestObject struct {
-	ID   ID `json:"id"`
-	Body *UpdateEnvironmentJSONRequestBody
+	ID     ID `json:"id"`
+	Params UpdateEnvironmentParams
+	Body   *UpdateEnvironmentJSONRequestBody
 }
 
 type UpdateEnvironmentResponseObject interface {
@@ -8444,10 +8475,11 @@ func (sh *strictHandler) GetEnvironment(ctx *echo.Context, id ID) error {
 }
 
 // UpdateEnvironment operation middleware
-func (sh *strictHandler) UpdateEnvironment(ctx *echo.Context, id ID) error {
+func (sh *strictHandler) UpdateEnvironment(ctx *echo.Context, id ID, params UpdateEnvironmentParams) error {
 	var request UpdateEnvironmentRequestObject
 
 	request.ID = id
+	request.Params = params
 
 	var body UpdateEnvironmentJSONRequestBody
 	var err error

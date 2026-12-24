@@ -113,17 +113,20 @@ func (s *Suite) ReadCatalog(ctx context.Context) error {
 func (s *Suite) ChangeSettings(t *testing.T, change func(settings map[string]any)) (restore func()) {
 	t.Helper()
 	path := "/admin/environments/" + s.environment.ID.String()
-	read := func() map[string]any {
+	read := func(ctx context.Context) (settings map[string]any, etag string) {
 		var environment struct {
 			Settings map[string]any `json:"settings"`
+			ETag     string         `json:"etag"`
 		}
-		require.NoError(t, s.Administrator.Call(t.Context(), "GET", path, nil, &environment))
-		return environment.Settings
+		require.NoError(t, s.Administrator.Call(ctx, "GET", path, nil, &environment))
+		return environment.Settings, environment.ETag
 	}
 	write := func(ctx context.Context, settings map[string]any) {
-		require.NoError(t, s.Administrator.Call(ctx, "PUT", path, map[string]any{"settings": settings}, nil))
+		_, etag := read(ctx)
+		require.NoError(t, s.Administrator.Replace(ctx, path, etag, map[string]any{"settings": settings}))
 	}
-	before, changed := read(), read()
+	before, _ := read(t.Context())
+	changed, _ := read(t.Context())
 	change(changed)
 	write(t.Context(), changed)
 	isRestored := false

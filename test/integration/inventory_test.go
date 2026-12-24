@@ -33,6 +33,9 @@ import (
 	"github.com/jkratz55/nanaki/internal/testutil/kubetest"
 )
 
+// localAddress is where the servers of the tests are.
+const localAddress = "127.0.0.1"
+
 // redirect is an access.Resolver that sends connections to the pods elsewhere, because the
 // test cluster runs none.
 type redirect struct {
@@ -69,7 +72,8 @@ func startInventory(t *testing.T, cluster *rest.Config, address, tokenFile, engi
 	if engine != "" {
 		host, port, err := net.SplitHostPort(engine)
 		require.NoError(t, err)
-		servers.host = host
+		require.Equal(t, "localhost", host)
+		servers.host = localAddress // like the pods', which are compared before a flush
 		servers.port, err = strconv.Atoi(port)
 		require.NoError(t, err)
 	}

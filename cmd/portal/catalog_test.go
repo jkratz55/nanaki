@@ -47,6 +47,18 @@ func TestNewCatalogCommand(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(written), printed)
 
+	backups := t.TempDir()
+	_, err = runCatalog(t, url, "", "export", "--directory", backups, "--keep", "2")
+	require.NoError(t, err)
+	files, err = os.ReadDir(backups)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	assert.Regexp(t, `^catalog-\d{8}T\d{6}Z\.yaml$`, files[0].Name())
+	_, err = runCatalog(t, dbtest.NewDatabase(t), "", "export", "--directory", backups)
+	require.ErrorContains(t, err, "nothing was written", "another database, and nothing in it")
+	_, err = runCatalog(t, url, "", "export", "--directory", backups, "--keep", "0")
+	require.ErrorContains(t, err, "--keep must be at least 1")
+
 	_, err = runCatalog(t, url, "", "import", "--file", path)
 	require.NoError(t, err)
 	_, err = runCatalog(t, url, "", "import")

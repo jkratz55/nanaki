@@ -115,9 +115,12 @@ func (h *LoginHandler) callback(c *echo.Context) error {
 		return showProblem(c, http.StatusBadGateway, problemProvider)
 	}
 	token, err := h.signIn(ctx, claims, idToken, originOf(c))
-	if errors.Is(err, errAccountConflict) {
-		logger.Warn("login refused", zap.Error(err), zap.String("subject", claims.Subject))
-		return showProblem(c, http.StatusForbidden, problemConflict)
+	refusals := map[error]problem{errAccountConflict: problemConflict, errUnverifiedEmail: problemUnverified}
+	for reason, text := range refusals {
+		if errors.Is(err, reason) {
+			logger.Warn("login refused", zap.Error(err), zap.String("subject", claims.Subject))
+			return showProblem(c, http.StatusForbidden, text)
+		}
 	}
 	if err != nil {
 		return err
@@ -152,7 +155,7 @@ func (h *LoginHandler) signIn(ctx context.Context, claims Claims, idToken string
 		entry.Actor.UserID, entry.Target.ID = user.ID, user.ID
 		return audit.Record(ctx, tx, entry)
 	})
-	if errors.Is(err, errAccountConflict) {
+	if errors.Is(err, errAccountConflict) || errors.Is(err, errUnverifiedEmail) {
 		return "", errors.Join(err, audit.RecordFailure(ctx, h.store, entry, audit.Denied))
 	}
 	return token, err

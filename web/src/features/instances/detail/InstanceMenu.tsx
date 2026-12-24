@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import GroupsOutlined from '@mui/icons-material/GroupsOutlined';
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
 import MoreVert from '@mui/icons-material/MoreVert';
 import KeyOutlined from '@mui/icons-material/KeyOutlined';
@@ -10,6 +11,7 @@ import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import type { InstanceDetail, Operation } from '@/api/generated';
 import { operationNames, RotateDialog } from '@/features/operations';
+import { AssignTeamDialog } from './AssignTeamDialog';
 import { DeleteInstanceDialog } from './DeleteInstanceDialog';
 import { isWaitingToMerge } from './isWaitingToMerge';
 
@@ -22,9 +24,14 @@ interface InstanceMenuProps {
 export function InstanceMenu({ instance, onOperationStarted }: InstanceMenuProps) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [open, setOpen] = useState<'rotate' | 'delete' | null>(null);
+  const [open, setOpen] = useState<'rotate' | 'assign' | 'delete' | null>(null);
   const { permissions, links, activeOperation } = instance;
   const isWaiting = isWaitingToMerge(instance);
+  const hasActions =
+    permissions.delete ||
+    permissions.rotateCredentials ||
+    permissions.assignTeam ||
+    links.grafana !== null;
   const close = () => {
     setAnchor(null);
   };
@@ -33,7 +40,7 @@ export function InstanceMenu({ instance, onOperationStarted }: InstanceMenuProps
   };
   return (
     <>
-      {(permissions.delete || permissions.rotateCredentials || links.grafana !== null) && (
+      {hasActions && (
         <IconButton
           aria-label="More actions"
           aria-haspopup="menu"
@@ -66,6 +73,19 @@ export function InstanceMenu({ instance, onOperationStarted }: InstanceMenuProps
             >
               Rotate password
             </ListItemText>
+          </MenuItem>
+        )}
+        {permissions.assignTeam && (
+          <MenuItem
+            onClick={() => {
+              close();
+              setOpen('assign');
+            }}
+          >
+            <ListItemIcon>
+              <GroupsOutlined />
+            </ListItemIcon>
+            <ListItemText>Assign team</ListItemText>
           </MenuItem>
         )}
         {links.grafana !== null && (
@@ -105,6 +125,7 @@ export function InstanceMenu({ instance, onOperationStarted }: InstanceMenuProps
         onClose={closeDialog}
         onStarted={onOperationStarted}
       />
+      <AssignTeamDialog instance={instance} isOpen={open === 'assign'} onClose={closeDialog} />
       <DeleteInstanceDialog instance={instance} isOpen={open === 'delete'} onClose={closeDialog} />
     </>
   );

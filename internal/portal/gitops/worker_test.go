@@ -2,6 +2,8 @@ package gitops
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -367,13 +369,25 @@ func (f *fixture) render(t *testing.T, spec instancespec.InstanceSpec, meta mani
 }
 
 // edited returns the file of the Redis instance with other settings. The rest stays as it
-// is, and so does the ID of the last change request.
+// is, and so do the ID of the last change request and the checksum, which people leave alone.
 func (f *fixture) edited(t *testing.T, change func(spec *instancespec.InstanceSpec)) string {
 	t.Helper()
 	parsed, err := manifest.Parse([]byte(f.host.file(redisFile)))
 	require.NoError(t, err)
 	change(parsed.Spec)
-	return f.render(t, *parsed.Spec, parsed.Meta())
+	before := strings.SplitAfterN(f.host.file(redisFile), "\n", 3)
+	after := strings.SplitAfterN(f.render(t, *parsed.Spec, parsed.Meta()), "\n", 3)
+	return before[0] + before[1] + after[2]
+}
+
+// writtenByAnotherRelease returns a file as a release would have written it that adds another label.
+func (f *fixture) writtenByAnotherRelease(t *testing.T, file string) string {
+	t.Helper()
+	lines := strings.SplitAfterN(file, "\n", 3)
+	objects := strings.Replace(lines[2], "  labels:\n", "  labels:\n    another: release\n", 1)
+	require.NotEqual(t, lines[2], objects)
+	sum := sha256.Sum256([]byte(objects))
+	return lines[0] + "# Checksum: sha256:" + hex.EncodeToString(sum[:]) + "\n" + objects
 }
 
 // foundInGit returns the change requests that the indexer has made, the oldest first.

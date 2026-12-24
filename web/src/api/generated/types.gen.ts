@@ -1306,6 +1306,10 @@ export type Environment = {
     active: boolean;
     sortOrder: number;
     settings: EnvironmentSettings;
+    /**
+     * Send as If-Match when updating
+     */
+    etag: string;
     createdAt: string;
     updatedAt: string;
 };
@@ -2848,6 +2852,14 @@ export type GetEnvironmentResponse = GetEnvironmentResponses[keyof GetEnvironmen
 
 export type UpdateEnvironmentData = {
     body: UpdateEnvironmentRequest;
+    headers?: {
+        /**
+         * The `etag` of the environment the change is based on. Declared optional so that
+         * leaving it out is answered with 428 instead of 400.
+         *
+         */
+        'If-Match'?: string;
+    };
     path: {
         id: string;
     };

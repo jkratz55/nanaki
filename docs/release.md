@@ -32,7 +32,8 @@ changed since they were last tried, and before the very first release.
       needs, given by variables that begin with `NANAKI_TEST_BITBUCKET_`. Then make one change by webhook and
       one with the webhook switched off, and one that needs an approval in Bitbucket.
 - [ ] **Argo CD.** \* The examples in `deploy/argocd` work: a new instance becomes *Healthy*, a deleted one goes
-      away, and a manifest with another kind is refused by the project.
+      away, and a manifest with another kind is refused by the project. Deleting the Application keeps the
+      instances.
 - [ ] **The gateway.** \* An Agent stays connected for an hour without interruption, and so does an open page
       in the browser. The audit log shows the address of the user and not that of the gateway.
 - [ ] **Network policies** \* are enforced by the cluster's network plugin: from a pod in another namespace,

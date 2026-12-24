@@ -32,7 +32,9 @@ func TestCreateConfigKey_Validates(t *testing.T) {
 		{"HZ", "int", func(*ConfigKeyInput) {}, []string{"key config_key_not_allowed"}},
 		{"a", "float", func(*ConfigKeyInput) {}, []string{"valueType invalid_value"}},
 		{"a", "int", func(in *ConfigKeyInput) { in.Min, in.Max = number(2), number(1) }, []string{"max invalid_value"}},
-		{"a", "bool", func(in *ConfigKeyInput) { in.Min, in.Max = number(1), number(2) }, []string{"min invalid_value", "max invalid_value"}},
+		{"a", "string", func(in *ConfigKeyInput) { in.Min, in.Max = number(1), number(2) }, []string{"min invalid_value", "max invalid_value"}},
+		{"a", "bool", func(*ConfigKeyInput) {}, []string{"valueType invalid_value"}}, // Redis does not know true and false.
+		{"cluster_announce", "bool", func(in *ConfigKeyInput) { in.Engine = new(instancespec.EngineDragonfly) }, nil},
 		{"a", "int", func(in *ConfigKeyInput) {
 			in.EnumValues, in.Pattern = &[]string{"1"}, nullable.NewNullableWithValue("1")
 		}, []string{"enumValues invalid_value", "pattern invalid_value"}},
@@ -40,7 +42,7 @@ func TestCreateConfigKey_Validates(t *testing.T) {
 		{"a", "enum", func(*ConfigKeyInput) {}, []string{"enumValues required"}},
 		{"a", "enum", func(in *ConfigKeyInput) { in.EnumValues = &[]string{"x", "x", "y\nz"} },
 			[]string{"enumValues duplicate", "enumValues invalid_value"}},
-		{"a", "bool", func(in *ConfigKeyInput) { in.Status = new(instancespec.StatusDeprecated) }, []string{"status invalid_value"}},
+		{"a", "int", func(in *ConfigKeyInput) { in.Status = new(instancespec.StatusDeprecated) }, []string{"status invalid_value"}},
 		{"timeout", "int", func(*ConfigKeyInput) {}, []string{}}, // exists
 	} {
 		in := ConfigKeyInput{Engine: new(instancespec.EngineRedis), Key: &test.key, ValueType: &test.kind}

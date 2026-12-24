@@ -204,9 +204,10 @@ func (f *indexing) update(ctx context.Context, tx *db.Tx, row dbgen.Instance, en
 	if err != nil {
 		return err
 	}
-	if next.ManifestDrift = inputs == nil; inputs != nil {
+	if inputs != nil {
 		next.RenderInputs = inputs
 	}
+	next.ManifestDrift = inputs == nil && !manifest.IsUntouched(f.data)
 	if !reflect.DeepEqual(row, next) {
 		next.GitCommit = &f.head
 	}
@@ -250,8 +251,8 @@ func (f *indexing) isBeingMerged(requested *dbgen.ChangeRequest) bool {
 	return !status.isClosed() && status != StatusMerged && len(instances.Compare(requested.SpecAfter, f.parsed.Spec)) == 0
 }
 
-// inputs returns what the file was rendered from. It is nil if nothing gives this file,
-// which means that somebody has edited it.
+// inputs returns what the file was rendered from. It is nil if nothing gives this file:
+// somebody has edited it, or it is from a release that wrote files in another way.
 func (f *indexing) inputs(
 	ctx context.Context, tx *db.Tx, row dbgen.Instance, requested *dbgen.ChangeRequest, environment dbgen.Environment,
 ) (*manifest.RenderInputs, error) {

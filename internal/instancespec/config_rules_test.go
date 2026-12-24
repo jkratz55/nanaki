@@ -50,6 +50,11 @@ func TestCheckConfigText(t *testing.T) {
 		"line feed":       "300\nrequirepass hacked",
 		"carriage return": "300\rrequirepass hacked",
 		"null byte":       "300\x00",
+		"tab":             "300\t",
+		"next line":       "300\u0085requirepass hacked",
+		"line separator":  "300\u2028requirepass hacked",
+		"paragraph":       "300\u2029requirepass hacked",
+		"not UTF-8":       "300\x85requirepass hacked",
 		"too long":        strings.Repeat("a", 257),
 	} {
 		require.Error(t, instancespec.CheckConfigText(value), name)

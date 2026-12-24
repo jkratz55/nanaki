@@ -50,6 +50,10 @@ func TestAuthenticator_Authenticate_BearerTokenWins(t *testing.T) {
 	impostor := p.issuer.AccessToken(authtest.Claims{"sub": "3", "email": "bob@example.com"})
 	status, _ = p.me(t, http.DefaultClient, http.Header{"Authorization": {"Bearer " + impostor}})
 	assert.Equal(t, http.StatusUnauthorized, status, "the address belongs to somebody else")
+
+	unverified := p.issuer.AccessToken(authtest.Claims{"sub": "2", "email": "bob@example.com", "email_verified": false})
+	status, _ = p.me(t, http.DefaultClient, http.Header{"Authorization": {"Bearer " + unverified}})
+	assert.Equal(t, http.StatusUnauthorized, status, "also for a user who exists")
 }
 
 func TestAuthenticator_Authenticate_DatabaseProblemIsNotARefusal(t *testing.T) {

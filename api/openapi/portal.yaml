@@ -642,6 +642,13 @@ paths:
       operationId: updateEnvironment
       tags: [admin]
       summary: Replace an environment's settings
+      parameters:
+        - name: If-Match
+          in: header
+          description: |
+            The `etag` of the environment the change is based on. Declared optional so that
+            leaving it out is answered with 428 instead of 400.
+          schema: {type: string, maxLength: 100}
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/UpdateEnvironmentRequest"}}}
@@ -993,7 +1000,7 @@ components:
       type: object
       description: Engine settings from the allow-list
       maxProperties: 32
-      additionalProperties: {type: string, maxLength: 256, pattern: '^[^\r\n]*$'}
+      additionalProperties: {type: string, maxLength: 256, pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"}
 
     # -------------------------------------------------------------- session
     AuthConfig:
@@ -2520,7 +2527,7 @@ components:
       x-go-type-import: {path: encoding/json}
     Environment:
       type: object
-      required: [id, name, displayName, cluster, active, sortOrder, settings, createdAt, updatedAt]
+      required: [id, name, displayName, cluster, active, sortOrder, settings, etag, createdAt, updatedAt]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
@@ -2534,6 +2541,7 @@ components:
         active: {type: boolean}
         sortOrder: {type: integer}
         settings: {$ref: "#/components/schemas/EnvironmentSettings"}
+        etag: {type: string, description: Send as If-Match when updating}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     EnvironmentList:

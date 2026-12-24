@@ -153,7 +153,7 @@ func (q *Queries) FindCostCenter(ctx context.Context, code string) (CostCenter, 
 }
 
 const findEnvironment = `-- name: FindEnvironment :one
-SELECT id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at FROM environments WHERE name = $1
+SELECT id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at, version FROM environments WHERE name = $1
 `
 
 func (q *Queries) FindEnvironment(ctx context.Context, name string) (Environment, error) {
@@ -169,6 +169,7 @@ func (q *Queries) FindEnvironment(ctx context.Context, name string) (Environment
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -202,7 +203,7 @@ func (q *Queries) FindVersion(ctx context.Context, arg FindVersionParams) (Versi
 }
 
 const getEnvironment = `-- name: GetEnvironment :one
-SELECT id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at FROM environments WHERE id = $1
+SELECT id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at, version FROM environments WHERE id = $1
 `
 
 func (q *Queries) GetEnvironment(ctx context.Context, id string) (Environment, error) {
@@ -218,6 +219,7 @@ func (q *Queries) GetEnvironment(ctx context.Context, id string) (Environment, e
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -429,7 +431,7 @@ func (q *Queries) InsertCostCenter(ctx context.Context, arg InsertCostCenterPara
 const insertEnvironment = `-- name: InsertEnvironment :one
 INSERT INTO environments (id, name, display_name, cluster_id, settings, active, sort_order)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT DO NOTHING RETURNING id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at
+ON CONFLICT DO NOTHING RETURNING id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at, version
 `
 
 type InsertEnvironmentParams struct {
@@ -464,6 +466,7 @@ func (q *Queries) InsertEnvironment(ctx context.Context, arg InsertEnvironmentPa
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -734,7 +737,7 @@ func (q *Queries) ListCostCenters(ctx context.Context) ([]CostCenter, error) {
 
 const listEnvironments = `-- name: ListEnvironments :many
 
-SELECT environments.id, environments.name, environments.display_name, environments.cluster_id, environments.settings, environments.active, environments.sort_order, environments.created_at, environments.updated_at, clusters.name AS cluster_name, clusters.display_name AS cluster_display_name,
+SELECT environments.id, environments.name, environments.display_name, environments.cluster_id, environments.settings, environments.active, environments.sort_order, environments.created_at, environments.updated_at, environments.version, clusters.name AS cluster_name, clusters.display_name AS cluster_display_name,
   clusters.connected AS cluster_connected
 FROM environments JOIN clusters ON clusters.id = environments.cluster_id
 WHERE $1::uuid IS NULL OR environments.id = $1
@@ -769,6 +772,7 @@ func (q *Queries) ListEnvironments(ctx context.Context, id *string) ([]ListEnvir
 			&i.Environment.SortOrder,
 			&i.Environment.CreatedAt,
 			&i.Environment.UpdatedAt,
+			&i.Environment.Version,
 			&i.ClusterName,
 			&i.ClusterDisplayName,
 			&i.ClusterConnected,
@@ -892,7 +896,7 @@ func (q *Queries) LockCostCenter(ctx context.Context, id string) (CostCenter, er
 }
 
 const lockEnvironment = `-- name: LockEnvironment :one
-SELECT id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at FROM environments WHERE id = $1 FOR UPDATE
+SELECT id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at, version FROM environments WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockEnvironment(ctx context.Context, id string) (Environment, error) {
@@ -908,8 +912,20 @@ func (q *Queries) LockEnvironment(ctx context.Context, id string) (Environment, 
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
+}
+
+const lockKeyVaults = `-- name: LockKeyVaults :exec
+SELECT pg_advisory_xact_lock(hashtextextended('nanaki:key-vaults', 0))
+`
+
+// Makes changes of Key Vault settings wait for each other until the end of the transaction,
+// since each has to see those of all environments.
+func (q *Queries) LockKeyVaults(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockKeyVaults)
+	return err
 }
 
 const lockVersions = `-- name: LockVersions :exec
@@ -1057,8 +1073,8 @@ func (q *Queries) UpdateCostCenter(ctx context.Context, arg UpdateCostCenterPara
 
 const updateEnvironment = `-- name: UpdateEnvironment :one
 UPDATE environments SET display_name = $1, settings = $2, active = $3, sort_order = $4,
-  updated_at = now()
-WHERE id = $5 RETURNING id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at
+  version = version + 1, updated_at = now()
+WHERE id = $5 RETURNING id, name, display_name, cluster_id, settings, active, sort_order, created_at, updated_at, version
 `
 
 type UpdateEnvironmentParams struct {
@@ -1088,6 +1104,7 @@ func (q *Queries) UpdateEnvironment(ctx context.Context, arg UpdateEnvironmentPa
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }

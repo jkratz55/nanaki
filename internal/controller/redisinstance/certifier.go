@@ -47,7 +47,7 @@ func (c *certifier) ensure(ctx context.Context, instance *v1alpha1.RedisInstance
 		return nil, err
 	}
 	if err := c.applier.Apply(ctx, []*unstructured.Unstructured{desired}); err != nil {
-		return nil, err
+		return nil, refuseInUse(instance, err)
 	}
 	certificate, err := c.lookup.certificate(ctx, instance)
 	if err != nil {

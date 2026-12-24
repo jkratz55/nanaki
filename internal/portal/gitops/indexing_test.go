@@ -78,6 +78,20 @@ func TestIndexing_NoticesInconsistentEdits(t *testing.T) {
 	assert.False(t, f.instance(t, id).ManifestDrift)
 }
 
+func TestIndexing_KnowsTheFilesOfAnotherRelease(t *testing.T) {
+	f := newFixture(t)
+	id := f.provision(t)
+	f.host.push(map[string]string{redisFile: f.writtenByAnotherRelease(t, f.host.file(redisFile))})
+	f.index(t)
+	row := f.instance(t, id)
+	assert.False(t, row.ManifestDrift)
+	assert.NotNil(t, row.RenderInputs, "what it was rendered from before")
+
+	f.host.push(map[string]string{redisFile: f.host.file(redisFile) + "# mine\n"})
+	f.index(t)
+	assert.True(t, f.instance(t, id).ManifestDrift)
+}
+
 // What a file was rendered from does not change when the settings of the environment do.
 func TestIndexing_KnowsWhatAFileWasRenderedFrom(t *testing.T) {
 	f := newFixture(t)

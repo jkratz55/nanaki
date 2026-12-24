@@ -20,7 +20,7 @@ func startSession(t *testing.T) (s *sessions, now *clock.Fake, token string) {
 	u, now := newTestUsers(t)
 	s = &sessions{store: u.store, settings: config.Default().Auth.Session, clock: now}
 	require.NoError(t, u.store.WithTx(t.Context(), func(tx *db.Tx) error {
-		user, err := u.resolve(t.Context(), tx, Claims{Subject: "1", Email: "ada@example.com"})
+		user, err := u.resolve(t.Context(), tx, Claims{Subject: "1", Email: "ada@example.com", EmailVerified: true})
 		if err != nil {
 			return err
 		}

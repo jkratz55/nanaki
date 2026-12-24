@@ -1702,12 +1702,13 @@ data:
   redis.conf: |
     dir "/data"
     port 6379
+    client-output-buffer-limit normal 0 0 0
     hz 20
     maxmemory 768mb
     maxmemory-policy allkeys-lfu
     min-replicas-max-lag 5
     min-replicas-to-write 1
-    notify-keyspace-events "Ex"
+    notify-keyspace-events ""
     rdbchecksum yes
     rdbcompression yes
     repl-diskless-sync yes
@@ -2322,7 +2323,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/init-config: 9fd3f9f3b2ed72c598eef867e6f2201146d3db8775d06c6b40f2191f3aff4c0f
+        checksum/init-config: 4a3041ebe0f8c155a5f091085d900fc6d51983ece8fc5be8df3f126b1f1eb06a
         nanaki.jkratz55.github.io/credentials-version: "1"
         prometheus.io/path: /metrics
         prometheus.io/port: "9121"

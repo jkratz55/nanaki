@@ -105,6 +105,16 @@ func BuildValues(in ValuesInput) (map[string]any, error) {
 	return result, addScheduling(result, spec.Scheduling)
 }
 
+// configArgument returns the value as redis.conf wants it. Redis refuses to start if
+// there is nothing after the name of a setting, and wants a pair of quotes instead.
+// Others are left alone, because a value may consist of several arguments.
+func configArgument(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return `""`
+	}
+	return value
+}
+
 func redisValues(in ValuesInput) (values, error) {
 	spec := in.Instance.Spec
 	maxMemoryMb := instancespec.RedisMaxMemoryMb(int(spec.Resources.Limits.Memory().Value()/bytesPerMiB), int(spec.MaxMemoryPercent))
@@ -114,7 +124,7 @@ func redisValues(in ValuesInput) (values, error) {
 	}
 	settings := values{"maxmemory": strconv.Itoa(maxMemoryMb) + "mb"}
 	for key, value := range spec.Config {
-		settings[key] = string(value)
+		settings[key] = configArgument(string(value))
 	}
 	annotations := values{naming.AnnotationCredentialsVersion: strconv.FormatInt(in.FinalizedCredVersion, 10)}
 	if restartedAt := in.Instance.Annotations[naming.AnnotationRestartRequestedAt]; restartedAt != "" {

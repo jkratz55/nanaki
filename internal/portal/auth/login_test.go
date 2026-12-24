@@ -213,10 +213,14 @@ func TestLoginHandler_Callback_ExplainsWhatWentWrong(t *testing.T) {
 	assert.NotContains(t, refused, "access_denied")
 	assert.Contains(t, with("code", "forged"), "could not confirm who you are")
 
+	p.issuer.SetUser(authtest.Claims{"sub": "2", "email": "ada@example.com", "email_verified": false})
+	assert.Contains(t, with("unrelated", ""), "Your e-mail address is not verified")
+	p.issuer.SetUser(authtest.Claims{"sub": "1", "email": "ada@example.com"})
+
 	execute(t, p.store, `INSERT INTO users (id, subject, email, display_name)
 		VALUES (gen_random_uuid(), 'another', 'ada@example.com', '')`)
 	assert.Contains(t, with("unrelated", ""), "Another account already uses")
-	assert.Equal(t, []string{"denied"}, p.auditOutcomes(t))
+	assert.Equal(t, []string{"denied", "denied"}, p.auditOutcomes(t))
 }
 
 // The ID token of one login must not finish another.

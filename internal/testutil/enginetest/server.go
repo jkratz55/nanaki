@@ -3,6 +3,7 @@ package enginetest
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +19,8 @@ const (
 
 	certificateFile = "/tls.crt"
 	keyFile         = "/tls.key"
-	certificateMode = 0o644 // The server is not root.
+	redisConfFile   = "/redis.conf"
+	fileMode        = 0o644 // The server is not root.
 )
 
 // StartRedis runs a Redis server with extra command line arguments until the test
@@ -27,6 +29,15 @@ func StartRedis(t *testing.T, arguments ...string) (address string) {
 	t.Helper()
 	command := append([]string{"redis-server", "--save", ""}, arguments...)
 	container := start(t, redisImage, command, []string{"6379/tcp"})
+	return endpoint(t, container, "6379/tcp")
+}
+
+// StartRedisWithFile runs a Redis server with a configuration file until the test ends, and
+// returns its address.
+func StartRedisWithFile(t *testing.T, configuration string) (address string) {
+	t.Helper()
+	container := start(t, redisImage, []string{"redis-server", redisConfFile}, []string{"6379/tcp"},
+		testcontainers.ContainerFile{Reader: strings.NewReader(configuration), ContainerFilePath: redisConfFile, FileMode: fileMode})
 	return endpoint(t, container, "6379/tcp")
 }
 
@@ -39,14 +50,16 @@ func StartSentinel(t *testing.T, quorum int) (address string) {
 	return endpoint(t, start(t, redisImage, []string{"sh", "-c", script}, []string{"26379/tcp"}), "26379/tcp")
 }
 
-// StartDragonfly runs a Dragonfly server as the operator does, and returns the
+// StartDragonfly runs a Dragonfly server as the operator does, with extra command line
+// arguments, and returns the
 // address clients use and that of the admin port, which wants no password.
-func StartDragonfly(t *testing.T, password string) (clientAddress, adminAddress string) {
+func StartDragonfly(t *testing.T, password string, arguments ...string) (clientAddress, adminAddress string) {
 	t.Helper()
-	container := start(t, dragonflyImage, []string{
+	command := append([]string{
 		"dragonfly", "--logtostderr", "--proactor_threads=1", "--maxmemory=512mb",
 		"--admin_port=9999", "--admin_nopass=true", "--requirepass=" + password,
-	}, []string{"6379/tcp", "9999/tcp"})
+	}, arguments...)
+	container := start(t, dragonflyImage, command, []string{"6379/tcp", "9999/tcp"})
 	return endpoint(t, container, "6379/tcp"), endpoint(t, container, "9999/tcp")
 }
 
@@ -69,14 +82,14 @@ func StartTLSDragonfly(t *testing.T, password string, certificate, key []byte) T
 // Renew replaces the files with the certificate and its key. The server does not notice.
 func (d TLSDragonfly) Renew(t *testing.T, certificate, key []byte) {
 	t.Helper()
-	require.NoError(t, d.container.CopyToContainer(t.Context(), certificate, certificateFile, certificateMode))
-	require.NoError(t, d.container.CopyToContainer(t.Context(), key, keyFile, certificateMode))
+	require.NoError(t, d.container.CopyToContainer(t.Context(), certificate, certificateFile, fileMode))
+	require.NoError(t, d.container.CopyToContainer(t.Context(), key, keyFile, fileMode))
 }
 
 func certificateFiles(certificate, key []byte) []testcontainers.ContainerFile {
 	return []testcontainers.ContainerFile{
-		{Reader: bytes.NewReader(certificate), ContainerFilePath: certificateFile, FileMode: certificateMode},
-		{Reader: bytes.NewReader(key), ContainerFilePath: keyFile, FileMode: certificateMode},
+		{Reader: bytes.NewReader(certificate), ContainerFilePath: certificateFile, FileMode: fileMode},
+		{Reader: bytes.NewReader(key), ContainerFilePath: keyFile, FileMode: fileMode},
 	}
 }
 

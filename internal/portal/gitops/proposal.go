@@ -114,8 +114,8 @@ func (p proposal) checkBase(file []byte, found bool) error {
 		return nil
 	}
 	inputs := p.instance.RenderInputs
-	p.foundEdits = p.instance.ManifestDrift ||
-		inputs != nil && !manifest.IsCanonical(file, *parsed.Spec, inputs.Settings, inputs.Version, parsed.Meta())
+	p.foundEdits = p.instance.ManifestDrift || !manifest.IsUntouched(file) && inputs != nil &&
+		!manifest.IsCanonical(file, *parsed.Spec, inputs.Settings, inputs.Version, parsed.Meta())
 	if p.foundEdits {
 		return failure{"manifest_drift", "The file of the instance was edited by hand. Request the change again and confirm that this is to be overwritten."}
 	}

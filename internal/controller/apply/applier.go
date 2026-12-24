@@ -34,8 +34,25 @@ func ReferenceTo(object *unstructured.Unstructured) Reference {
 	return Reference{Group: object.GroupVersionKind().Group, Kind: object.GetKind(), Name: object.GetName()}
 }
 
+// OwnedByOther is the error for an object that exists already and is not controlled by
+// what the desired object belongs to.
+type OwnedByOther struct {
+	Reference
+	// OwnerKind and OwnerName say what controls it. They are empty if nothing does.
+	OwnerKind, OwnerName string
+}
+
+func (e *OwnedByOther) Error() string {
+	owner := "it does not belong to this instance"
+	if e.OwnerKind != "" {
+		owner = fmt.Sprintf("it belongs to the %s %s", e.OwnerKind, e.OwnerName)
+	}
+	return fmt.Sprintf("%s %s exists already, and %s", e.Kind, e.Name, owner)
+}
+
 // Applier applies objects with server-side apply. It takes over fields that
-// someone else set, which is what undoes manual changes.
+// someone else set, which is what undoes manual changes. It never takes over an
+// object that belongs to something else.
 type Applier struct {
 	client       client.Client
 	fieldManager string
@@ -47,8 +64,17 @@ func NewApplier(kube client.Client, fieldManager string) *Applier {
 }
 
 // Apply applies every object, and stops at the first that fails. It does not
-// change objects.
-func (a *Applier) Apply(ctx context.Context, objects []*unstructured.Unstructured) error {
+// change objects. If one of them belongs to something else, nothing is applied and the
+// error is an *OwnedByOther. Those in owned are not checked: they were applied before.
+func (a *Applier) Apply(ctx context.Context, objects []*unstructured.Unstructured, owned ...Reference) error {
+	for _, object := range objects {
+		if slices.Contains(owned, ReferenceTo(object)) {
+			continue
+		}
+		if err := a.requireOwned(ctx, object); err != nil {
+			return err
+		}
+	}
 	ordered := slices.Clone(objects)
 	slices.SortStableFunc(ordered, func(x, y *unstructured.Unstructured) int {
 		return cmp.Compare(position(x.GetKind()), position(y.GetKind()))
@@ -61,6 +87,38 @@ func (a *Applier) Apply(ctx context.Context, objects []*unstructured.Unstructure
 		}
 	}
 	return nil
+}
+
+// requireOwned fails if the object exists and has another controller than the desired one,
+// or none. A Helm release of the same name would have such objects. If the desired one has no
+// controller, as with tools/devsync, there is nothing to compare.
+func (a *Applier) requireOwned(ctx context.Context, desired *unstructured.Unstructured) error {
+	owner := metav1.GetControllerOf(desired)
+	if owner == nil {
+		return nil
+	}
+	existing := &unstructured.Unstructured{}
+	existing.SetGroupVersionKind(desired.GroupVersionKind())
+	if err := a.client.Get(ctx, client.ObjectKeyFromObject(desired), existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("read %s %s: %w", desired.GetKind(), desired.GetName(), err)
+	}
+	return RequireOwner(existing, ReferenceTo(desired), owner.UID)
+}
+
+// RequireOwner returns an *OwnedByOther unless owner controls the object.
+func RequireOwner(object metav1.Object, reference Reference, owner types.UID) error {
+	controller := metav1.GetControllerOf(object)
+	switch {
+	case controller == nil:
+		return &OwnedByOther{Reference: reference}
+	case controller.UID != owner:
+		return &OwnedByOther{Reference: reference, OwnerKind: controller.Kind, OwnerName: controller.Name}
+	default:
+		return nil
+	}
 }
 
 func position(kind string) int {

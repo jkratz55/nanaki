@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 )
@@ -101,6 +102,15 @@ type DragonflySettings struct {
 	TieringEnabled          bool    `json:"tieringEnabled"`
 	TieringStorageClassName string  `json:"tieringStorageClassName"`
 	MaxTieringStorageGb     int     `json:"maxTieringStorageGb"`
+}
+
+// Overlaps reports whether an instance here and one of other could have the same secret.
+// The name of a secret is the prefix followed by the name of the instance, so that is
+// possible as soon as one prefix begins with the other. Azure ignores case.
+func (s KeyVaultSettings) Overlaps(other KeyVaultSettings) bool {
+	vault := func(url string) string { return strings.ToLower(strings.TrimSuffix(url, "/")) }
+	mine, theirs := strings.ToLower(s.SecretNamePrefix), strings.ToLower(other.SecretNamePrefix)
+	return vault(s.VaultURL) == vault(other.VaultURL) && (strings.HasPrefix(mine, theirs) || strings.HasPrefix(theirs, mine))
 }
 
 // ForEngine returns the settings common to both engines for one of them.

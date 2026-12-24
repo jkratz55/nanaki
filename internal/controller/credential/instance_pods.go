@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/naming"
 )
 
@@ -40,6 +41,29 @@ func listPods(
 		return cmp.Compare(naming.PodOrdinal(a.Name), naming.PodOrdinal(b.Name))
 	})
 	return list.Items, nil
+}
+
+// serverLabels select the pods that hold the data. Those of HAProxy have others.
+func serverLabels(credential *v1alpha1.InstanceCredential) client.MatchingLabels {
+	if credential.Spec.Engine == string(instancespec.EngineRedis) {
+		return client.MatchingLabels{naming.LabelComponent: naming.ComponentRedis}
+	}
+	return nil
+}
+
+// haveStarted reports whether a server of the instance runs, or has run in a pod that
+// still exists. None of them can start without the Secret, so it knows a password then.
+func haveStarted(pods []corev1.Pod) bool {
+	return slices.ContainsFunc(pods, func(pod corev1.Pod) bool {
+		return isAlive(pod) && slices.ContainsFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+			return status.State.Running != nil || status.State.Terminated != nil || status.LastTerminationState.Terminated != nil
+		})
+	})
+}
+
+// isAlive reports whether the pod is neither being deleted nor over for good.
+func isAlive(pod corev1.Pod) bool {
+	return pod.DeletionTimestamp.IsZero() && pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded
 }
 
 func checkCount(pods []corev1.Pod, wanted int32) error {

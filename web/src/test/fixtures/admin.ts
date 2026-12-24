@@ -90,6 +90,7 @@ export const environment: Environment = {
     mergePolicy: 'approval',
     tls: { ...tls, issuerName: 'internal-ca' },
   },
+  etag: '"7"',
 };
 
 /** What a Key Vault section has if nothing is said. */

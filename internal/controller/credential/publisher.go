@@ -50,6 +50,7 @@ type SecretStore interface {
 type publisher struct {
 	store         SecretStore
 	isEnabled     bool
+	clusterName   string // in the Portal
 	clusterDomain string
 	retries       *retries
 	clock         clock.Clock
@@ -128,7 +129,7 @@ func (p *publisher) recordFailure(ctx context.Context, credential *v1alpha1.Inst
 // abandon deletes a secret that is no longer used. It tries only once: the status
 // has room for one location, and that is needed for the new one.
 func (p *publisher) abandon(ctx context.Context, credential *v1alpha1.InstanceCredential, location keyvault.Location) {
-	err := p.store.Delete(ctx, location, ownerOf(credential))
+	err := p.store.Delete(ctx, location, p.ownerOf(credential))
 	if err != nil {
 		logging.FromContext(ctx, p.logger).Warn("left a secret in Key Vault", zap.Stringer("secret", location), zap.Error(err))
 		p.warn(credential, reasonSkipped, "delete "+location.String()+" by hand: "+err.Error())
@@ -153,7 +154,7 @@ func (p *publisher) retract(ctx context.Context, credential *v1alpha1.InstanceCr
 		return wait
 	}
 	for _, location := range locations {
-		err := p.store.Delete(ctx, location, ownerOf(credential))
+		err := p.store.Delete(ctx, location, p.ownerOf(credential))
 		if err == nil {
 			logging.FromContext(ctx, p.logger).Info("deleted a secret from Key Vault", zap.Stringer("secret", location))
 			continue
@@ -210,7 +211,7 @@ func (p *publisher) content(credential *v1alpha1.InstanceCredential, password se
 		service = naming.RedisProxy(service)
 	}
 	return keyvault.Secret{
-		Owner: ownerOf(credential), Password: password, Version: credential.Status.PasswordVersion,
+		Owner: p.ownerOf(credential), Password: password, Version: credential.Status.PasswordVersion,
 		Host: naming.ServiceHost(service, credential.Namespace, p.clusterDomain), Port: naming.PortPrimary,
 	}
 }
@@ -233,6 +234,8 @@ func locationOf(published *v1alpha1.KeyVaultStatus) keyvault.Location {
 	return keyvault.Location{VaultURL: published.VaultURL, SecretName: published.SecretName}
 }
 
-func ownerOf(credential *v1alpha1.InstanceCredential) keyvault.Owner {
-	return keyvault.Owner{Namespace: credential.Namespace, Engine: credential.Spec.Engine, Instance: credential.Spec.InstanceName}
+func (p *publisher) ownerOf(credential *v1alpha1.InstanceCredential) keyvault.Owner {
+	return keyvault.Owner{
+		Cluster: p.clusterName, Namespace: credential.Namespace, Engine: credential.Spec.Engine, Instance: credential.Spec.InstanceName,
+	}
 }

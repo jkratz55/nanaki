@@ -40,6 +40,19 @@ func TestSession_SendsASnapshotAndThenWhatIsWaiting(t *testing.T) {
 	})
 }
 
+// Otherwise the stream would end again and again, and no instance would be seen any more.
+func TestSession_SurvivesTextThatCannotBeSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestAgent(t)
+		a.inventory.instances = []*agentpb.Instance{newTestInstance("a", "1", "\xff"), newTestInstance("b", "2", "ready")}
+		a.outbox.AddUpdate(newTestInstance("c", "3", "\xff"))
+		require.NoError(t, a.outbox.AddControl(t.Context(), ack("1")))
+		assert.Equal(t, []string{"begin", "update a \ufffd", "update b ready", "end", "ack 1"}, a.accept(t).expect(t, 5))
+		assert.EqualValues(t, 1, a.portal.connections.Load())
+		assert.Equal(t, 1, a.logs.FilterMessageSnippet("not UTF-8").Len())
+	})
+}
+
 func TestSession_SendsAnotherSnapshotOnRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := newTestAgent(t)

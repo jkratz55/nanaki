@@ -83,11 +83,14 @@ func TestProvider_VerifyBearer(t *testing.T) {
 		return claims
 	}
 
-	claims, err := provider.verifyBearer(t.Context(), issuer.AccessToken(with("email_verified", true)))
+	claims, err := provider.verifyBearer(t.Context(), issuer.AccessToken(with("", nil)))
 	require.NoError(t, err)
 	assert.Equal(t, "1", claims.Subject)
 	assert.Equal(t, "ada@example.com", claims.Email)
 	assert.True(t, claims.EmailVerified)
+	claims, err = provider.verifyBearer(t.Context(), issuer.AccessToken(with("email_verified", nil)))
+	require.NoError(t, err)
+	assert.False(t, claims.EmailVerified, "whoever says nothing does not vouch for it")
 	_, err = provider.verifyBearer(t.Context(), issuer.AccessToken(with("aud", []string{"account", authtest.ClientID})))
 	require.NoError(t, err)
 

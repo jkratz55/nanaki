@@ -251,6 +251,10 @@
         "schedule": {
           "type": "string"
         },
+        "keep": {
+          "type": "integer",
+          "minimum": 1
+        },
         "persistence": {
           "type": "object",
           "additionalProperties": false,

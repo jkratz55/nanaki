@@ -123,7 +123,8 @@ func summariseVolumes(instance *v1alpha1.RedisInstance, observed observation) {
 	set := func(status metav1.ConditionStatus, reason, message string) {
 		setCondition(instance, v1alpha1.ConditionVolumesReady, status, reason, message)
 	}
-	if reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled); isRefused(instance) {
+	reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
+	if reconciled != nil && reconciled.Reason == reasonStaleVolumesFound {
 		set(metav1.ConditionFalse, reconciled.Reason, reconciled.Message)
 		return
 	}
@@ -311,11 +312,11 @@ func hasFailed(instance *v1alpha1.RedisInstance) bool {
 		(reconciled.Reason == reasonInvalidSpec || reconciled.Reason == reasonRenderFailed)
 }
 
-// isRefused reports whether the instance was stopped because of volumes that
-// belong to an earlier one.
+// isRefused reports whether the instance was stopped because its name is in use: by
+// volumes of an earlier one, or by something that Nanaki does not manage.
 func isRefused(instance *v1alpha1.RedisInstance) bool {
 	reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
-	return reconciled != nil && reconciled.Reason == reasonStaleVolumesFound
+	return reconciled != nil && (reconciled.Reason == reasonStaleVolumesFound || reconciled.Reason == reasonNameInUse)
 }
 
 func isScalingDown(instance *v1alpha1.RedisInstance) bool {

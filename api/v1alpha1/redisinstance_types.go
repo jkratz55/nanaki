@@ -106,12 +106,12 @@ type RedisInstanceSpec struct {
 	Paused bool `json:"paused,omitempty"`
 }
 
-// ConfigValue is the value of one redis.conf setting: a single line. It is a type
-// of its own because the API server can only limit the values of a map through
+// ConfigValue is the value of one redis.conf setting: a single line without control
+// characters, some of which YAML takes for line breaks. It is a type of its own because the API server can only limit the values of a map through
 // their type; the same check written as a CEL rule over the map exceeds the cost
 // the API server allows.
 // +kubebuilder:validation:MaxLength=256
-// +kubebuilder:validation:Pattern=`^[^\r\n]*$`
+// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f-\x9f\x{2028}\x{2029}]*$`
 type ConfigValue string
 
 // PersistenceSpec describes the data volume of each Redis pod.

@@ -1,8 +1,10 @@
 # Managed by Nanaki. Changes made by hand will be overwritten by the next Portal change.
+# Checksum: sha256:00c882882c8fa3a8495d2ab4163d47a9c686fc14ee88b7915b89da4048fd4f55
 apiVersion: nanaki.jkratz55.github.io/v1alpha1
 kind: RedisInstance
 metadata:
   annotations:
+    argocd.argoproj.io/sync-options: Delete=false
     nanaki.jkratz55.github.io/change-id: 0195f2c4-7a10-7c3e-9b1e-2f6d0c1a9e55
     nanaki.jkratz55.github.io/instance-id: 0195f2c4-79ff-7d21-8a44-51b7e0c3d210
     nanaki.jkratz55.github.io/requested-by: dev@example.com

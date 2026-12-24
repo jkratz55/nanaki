@@ -9,6 +9,20 @@ Examples to adapt. Nothing here is applied by Nanaki itself.
 | [nanaki-cluster.application.example.yaml](nanaki-cluster.application.example.yaml) | Installs the chart `nanaki-cluster` in one cluster. One per cluster |
 | [health/](health) | Tells Argo CD when an instance is healthy |
 
+## Deleting
+
+**An instance is deleted by deleting it in the Portal**, which removes its file. Argo CD then prunes the
+instance, and its data is gone.
+
+Deleting the *Application* of a cluster does not delete the instances: every object that Nanaki writes has the
+annotation `argocd.argoproj.io/sync-options: Delete=false`. They go on working, and a new Application takes
+them over. Two things still destroy data, so do not give people permission for them who should not decide
+that:
+
+- Deleting a single resource on the page of the Application.
+- `argocd app sync --prune`, or automatic pruning, after somebody has changed the path of the Application, or
+  has removed files from the repository.
+
 ## Health checks
 
 Argo CD does not know the resources of Nanaki and of the Dragonfly operator, and takes them

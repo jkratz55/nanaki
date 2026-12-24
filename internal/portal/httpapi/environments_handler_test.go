@@ -29,17 +29,31 @@ func TestEnvironmentsHandler(t *testing.T) {
 	assert.Equal(t, "redis", environment.Settings.Redis.Namespace, "a default")
 
 	body := object{"displayName": "Live", "active": false, "settings": object{"redis": object{"maxMemoryMb": 4096}}}
-	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodPut, path, body, &environment).status)
+	put := func(etag string, body object, target any) int {
+		return r.callWith(t, administrator, http.MethodPut, path, http.Header{"If-Match": {etag}}, body, target).status
+	}
+	outdated := environment.Etag
+	require.Equal(t, http.StatusOK, put(environment.Etag, body, &environment))
 	assert.Equal(t, "Live", environment.DisplayName)
 	assert.False(t, environment.Active)
 	assert.Equal(t, 3, environment.SortOrder, "absent means unchanged")
 	assert.Equal(t, 4096, environment.Settings.Redis.MaxMemoryMb)
 
-	invalid := r.refused(t, administrator, http.MethodPut, path,
-		object{"settings": object{"redis": object{"maxMemoryMb": -1}}}, http.StatusUnprocessableEntity)
-	require.NotNil(t, invalid.Fields)
-	assert.Contains(t, (*invalid.Fields)[0].Field, "settings.redis.")
-	r.refused(t, administrator, http.MethodPut, path, object{"clusterId": uuid.NewString()}, http.StatusUnprocessableEntity)
+	var refusal apigen.ErrorResponse
+	require.Equal(t, http.StatusUnprocessableEntity,
+		put(environment.Etag, object{"settings": object{"redis": object{"maxMemoryMb": -1}}}, &refusal))
+	require.NotNil(t, refusal.Error.Fields)
+	assert.Contains(t, (*refusal.Error.Fields)[0].Field, "settings.redis.")
+	assert.Equal(t, http.StatusUnprocessableEntity, put(environment.Etag, object{"clusterId": uuid.NewString()}, nil))
+
+	// Somebody saves a form that was open while the environment changed.
+	assert.Equal(t, http.StatusPreconditionFailed, put(outdated, object{"settings": object{}}, nil))
+	r.refused(t, administrator, http.MethodPut, path, object{"sortOrder": 4}, http.StatusPreconditionRequired)
+	var unchanged apigen.Environment
+	r.call(t, administrator, http.MethodGet, path, nil, &unchanged)
+	assert.Equal(t, environment, unchanged)
+	assert.Equal(t, http.StatusOK, put(environment.Etag, object{"sortOrder": 3}, &unchanged))
+	assert.Equal(t, environment.Etag, unchanged.Etag, "nothing has changed")
 	r.refused(t, administrator, http.MethodGet, "/admin/environments/"+uuid.NewString(), nil, http.StatusNotFound)
 	r.refused(t, administrator, http.MethodPut, "/admin/environments/"+uuid.NewString(), object{}, http.StatusNotFound)
 

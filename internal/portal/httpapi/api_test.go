@@ -57,7 +57,8 @@ func TestNewAPI_MatchesTheContract(t *testing.T) {
 	ok(http.MethodPatch, "/teams/"+team+"/members/"+user, object{"role": "owner"}, http.StatusOK)
 	ok(http.MethodPatch, "/teams/"+team, object{"name": "Money"}, http.StatusOK)
 	ok(http.MethodPatch, "/admin/clusters/"+cluster, object{"description": "Frankfurt"}, http.StatusOK)
-	ok(http.MethodPut, "/admin/environments/"+environment, object{"sortOrder": 5}, http.StatusOK)
+	assert.Equal(t, http.StatusOK, r.callWith(t, administrator, http.MethodPut, "/admin/environments/"+environment,
+		http.Header{"If-Match": {`"1"`}}, object{"sortOrder": 5}, nil).status)
 	ok(http.MethodPatch, "/admin/versions/"+version, object{"notes": "New"}, http.StatusOK)
 	ok(http.MethodPatch, "/admin/cost-centers/"+costCenter, object{"name": "Shared"}, http.StatusOK)
 	ok(http.MethodPatch, "/admin/config-keys/"+key, object{"description": "Nothing"}, http.StatusOK)
