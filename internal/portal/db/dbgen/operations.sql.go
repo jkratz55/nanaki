@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"time"
 )
 
 const addOperationProgress = `-- name: AddOperationProgress :many
@@ -163,6 +164,18 @@ func (q *Queries) ClaimOperations(ctx context.Context, arg ClaimOperationsParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const countOpenDiagnostics = `-- name: CountOpenDiagnostics :one
+SELECT count(*) FROM operations
+WHERE instance_id = $1 AND kind = 'diagnostic' AND status IN ('queued', 'dispatched', 'running')
+`
+
+func (q *Queries) CountOpenDiagnostics(ctx context.Context, instanceID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenDiagnostics, instanceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const countOperations = `-- name: CountOperations :one
@@ -444,7 +457,9 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 }
 
 const listOperations = `-- name: ListOperations :many
-SELECT operations.id, operations.instance_id, operations.cluster_id, operations.kind, operations.params, operations.status, operations.error_code, operations.error_message, operations.result, operations.sealed_result, operations.progress, operations.requested_by, operations.dispatched_by, operations.agent_session_id, operations.deadline, operations.created_at, operations.dispatched_at, operations.started_at, operations.finished_at, users.email AS requester_email, users.display_name AS requester_name
+SELECT operations.id, operations.instance_id, operations.kind, operations.params, operations.status, operations.error_code,
+  operations.error_message, operations.progress, operations.requested_by, operations.deadline, operations.created_at,
+  operations.started_at, operations.finished_at, users.email AS requester_email, users.display_name AS requester_name
 FROM operations LEFT JOIN users ON users.id = operations.requested_by
 WHERE operations.instance_id = $1
   AND ($2::text IS NULL OR operations.kind = $2)
@@ -462,11 +477,24 @@ type ListOperationsParams struct {
 }
 
 type ListOperationsRow struct {
-	Operation      Operation
+	ID             string
+	InstanceID     string
+	Kind           string
+	Params         []byte
+	Status         string
+	ErrorCode      *string
+	ErrorMessage   *string
+	Progress       []byte
+	RequestedBy    *string
+	Deadline       time.Time
+	CreatedAt      time.Time
+	StartedAt      *time.Time
+	FinishedAt     *time.Time
 	RequesterEmail *string
 	RequesterName  *string
 }
 
+// Without the results, each of which can have several megabytes.
 func (q *Queries) ListOperations(ctx context.Context, arg ListOperationsParams) ([]ListOperationsRow, error) {
 	rows, err := q.db.Query(ctx, listOperations,
 		arg.InstanceID,
@@ -483,25 +511,19 @@ func (q *Queries) ListOperations(ctx context.Context, arg ListOperationsParams) 
 	for rows.Next() {
 		var i ListOperationsRow
 		if err := rows.Scan(
-			&i.Operation.ID,
-			&i.Operation.InstanceID,
-			&i.Operation.ClusterID,
-			&i.Operation.Kind,
-			&i.Operation.Params,
-			&i.Operation.Status,
-			&i.Operation.ErrorCode,
-			&i.Operation.ErrorMessage,
-			&i.Operation.Result,
-			&i.Operation.SealedResult,
-			&i.Operation.Progress,
-			&i.Operation.RequestedBy,
-			&i.Operation.DispatchedBy,
-			&i.Operation.AgentSessionID,
-			&i.Operation.Deadline,
-			&i.Operation.CreatedAt,
-			&i.Operation.DispatchedAt,
-			&i.Operation.StartedAt,
-			&i.Operation.FinishedAt,
+			&i.ID,
+			&i.InstanceID,
+			&i.Kind,
+			&i.Params,
+			&i.Status,
+			&i.ErrorCode,
+			&i.ErrorMessage,
+			&i.Progress,
+			&i.RequestedBy,
+			&i.Deadline,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
 			&i.RequesterEmail,
 			&i.RequesterName,
 		); err != nil {

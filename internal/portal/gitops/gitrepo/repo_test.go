@@ -162,6 +162,20 @@ func TestRepo_PushBranch(t *testing.T) {
 	assert.False(t, found)
 }
 
+// What is sent must not grow with the history or the size of the repository.
+func TestRepo_PushBranch_SendsOnlyWhatIsNew(t *testing.T) {
+	remote := newRemote(t)
+	repo := newRepo(t, remote.Path)
+	base := mustSync(t, repo)
+	before := remote.Git("count-objects")
+	_, err := repo.PushBranch(t.Context(), edit(base, "nanaki/1", gitops.FileEdit{Path: redisFile, Content: []byte("orders: 2\n")}))
+	require.NoError(t, err)
+	_, objects, err := repo.clone.writeCommit(edit(base, "x", gitops.FileEdit{Path: redisFile, Content: []byte("orders: 3\n")}), Author{}, time.Now())
+	require.NoError(t, err)
+	assert.Len(t, objects, 6, "the commit, the file and the four directories around it")
+	assert.NotEqual(t, before, remote.Git("count-objects"))
+}
+
 func TestRepo_OnlyPullRequestsChangeTheTargetBranch(t *testing.T) {
 	remote := newRemote(t)
 	repo := newRepo(t, remote.Path)

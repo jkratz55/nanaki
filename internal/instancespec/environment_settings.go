@@ -184,13 +184,27 @@ func defaultKeyVaultSettings() KeyVaultSettings {
 	return KeyVaultSettings{SecretNamePrefix: "nanaki-", DeletionPolicy: "Delete"}
 }
 
-// ParseEnvironmentSettings reads a settings document, taking every key it does
-// not mention from the defaults. Unknown keys are an error. The result is not
-// yet validated; see ValidateSettings.
-//
-// Defaults have to be applied while decoding: afterwards, "enabled": false and a
-// missing "enabled" can no longer be told apart.
+// ParseEnvironmentSettings reads a settings document that somebody has written, taking every
+// key it does not mention from the defaults. Unknown keys are an error. The result is not yet
+// validated; see ValidateSettings.
 func ParseEnvironmentSettings(document []byte) (EnvironmentSettings, error) {
+	settings, err := decodeSettings(document, (*json.Decoder).DisallowUnknownFields)
+	if err != nil {
+		return EnvironmentSettings{}, fmt.Errorf("parse environment settings: %w", err)
+	}
+	return settings, nil
+}
+
+// UnmarshalJSON reads settings that Nanaki has stored. What an older release did not know yet
+// gets its default instead of zero. What only a newer release knows is ignored.
+func (s *EnvironmentSettings) UnmarshalJSON(document []byte) (err error) {
+	*s, err = decodeSettings(document, func(*json.Decoder) {})
+	return err
+}
+
+// decodeSettings decodes a document onto the defaults. They have to be applied while decoding:
+// afterwards, "enabled": false and a missing "enabled" can no longer be told apart.
+func decodeSettings(document []byte, configure func(*json.Decoder)) (EnvironmentSettings, error) {
 	settings := DefaultEnvironmentSettings()
 
 	// Find out which optional sections are present, so that they can start from
@@ -200,7 +214,7 @@ func ParseEnvironmentSettings(document []byte) (EnvironmentSettings, error) {
 		KeyVault json.RawMessage `json:"keyVault"`
 	}
 	if err := json.Unmarshal(document, &present); err != nil {
-		return EnvironmentSettings{}, fmt.Errorf("parse environment settings: %w", err)
+		return EnvironmentSettings{}, err
 	}
 	if isObject(present.TLS) {
 		settings.TLS = new(defaultTLSSettings())
@@ -209,10 +223,11 @@ func ParseEnvironmentSettings(document []byte) (EnvironmentSettings, error) {
 		settings.KeyVault = new(defaultKeyVaultSettings())
 	}
 
+	type plain EnvironmentSettings // without UnmarshalJSON, which would call this again
 	decoder := json.NewDecoder(bytes.NewReader(document))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&settings); err != nil {
-		return EnvironmentSettings{}, fmt.Errorf("parse environment settings: %w", err)
+	configure(decoder)
+	if err := decoder.Decode((*plain)(&settings)); err != nil {
+		return EnvironmentSettings{}, err
 	}
 	if settings.NetworkPolicy.MonitoringNamespaces == nil { // written as null
 		settings.NetworkPolicy.MonitoringNamespaces = []string{}

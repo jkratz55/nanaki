@@ -141,6 +141,7 @@ func TestReconciler_Reconcile(t *testing.T) {
 	t.Run("refuses a name that is in use", func(t *testing.T) { testNameInUse(t, f) })
 	t.Run("does nothing while paused", func(t *testing.T) { testPaused(t, f) })
 	t.Run("deletes in order", func(t *testing.T) { testDeletion(t, f) })
+	t.Run("deletes pods that nothing else would delete", func(t *testing.T) { testDeletionOfOrphans(t, f) })
 }
 
 func testCreates(t *testing.T, f *fixture) {
@@ -736,6 +737,29 @@ func testDeletion(t *testing.T, f *fixture) {
 	require.NoError(t, f.kube.Update(t.Context(), holdBack))
 	f.reconcile(t, "creates")
 	assert.False(t, f.exists(t, &v1alpha1.RedisInstance{}, "creates"))
+}
+
+// While a volume grows, the StatefulSet is missing for a moment. If the instance is deleted
+// just then, Kubernetes has no reason to delete the pods.
+func testDeletionOfOrphans(t *testing.T, f *fixture) {
+	f.create(t, "orphans")
+	f.converge(t, "orphans")
+	f.run(t, "orphans", "r1")
+	statefulSet := &appsv1.StatefulSet{}
+	require.True(t, f.exists(t, statefulSet, "orphans-server"))
+	require.NoError(t, f.kube.Delete(t.Context(), statefulSet, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+	instance := &v1alpha1.RedisInstance{}
+	require.True(t, f.exists(t, instance, "orphans"))
+	require.NoError(t, f.kube.Delete(t.Context(), instance))
+
+	instance, _ = f.reconcile(t, "orphans")
+	ready := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReady)
+	assert.Equal(t, "Terminating", ready.Reason)
+	assert.Contains(t, ready.Message, "waiting for Kubernetes to delete the pods orphans-server-0, orphans-server-1")
+	for ordinal := range 3 {
+		pod := &corev1.Pod{}
+		assert.True(t, !f.exists(t, pod, naming.RedisPod("orphans", ordinal)) || pod.DeletionTimestamp != nil)
+	}
 }
 
 func TestInstanceOfPod(t *testing.T) {

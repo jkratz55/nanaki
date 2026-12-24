@@ -39,6 +39,7 @@ type Pod struct {
 	Ready        bool
 	UnreadySince time.Time // if it is not ready
 	Terminating  bool
+	Running      bool                  // whether the Redis process runs, whatever its probe says
 	Replication  redisconn.Replication // zero if the pod does not answer
 }
 
@@ -149,16 +150,20 @@ func (s Snapshot) isSettled() bool {
 		!slices.ContainsFunc(s.Pods, func(p Pod) bool { return p.Terminating || !p.Ready || !p.inSync() })
 }
 
-// isMaster reports whether a pod is, or might be, the master.
+// isMaster reports whether a pod is, or might be, the master. If the Controller reaches
+// neither the pod nor enough Sentinels, any pod that runs might be it, and still accept
+// writes that no replica has.
 func (s Snapshot) isMaster(p Pod) bool {
-	return p.Name == s.Master || p.Name == s.Elected || p.Replication.Role == redisconn.RoleMaster
+	isUnknown := s.Master == "" && s.Elected == "" && p.Running && p.Replication.Role == ""
+	return isUnknown || p.Name == s.Master || p.Name == s.Elected || p.Replication.Role == redisconn.RoleMaster
 }
 
 // unblock replaces an outdated pod that keeps Kubernetes from creating the
-// missing ones, as it creates none while an earlier one is not ready. Without
-// this rule, correcting a mistake in the spec would have no effect.
+// missing ones or removing those that are too many, as it does neither while an
+// earlier one is not ready. Without this rule, correcting a mistake in the spec
+// would have no effect.
 func (s Snapshot) unblock(outdated []Pod) (Action, bool) {
-	if len(s.Pods) >= s.DesiredReplicas || slices.ContainsFunc(s.Pods, func(p Pod) bool { return p.Terminating }) {
+	if len(s.Pods) == s.DesiredReplicas || slices.ContainsFunc(s.Pods, func(p Pod) bool { return p.Terminating }) {
 		return Action{}, false
 	}
 	for _, pod := range outdated {

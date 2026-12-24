@@ -48,9 +48,9 @@ export function ClusterDialog({ cluster, isOpen, onClose }: ClusterDialogProps) 
       schema={schema}
       initial={initial}
       isEdit={isEdit}
-      send={(values) =>
+      send={(values, before) =>
         isEdit
-          ? updateCluster({ path: { id: cluster.id }, body: changedFields(initial, values) })
+          ? updateCluster({ path: { id: cluster.id }, body: changedFields(before, values) })
           : createCluster({ body: values })
       }
       onSaved={(saved) => {

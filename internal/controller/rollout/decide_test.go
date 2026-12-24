@@ -166,6 +166,15 @@ func TestDecide_ReplacesAPodThatBlocksOthers(t *testing.T) {
 			update(s, 2)
 			unready(&s.Pods[2], time.Hour)
 		}, Wait},
+		"it runs, but nobody can say whether it is the master": {func(s *Snapshot) {
+			s.DesiredReplicas = 5
+			unready(&s.Pods[2], time.Hour)
+			s.Master, s.Elected, s.Pods[2].Replication, s.Pods[2].Running = "", "", redisconn.Replication{}, true
+		}, Wait},
+		"it keeps Kubernetes from removing others": {func(s *Snapshot) {
+			s.DesiredReplicas = 1
+			unready(&s.Pods[1], time.Hour)
+		}, DeletePod},
 		"another pod is on its way out": {func(s *Snapshot) {
 			s.DesiredReplicas = 5
 			s.Pods[1].Terminating = true
@@ -178,6 +187,23 @@ func TestDecide_ReplacesAPodThatBlocksOthers(t *testing.T) {
 			assert.Equal(t, tt.want, Decide(snapshot, testLimits).Kind)
 		})
 	}
+}
+
+// The network between the Controller and the pods may be down, and not the pods.
+func TestDecide_DeletesNothingThatMightBeTheMaster(t *testing.T) {
+	s := outdatedCluster(3)
+	s.Master, s.Elected, s.MastersReported = "", "", 0
+	for i := range s.Pods {
+		s.Pods[i].Replication, s.Pods[i].Running = redisconn.Replication{}, true
+	}
+	unready(&s.Pods[0], time.Hour) // Its probe times out, but it accepts writes.
+	assert.Equal(t, Action{Kind: Wait, Step: StepWaitForMaster, Message: "no pod is the master beyond doubt"}, Decide(s, testLimits))
+
+	s.Pods[0].Running = false // This one accepts nothing.
+	assert.Equal(t, DeletePod, Decide(s, testLimits).Kind)
+
+	s.Pods[0].Running, s.Elected = true, "pod-1" // The Sentinels know better.
+	assert.Equal(t, DeletePod, Decide(s, testLimits).Kind)
 }
 
 func TestDecide_StallsWhenAStepTakesTooLong(t *testing.T) {

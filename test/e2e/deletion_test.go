@@ -28,20 +28,26 @@ func TestDeletion_FreesTheName(t *testing.T) {
 	again := request
 	again.Name = first.Name
 	refusals := 0
+	var second *stack.Instance
 	first.Delete(t, func(instance apiclient.InstanceDetail) {
 		if instance.Status == apiclient.InstanceStatusDeleted {
 			return
 		}
-		_, err := s.TryProvision(t.Context(), again)
-		// It may be gone since the Portal was asked.
-		if stillThere := first.Get(t); stillThere.Status != apiclient.InstanceStatusDeleted {
-			require.Equal(t, apiclient.ErrorCodeNameTaken, portal.CodeOf(err), err)
-			refusals++
+		created, err := s.TryProvision(t.Context(), again)
+		if err == nil {
+			// It has gone since the Portal was asked. Then this is the one that may have the name.
+			second = s.Track(t, created)
+			require.Equal(t, apiclient.InstanceStatusDeleted, first.Get(t).Status, "two instances have the same name")
+			return
 		}
+		require.Equal(t, apiclient.ErrorCodeNameTaken, portal.CodeOf(err), err)
+		refusals++
 	})
 	assert.Positive(t, refusals)
 
-	second := s.Provision(t, request)
+	if second == nil {
+		second = s.Provision(t, request)
+	}
 	assert.Equal(t, first.Name, second.Name)
 	assert.NotEqual(t, first.ID, second.ID)
 	second.AwaitReady(t)

@@ -47,7 +47,7 @@ type Submission struct {
 // PreviewNew says what would become of a request for an instance.
 func (p *Provisioner) PreviewNew(ctx context.Context, queries *dbgen.Queries, in NewInstance) (Preview, error) {
 	plan, err := planNew(ctx, queries, p.limits, in)
-	return plan.preview(false), err
+	return plan.preview(false, false), err
 }
 
 // PreviewChange says what would become of a request to change an instance. It does not
@@ -61,7 +61,7 @@ func (p *Provisioner) PreviewChange(ctx context.Context, queries *dbgen.Queries,
 		return Preview{}, err
 	}
 	plan, err := planChange(ctx, queries, p.limits, row.Instance, in)
-	return plan.preview(row.Instance.ManifestDrift), err
+	return plan.preview(row.Instance.ManifestDrift, in.RenderAgain), err
 }
 
 // Create records an instance and the change request that provisions it.
@@ -156,7 +156,7 @@ func (p *Provisioner) update(ctx context.Context, tx *db.Tx, by audit.Source, ro
 		return Submission{}, err
 	}
 	overwrites := row.ManifestDrift && in.OverwriteManualEdits
-	if plan.isUnchanged() && len(plan.fields) == 0 && !overwrites {
+	if plan.isUnchanged() && len(plan.fields) == 0 && !overwrites && !in.RenderAgain {
 		return Submission{InstanceID: row.ID}, nil
 	}
 	if row.ManifestDrift && !in.OverwriteManualEdits {
@@ -260,6 +260,8 @@ func (p *Provisioner) resubmit(
 		}
 	}
 	again.AllowDowngrade = isAdmin && semver.Compare("v"+failed.SpecAfter.Version, "v"+failed.SpecBefore.Version) < 0
+	// Nothing else can have been the purpose of a request that changes nothing.
+	again.RenderAgain = isAdmin && !failed.OverwriteManualEdits && len(Compare(failed.SpecBefore, failed.SpecAfter)) == 0
 	again.OverwriteManualEdits, again.AcknowledgeTLSChange, again.Reason = failed.OverwriteManualEdits, true, failed.Reason
 	return p.update(ctx, tx, by, row, again)
 }

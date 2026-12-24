@@ -1,9 +1,12 @@
 package gitrepo
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -12,8 +15,12 @@ import (
 	"github.com/go-git/go-git/v5"
 	gitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/format/packfile"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp/capability"
 	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	"github.com/go-git/go-git/v5/utils/merkletrie"
 
 	"github.com/jkratz55/nanaki/internal/portal/gitops"
@@ -169,55 +176,94 @@ func (c *clone) changedFiles(ctx context.Context, from, to, dir string) ([]gitop
 	return changes, nil
 }
 
-// writeCommit stores a commit on top of the one that the request names.
-func (c *clone) writeCommit(request gitops.PushRequest, author Author, now time.Time) (plumbing.Hash, error) {
+// writeCommit stores a commit on top of the one that the request names. It also returns all
+// objects that are new in it.
+func (c *clone) writeCommit(request gitops.PushRequest, author Author, now time.Time) (commit plumbing.Hash, objects []plumbing.Hash, err error) {
 	if err := checkEdits(request.Edits); err != nil {
-		return plumbing.ZeroHash, err
+		return plumbing.ZeroHash, nil, err
 	}
 	base, err := c.commit(request.Base)
 	if err != nil {
-		return plumbing.ZeroHash, err
+		return plumbing.ZeroHash, nil, err
 	}
-	editor := treeEditor{store: c.repository.Storer}
+	editor := newTreeEditor(c.repository.Storer)
 	tree, err := editor.edit(base.TreeHash, "", request.Edits)
 	if err != nil {
-		return plumbing.ZeroHash, err
+		return plumbing.ZeroHash, nil, err
 	}
 	if tree.IsZero() {
 		if tree, err = editor.writeTree(nil); err != nil {
-			return plumbing.ZeroHash, err
+			return plumbing.ZeroHash, nil, err
 		}
 	}
 	if tree == base.TreeHash {
-		return plumbing.ZeroHash, innocentf("the edits change nothing")
+		return plumbing.ZeroHash, nil, innocentf("the edits change nothing")
 	}
 	signature := object.Signature{Name: author.Name, Email: author.Email, When: now}
-	return editor.write(&object.Commit{
+	commit, err = editor.write(&object.Commit{
 		Author: signature, Committer: signature, Message: request.Message,
 		TreeHash: tree, ParentHashes: []plumbing.Hash{base.Hash},
 	})
+	return commit, slices.Collect(maps.Keys(editor.written)), err
 }
 
-// pushCommit creates a branch at a commit.
-func (c *clone) pushCommit(ctx context.Context, commit plumbing.Hash, branch string) error {
+// pushCommit creates a branch at a commit. objects are those that the remote repository lacks.
+// go-git could find them out itself, but would walk through the whole history for that, and
+// keep it in memory.
+func (c *clone) pushCommit(ctx context.Context, commit plumbing.Hash, objects []plumbing.Hash, branch string) (err error) {
 	name, err := c.otherBranch(branch)
 	if err != nil {
 		return err
 	}
-	// Git itself would move an existing branch forward.
-	if _, found, err := c.remoteReference(ctx, name); err != nil {
-		return err
-	} else if found {
-		return innocentf("the branch %s exists already", branch)
-	}
-	err = c.remote.PushContext(ctx, &git.PushOptions{
-		RemoteName: remoteName, Auth: c.auth,
-		RefSpecs: []gitconfig.RefSpec{gitconfig.RefSpec(commit.String() + ":" + name.String())},
-	})
+	defer func() {
+		if err != nil {
+			err = innocentf("push %s: %w", branch, err)
+		}
+	}()
+	session, err := c.receivePackSession()
 	if err != nil {
-		return innocentf("push %s: %w", branch, err)
+		return err
 	}
-	return nil
+	defer func() { err = errors.Join(err, session.Close()) }()
+	advertised, err := session.AdvertisedReferencesContext(ctx)
+	if err != nil {
+		return err
+	}
+	// Git itself would move an existing branch forward.
+	if _, exists := advertised.References[name.String()]; exists {
+		return errors.New("the branch exists already")
+	}
+	request := packp.NewReferenceUpdateRequestFromCapabilities(advertised.Capabilities)
+	request.Commands = []*packp.Command{{Name: name, Old: plumbing.ZeroHash, New: commit}}
+	if err := request.Capabilities.Set(capability.ReportStatus); err != nil {
+		return err
+	}
+	var pack bytes.Buffer // A few files.
+	if _, err := packfile.NewEncoder(&pack, c.repository.Storer, false).Encode(objects, 0); err != nil {
+		return err
+	}
+	request.Packfile = io.NopCloser(&pack)
+	report, err := session.ReceivePack(ctx, request)
+	if err != nil {
+		return err
+	}
+	if report == nil {
+		return errors.New("the Git host has not confirmed it")
+	}
+	return report.Error()
+}
+
+// receivePackSession opens a connection for pushing.
+func (c *clone) receivePackSession() (transport.ReceivePackSession, error) {
+	endpoint, err := transport.NewEndpoint(c.remote.Config().URLs[0])
+	if err != nil {
+		return nil, err
+	}
+	protocol, err := client.NewClient(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return protocol.NewReceivePackSession(endpoint, c.auth)
 }
 
 func (c *clone) deleteBranch(ctx context.Context, branch string) error {

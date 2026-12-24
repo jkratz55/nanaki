@@ -32,6 +32,9 @@ func (r review) run(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
+	if r.change.CommitSha == nil && (pull == nil || pull.State != PullRequestMerged) {
+		return 0, r.reopen(ctx, "An earlier attempt to replace the pull request was interrupted.")
+	}
 	if pull == nil || pull.State == PullRequestDeclined {
 		return 0, r.decline(ctx, pull)
 	}
@@ -42,8 +45,8 @@ func (r review) run(ctx context.Context) (time.Duration, error) {
 		r.cleanUp(ctx)
 		return 0, nil
 	}
-	if r.change.CommitSha == nil || pull.Head != *r.change.CommitSha {
-		return 0, r.reopen(ctx, *pull, "The branch was changed outside Nanaki.")
+	if pull.Head != *r.change.CommitSha {
+		return 0, r.reopen(ctx, "The branch was changed outside Nanaki.")
 	}
 	approval := Approval{Approved: true}
 	if Status(r.change.Status) == StatusAwaitingApproval {
@@ -140,7 +143,7 @@ func (r review) merge(ctx context.Context, pull PullRequest, approval Approval) 
 		return 0, err
 	}
 	if state.Conflicted {
-		return 0, r.reopen(ctx, pull, "This conflicts with what was merged in the meantime.")
+		return 0, r.reopen(ctx, "This conflicts with what was merged in the meantime.")
 	}
 	if !state.Mergeable {
 		reason := "the Git host does not allow the merge"
@@ -191,7 +194,17 @@ func (r review) creditApprover(ctx context.Context, id int64) {
 // reopen gives up the pull request. The next attempt starts from the current state of the
 // repository. An approval given in the Portal is still good then, because it is about the
 // change and not about the pull request.
-func (r review) reopen(ctx context.Context, pull PullRequest, reason string) error {
+//
+// That Nanaki does this itself is noted first, by forgetting the commit. If something goes
+// wrong half-way, run would otherwise find a declined pull request, and take it for a decision
+// of somebody on the Git host.
+func (r review) reopen(ctx context.Context, reason string) error {
+	if r.change.CommitSha != nil {
+		if err := r.save(ctx, func(next *dbgen.ChangeRequest) { next.CommitSha = nil }); err != nil {
+			return err
+		}
+	}
+	number := r.change.PRID
 	merged, err := r.withdraw(ctx, reason)
 	if err != nil {
 		return err
@@ -206,5 +219,5 @@ func (r review) reopen(ctx context.Context, pull PullRequest, reason string) err
 		next.Conflicts++
 		next.Branch, next.BaseCommit, next.CommitSha, next.RenderInputs, next.MergeBlockedReason = nil, nil, nil, nil, nil
 		next.PRID, next.PRURL, next.PRVersion = nil, nil, nil
-	}, audit.Value("pullRequest", pull.ID), audit.Value("reason", reason))
+	}, audit.Value("pullRequest", *number), audit.Value("reason", reason))
 }

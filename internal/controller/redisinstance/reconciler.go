@@ -181,8 +181,8 @@ func (r *Reconciler) reconcile(ctx context.Context, instance *v1alpha1.RedisInst
 	}
 
 	before := instance.DeepCopy()
-	convergeErr := r.converger.converge(ctx, instance)
-	r.recordOutcome(ctx, instance, convergeErr)
+	remark, convergeErr := r.converger.converge(ctx, instance)
+	r.recordOutcome(ctx, instance, remark, convergeErr)
 	observed, err := r.observer.observe(ctx, instance)
 	if err != nil {
 		return ctrl.Result{}, errors.Join(convergeErr, err)
@@ -258,6 +258,11 @@ func (r *Reconciler) finalize(ctx context.Context, instance *v1alpha1.RedisInsta
 	}
 	if waitingFor != "" {
 		logger.Debug("waiting for deletion", zap.String("step", waitingFor))
+		before = instance.DeepCopy()
+		setCondition(instance, v1alpha1.ConditionReady, metav1.ConditionFalse, "Terminating", "waiting for Kubernetes to delete the "+waitingFor)
+		if err := r.saveStatus(ctx, before, instance); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{RequeueAfter: deletionInterval}, nil
 	}
 	before = instance.DeepCopy()
@@ -288,10 +293,15 @@ func (r *Reconciler) addFinalizer(ctx context.Context, instance *v1alpha1.RedisI
 
 // recordOutcome sets the condition Reconciled. A problem a human has to solve
 // also becomes an event, once.
-func (r *Reconciler) recordOutcome(ctx context.Context, instance *v1alpha1.RedisInstance, err error) {
+func (r *Reconciler) recordOutcome(ctx context.Context, instance *v1alpha1.RedisInstance, remark string, err error) {
+	previous := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled).DeepCopy()
 	if err == nil {
 		instance.Status.ObservedGeneration = instance.Generation
-		setCondition(instance, v1alpha1.ConditionReconciled, metav1.ConditionTrue, "Applied", "")
+		setCondition(instance, v1alpha1.ConditionReconciled, metav1.ConditionTrue, "Applied", remark)
+		if remark != "" && (previous == nil || previous.Message == "") {
+			r.recorder.Eventf(instance, nil, corev1.EventTypeWarning, "CertificateNotApplied", "Reconcile", "%s", remark)
+			logging.FromContext(ctx, r.logger).Warn("the instance goes on with the certificate it has", zap.String("detail", remark))
+		}
 		return
 	}
 	reason, message := "ApplyFailed", err.Error()
@@ -299,7 +309,6 @@ func (r *Reconciler) recordOutcome(ctx context.Context, instance *v1alpha1.Redis
 	if halted {
 		reason, message = stopped.reason, stopped.message
 	}
-	previous := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
 	isNews := previous == nil || previous.Reason != reason
 	setCondition(instance, v1alpha1.ConditionReconciled, metav1.ConditionFalse, reason, message)
 	if halted && stopped.needsHuman && isNews {

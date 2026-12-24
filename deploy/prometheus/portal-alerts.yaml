@@ -1,0 +1,50 @@
+# Alerts about the Portal, only for the Prometheus of the cluster where it runs: elsewhere,
+# NanakiPortalDown would always fire. What to do about each is in docs/runbooks.md. "make lint"
+# tests the rules.
+#
+# Every replica reports the state of the whole database, so the maximum counts, not the sum.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata: {name: nanaki-portal}
+spec:
+  groups:
+    - name: nanaki-portal
+      rules:
+        - alert: NanakiPortalDown
+          expr: absent(nanaki_portal_agents_connected)
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: No replica of the Portal runs}
+        - alert: NanakiChangesNotApplied
+          expr: max(nanaki_portal_change_requests{status="merged"}) > 0
+          for: 15m
+          labels: {severity: warning}
+          annotations: {summary: Changes are merged but do not arrive in the clusters}
+        - alert: NanakiFleetRepositoryNotRead
+          expr: time() - max(nanaki_portal_indexer_last_success_timestamp_seconds) > 600
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: The Portal cannot read the fleet repository}
+        # 401 and 403 mean that the token has expired or lacks a permission.
+        - alert: NanakiBitbucketFailing
+          expr: >-
+            sum(rate(nanaki_portal_bitbucket_requests_total{status=~"error|401|403|429|5.."}[10m]))
+            / sum(rate(nanaki_portal_bitbucket_requests_total[10m])) > 0.2
+          for: 10m
+          labels: {severity: warning}
+          annotations: {summary: Bitbucket refuses many requests of the Portal}
+        # Some jobs run every few seconds and others once a day, so each is compared with its own
+        # interval. It fires after two missed runs, whether they failed, hung or never began.
+        - alert: NanakiJobNotSucceeding
+          expr: >-
+            time() - max by (name) (nanaki_portal_job_last_success_timestamp_seconds)
+            > 2 * max by (name) (nanaki_portal_job_interval_seconds) + 600
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "The background job {{ $labels.name }} of the Portal has not succeeded for too long"}
+        - alert: NanakiDragonflyLicenseExceeded
+          expr: >-
+            max(nanaki_portal_dragonfly_vcpus{kind="used"}) > max(nanaki_portal_dragonfly_vcpus{kind="limit"})
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: Dragonfly instances have more vCPUs than the license allows}

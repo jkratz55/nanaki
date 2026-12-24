@@ -53,8 +53,8 @@ func TestStore_KeepsWhatItIsGiven(t *testing.T) {
 		ClientID: "cli", TokenURL: "https://c/token", RevocationURL: "https://c/revoke",
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "credentials.json"), []byte("{}"), 0o644)) //nolint:gosec // On purpose.
-	require.NoError(t, store.SaveCredentials("prod", credentials))
-	require.NoError(t, store.SaveCredentials("test", Credentials{AccessToken: secret.New("other")}))
+	require.NoError(t, store.SaveCredentials(t.Context(), "prod", credentials))
+	require.NoError(t, store.SaveCredentials(t.Context(), "test", Credentials{AccessToken: secret.New("other")}))
 	got, found, err := store.Credentials("prod")
 	assert.NoError(t, err)
 	assert.True(t, found)
@@ -65,12 +65,38 @@ func TestStore_KeepsWhatItIsGiven(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), about.Mode().Perm(), "even if others could read it before")
 
-	require.NoError(t, store.DeleteCredentials("prod"))
+	require.NoError(t, store.DeleteCredentials(t.Context(), "prod"))
 	_, found, err = store.Credentials("prod")
 	assert.NoError(t, err)
 	assert.False(t, found)
 	_, found, _ = store.Credentials("test")
 	assert.True(t, found)
+}
+
+func TestStore_ReplaceCredentials_WaitsForOtherCommands(t *testing.T) {
+	store, _ := open(t)
+	require.NoError(t, store.SaveCredentials(t.Context(), "prod", Credentials{AccessToken: secret.New("a")}))
+	var saved chan error
+	err := store.ReplaceCredentials(t.Context(), "prod", func(stored Credentials, found bool) (Credentials, error) {
+		assert.True(t, found)
+		saved = make(chan error, 1)
+		go func() { saved <- store.SaveCredentials(t.Context(), "test", Credentials{AccessToken: secret.New("b")}) }()
+		select {
+		case err := <-saved:
+			assert.NoError(t, err)
+			assert.Fail(t, "both change the file at the same time")
+		case <-time.After(200 * time.Millisecond):
+		}
+		stored.AccessToken = secret.New("c")
+		return stored, nil
+	})
+	require.NoError(t, err)
+	require.NoError(t, <-saved)
+	for name, want := range map[string]string{"prod": "c", "test": "b"} {
+		got, _, err := store.Credentials(name)
+		require.NoError(t, err)
+		assert.Equal(t, want, got.AccessToken.Reveal())
+	}
 }
 
 func TestStore_DoesNotQuoteWhatItCannotRead(t *testing.T) {

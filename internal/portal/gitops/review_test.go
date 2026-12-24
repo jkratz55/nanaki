@@ -99,6 +99,24 @@ func TestReview_Run_Conflicts(t *testing.T) {
 	assert.Empty(t, f.host.branches)
 }
 
+// The pull request is declined then, but not by somebody who does not want the change.
+func TestReview_Run_CrashWhileReplacingThePullRequest(t *testing.T) {
+	f := newFixture(t)
+	submission := awaitApproval(t, f)
+	dbtest.Execute(t, f.store, `UPDATE change_requests SET approved_at = now(), approved_by = $1, approval_source = 'portal'`, f.AdminID)
+	f.host.conflicted = true
+	f.host.broken["DeleteRemoteBranch"] = errUnavailable
+	f.run(t)
+	assert.Equal(t, PullRequestDeclined, f.host.pulls[1].State)
+	assert.Equal(t, "awaiting_approval", f.change(t, submission).Status)
+
+	delete(f.host.broken, "DeleteRemoteBranch")
+	f.host.conflicted = false
+	f.run(t)
+	change := f.change(t, submission)
+	assert.Equal(t, []any{"merged", "portal", int64(2)}, []any{change.Status, *change.ApprovalSource, *change.PRID})
+}
+
 func TestReview_Run_ForeignCommitsAreNotMerged(t *testing.T) {
 	f := newFixture(t)
 	submission := awaitApproval(t, f)

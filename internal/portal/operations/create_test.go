@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jkratz55/nanaki/internal/engine"
+	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
 	"github.com/jkratz55/nanaki/internal/portal/problem"
 )
 
@@ -29,6 +30,23 @@ func TestCreate(t *testing.T) {
 	flush, err := f.create(t, f.sessions, Request{Kind: engine.OperationFlush, ConfirmName: "sessions"})
 	require.NoError(t, err)
 	assert.Equal(t, 2*time.Minute, flush.Deadline.Sub(flush.CreatedAt))
+}
+
+// Diagnostics of one team must not keep the Agent from everything else.
+func TestCreate_LimitsDiagnostics(t *testing.T) {
+	f := newFixture(t)
+	ping := Request{Kind: engine.OperationDiagnostic, Params: Params{Diagnostic: engine.DiagnosticPing}}
+	for range maxOpenDiagnostics {
+		_, err := f.create(t, f.orders, ping)
+		require.NoError(t, err)
+	}
+	_, err := f.create(t, f.orders, ping)
+	requireProblem(t, problem.CodeOperationInProgress, err)
+	_, err = f.create(t, f.orders, Request{Kind: engine.OperationFlush, ConfirmName: "orders"})
+	require.NoError(t, err, "nothing else is limited")
+	dbtest.Execute(t, f.store, `UPDATE operations SET status = 'succeeded' WHERE id = (SELECT id FROM operations WHERE kind = 'diagnostic' LIMIT 1)`)
+	_, err = f.create(t, f.orders, ping)
+	require.NoError(t, err)
 }
 
 func TestCreate_Diagnostic(t *testing.T) {

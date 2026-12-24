@@ -22,7 +22,7 @@ const (
 // those whose samples are all older than retention.
 func NewPartitionJob(store *db.Store, retention time.Duration, now clock.Clock, logger *zap.Logger) jobs.Job {
 	j := &partitionJob{partitions: db.NewMetricPartitions(store), retention: retention, clock: now, logger: logger.Named("jobs.partitions")}
-	return jobs.Job{Name: "metric-partitions", Every: time.Hour, Singleton: true, Run: j.run}
+	return jobs.Job{Name: "metric-partitions", Every: time.Hour, Singleton: true, Limit: 10 * time.Minute, Run: j.run}
 }
 
 type partitionJob struct {

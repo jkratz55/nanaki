@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,8 +16,23 @@ import (
 	"github.com/jkratz55/nanaki/internal/secret"
 )
 
-// openTimeout limits how long Open waits for the first connection.
-const openTimeout = 15 * time.Second
+const (
+	// openTimeout limits how long Open waits for the first connection.
+	openTimeout = 15 * time.Second
+	// pingTimeout is how long a connection from the pool may take to show that it still works.
+	pingTimeout = 5 * time.Second
+)
+
+// keepalive finds out within half a minute that the host at the other end is gone. The
+// default of the operating system is hours.
+var keepalive = net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}
+
+// serverSettings make PostgreSQL do the same at its end. The locks of a Portal whose node has
+// disappeared would otherwise keep all others waiting. They are set once connected, because a
+// pooler refuses parameters that it does not know. Without TCP they have no effect.
+const serverSettings = `SELECT set_config('tcp_keepalives_idle', '15', false), set_config('tcp_keepalives_interval', '5', false),
+	set_config('tcp_keepalives_count', '3', false), set_config('tcp_user_timeout', '30000', false),
+	set_config('idle_in_transaction_session_timeout', '120000', false)`
 
 // Options says how to connect.
 type Options struct {
@@ -51,7 +67,9 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	if options.ApplicationName != "" {
 		config.ConnConfig.RuntimeParams["application_name"] = options.ApplicationName
 	}
-	config.AfterConnect = readTimesAsUTC
+	config.AfterConnect = prepareConnection
+	config.PingTimeout = pingTimeout
+	config.ConnConfig.DialFunc = (&net.Dialer{KeepAliveConfig: keepalive}).DialContext
 	if options.Tracer != nil {
 		config.ConnConfig.Tracer = queryTracer{options.Tracer}
 	}
@@ -71,15 +89,16 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	return store, nil
 }
 
-// readTimesAsUTC makes timestamps independent of the time zone of the process. The
-// driver otherwise returns them in local time.
-func readTimesAsUTC(_ context.Context, conn *pgx.Conn) error {
+// prepareConnection makes timestamps independent of the time zone of the process, as the
+// driver otherwise returns them in local time, and applies serverSettings.
+func prepareConnection(ctx context.Context, conn *pgx.Conn) error {
 	conn.TypeMap().RegisterType(&pgtype.Type{
 		Name:  "timestamptz",
 		OID:   pgtype.TimestamptzOID,
 		Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
 	})
-	return nil
+	_, err := conn.Exec(ctx, serverSettings)
+	return err
 }
 
 // WithTx runs change in a transaction, which is committed if change returns nil and

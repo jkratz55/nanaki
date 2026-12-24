@@ -46,7 +46,7 @@ func logout(ctx context.Context, a *app) error {
 		return nil
 	}
 	// First, so that they are gone whatever the provider says.
-	if err := store.DeleteCredentials(target.context); err != nil {
+	if err := store.DeleteCredentials(ctx, target.context); err != nil {
 		return err
 	}
 	httpClient, err := a.httpClient()

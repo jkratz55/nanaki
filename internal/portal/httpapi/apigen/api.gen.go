@@ -225,6 +225,7 @@ const (
 	ConsequenceCodeManualEditsOverwritten ConsequenceCode = "manual_edits_overwritten"
 	ConsequenceCodeOwnershipRestart       ConsequenceCode = "ownership_restart"
 	ConsequenceCodeRollingRestart         ConsequenceCode = "rolling_restart"
+	ConsequenceCodeSettingsApplied        ConsequenceCode = "settings_applied"
 	ConsequenceCodeStorageExpansion       ConsequenceCode = "storage_expansion"
 	ConsequenceCodeTLSProtocolChange      ConsequenceCode = "tls_protocol_change"
 )
@@ -239,6 +240,8 @@ func (e ConsequenceCode) Valid() bool {
 	case ConsequenceCodeOwnershipRestart:
 		return true
 	case ConsequenceCodeRollingRestart:
+		return true
+	case ConsequenceCodeSettingsApplied:
 		return true
 	case ConsequenceCodeStorageExpansion:
 		return true
@@ -2102,7 +2105,7 @@ type Operation struct {
 	Progress    []OperationProgress `json:"progress"`
 	RequestedBy *UserRef            `json:"requestedBy"`
 
-	// Result Null until the operation has succeeded. The shape depends on its kind.
+	// Result Null until the operation has succeeded, and always in lists. The shape depends on its kind.
 	Result    *OperationResult `json:"result"`
 	StartedAt *time.Time       `json:"startedAt"`
 	Status    OperationStatus  `json:"status"`
@@ -2400,11 +2403,15 @@ type UpdateInstanceRequest struct {
 	OverwriteManualEdits *bool `json:"overwriteManualEdits,omitempty"`
 
 	// Reason Shown to reviewers
-	Reason   *string             `json:"reason,omitempty"`
-	Replicas *int                `json:"replicas,omitempty"`
-	TeamID   *openapi_types.UUID `json:"teamId,omitempty"`
-	TLS      *bool               `json:"tls,omitempty"`
-	Version  *string             `json:"version,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+
+	// RenderAgain Writes the manifests anew even if nothing else changes, with the environment's current settings.
+	// Platform admins only; ignored for others.
+	RenderAgain *bool               `json:"renderAgain,omitempty"`
+	Replicas    *int                `json:"replicas,omitempty"`
+	TeamID      *openapi_types.UUID `json:"teamId,omitempty"`
+	TLS         *bool               `json:"tls,omitempty"`
+	Version     *string             `json:"version,omitempty"`
 }
 
 // UpdateTeamMemberRequest defines model for UpdateTeamMemberRequest.

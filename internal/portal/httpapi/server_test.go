@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -111,6 +113,56 @@ func startWith(t *testing.T, change func(*config.Config)) running {
 	return running{
 		url: "http://" + server.Address(), issuer: issuer, store: store, events: broker, metrics: metrics, callers: authenticator, logs: logs, spans: spans,
 		contract: contract, answered: map[string]bool{}, stop: end,
+	}
+}
+
+// Whoever opens connections and does nothing with them must not be able to keep them.
+func TestNewHTTPServer_EndsConnectionsThatDoNothing(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /echo", func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(w, r.Body) })
+	mux.HandleFunc("GET /stream", func(w http.ResponseWriter, r *http.Request) { // as eventStream does it
+		controller := http.NewResponseController(w)
+		for range 5 {
+			time.Sleep(limit)
+			if r.Context().Err() != nil {
+				return
+			}
+			_ = controller.SetWriteDeadline(time.Now().Add(limit))
+			_, _ = io.WriteString(w, "event\n")
+			_ = controller.Flush()
+		}
+	})
+	server := newHTTPServer(mux, connectionLimits{header: limit, read: limit, write: 2 * limit, idle: limit}, zap.NewNop())
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = server.Serve(listener) }()
+	defer func() { _ = server.Close() }()
+	send := func(text string) (received string) {
+		connection, err := net.Dial("tcp", listener.Addr().String())
+		require.NoError(t, err)
+		defer func() { _ = connection.Close() }()
+		_, err = io.WriteString(connection, text)
+		require.NoError(t, err)
+		require.NoError(t, connection.SetReadDeadline(time.Now().Add(10*time.Second)))
+		content, err := io.ReadAll(connection)
+		require.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the server never closed the connection")
+		return string(content)
+	}
+	send("POST /echo HTTP/1.1\r\nHost: x\r\n")
+	send("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nabc")
+	assert.Contains(t, send("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc"), "abc", "then it is idle")
+	assert.Equal(t, 5, strings.Count(send("GET /stream HTTP/1.1\r\nHost: x\r\n\r\n"), "event\n"), "a stream goes on")
+}
+
+func TestLimitTime(t *testing.T) {
+	for path, isLimited := range map[string]bool{"/api/v1/instances": true, "/auth/login": true, eventsRoute: false} {
+		c := echo.New().NewContext(httptest.NewRequest(http.MethodGet, path, nil), httptest.NewRecorder())
+		require.NoError(t, limitTime(time.Minute)(func(c *echo.Context) error {
+			_, hasDeadline := c.Request().Context().Deadline()
+			assert.Equal(t, isLimited, hasDeadline, path)
+			return nil
+		})(c))
 	}
 }
 

@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sync"
@@ -19,9 +20,15 @@ type Job struct {
 	// Singleton jobs take a lock for each run, and skip the run if another replica
 	// holds it.
 	Singleton bool
+	// Limit is how long one run may take. The default is defaultLimit. If the host of the
+	// database disappears, nothing else ends a query that waits for an answer, and the job
+	// would never run again.
+	Limit time.Duration
 	// Run does the work once. It must return soon after the context is over.
 	Run func(ctx context.Context) error
 }
+
+const defaultLimit = time.Minute
 
 // Locker hands out locks that at most one replica holds at a time.
 type Locker interface {
@@ -55,6 +62,8 @@ func NewRunner(locker Locker, registerer prometheus.Registerer, logger *zap.Logg
 		if runner.jobs[job.Name] != nil {
 			return nil, fmt.Errorf("there are two jobs called %q", job.Name)
 		}
+		job.Limit = cmp.Or(job.Limit, defaultLimit)
+		runner.metrics.register(job)
 		runner.jobs[job.Name] = &schedule{job: job, wake: make(chan struct{}, 1)}
 	}
 	return runner, nil
@@ -100,7 +109,12 @@ func (r *Runner) repeat(ctx context.Context, scheduled *schedule) {
 func (r *Runner) runOnce(ctx context.Context, job Job) {
 	logger := r.logger.With(zap.String("job", job.Name))
 	start := time.Now()
-	result, err := r.attempt(ctx, job, logger)
+	limited, cancel := context.WithTimeoutCause(ctx, job.Limit, fmt.Errorf("the job took longer than %s", job.Limit))
+	defer cancel()
+	result, err := r.attempt(limited, job, logger)
+	if err != nil && ctx.Err() == nil && limited.Err() != nil {
+		err = fmt.Errorf("%w: %w", context.Cause(limited), err)
+	}
 	duration := time.Since(start)
 	if err != nil && ctx.Err() != nil {
 		logger.Debug("job interrupted by shutdown", zap.Error(err))

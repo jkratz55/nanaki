@@ -28,6 +28,9 @@ var timeLimits = map[engine.Operation]time.Duration{
 	engine.OperationRotateCredentials: 45 * time.Minute, // The instance may have to finish something else first.
 }
 
+// maxOpenDiagnostics is how many diagnostics of an instance may wait or run at a time.
+const maxOpenDiagnostics = 5
+
 // Request is a request for an operation.
 type Request struct {
 	Kind   engine.Operation
@@ -45,6 +48,9 @@ func Create(ctx context.Context, tx *db.Tx, by audit.Source, instanceID string, 
 	}
 	params, err := check(ctx, tx.Queries, row, request)
 	if err != nil {
+		return dbgen.Operation{}, err
+	}
+	if err := limitDiagnostics(ctx, tx.Queries, instanceID, request.Kind); err != nil {
 		return dbgen.Operation{}, err
 	}
 	instance := row.Instance
@@ -77,6 +83,19 @@ func Create(ctx context.Context, tx *db.Tx, by audit.Source, instanceID string, 
 		return operation, err
 	}
 	return operation, events.Notify(ctx, tx.Queries, events.ChannelOps, operation.ClusterID)
+}
+
+// limitDiagnostics keeps an instance from occupying the Agent, which does only a few things at
+// a time for all teams. If two requests arrive at the same moment, there may be one more.
+func limitDiagnostics(ctx context.Context, queries *dbgen.Queries, instanceID string, kind engine.Operation) error {
+	if kind != engine.OperationDiagnostic {
+		return nil
+	}
+	open, err := queries.CountOpenDiagnostics(ctx, instanceID)
+	if err == nil && open >= maxOpenDiagnostics {
+		err = problem.New(problem.CodeOperationInProgress, "Several diagnostics of this instance are still running. Wait until one has finished.")
+	}
+	return err
 }
 
 // check returns the parameters to store, or an error if the request is not possible.

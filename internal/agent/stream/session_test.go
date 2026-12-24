@@ -77,12 +77,19 @@ func TestSession_PassesOnCommands(t *testing.T) {
 			assert.Equal(t, id, <-a.commands.handled)
 		}
 		time.Sleep(10 * time.Second)
-		lost := time.Now()
+		assert.Equal(t, "heartbeat", call.expect(t, 3)[2])
+		confirmed := time.Now()
+		call.send(t, &agentpb.PortalMessage{Body: &agentpb.PortalMessage_HeartbeatAck{
+			HeartbeatAck: &agentpb.HeartbeatAck{SentAt: timestamppb.Now()},
+		}})
+		time.Sleep(10 * time.Second)
 		call.finish <- nil
-		a.portal.calls <- <-a.portal.calls // Some time passes until the Agent is back.
-		assert.Empty(t, a.commands.uncertain)
-		a.accept(t)
-		assert.Equal(t, lost.Add(-time.Minute), <-a.commands.uncertain)
+		for range 2 { // The Portal goes away again before it has confirmed anything.
+			call = a.accept(t)
+			assert.Equal(t, confirmed.Add(-time.Minute), (<-a.commands.uncertain).Local())
+			time.Sleep(testInterval / 2)
+			call.finish <- nil
+		}
 	})
 }
 

@@ -28,6 +28,9 @@ Reason: more \# orders
 | config.maxmemory-policy | allkeys-lru | a\|b \[x\](y) |
 `, d.pullRequest())
 
+	d.change.SpecAfter = d.change.SpecBefore
+	assert.Contains(t, d.pullRequest(), "written anew, with the current settings")
+
 	d.change.Type, d.change.SpecAfter, d.change.Reason, d.requester = "delete", nil, "", ""
 	assert.Equal(t, "nanaki: delete redis orders-cache in dev", d.title())
 	assert.NotContains(t, d.commitMessage(), "Requested-By")

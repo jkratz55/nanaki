@@ -2,6 +2,7 @@ package redisinstance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -34,40 +35,46 @@ type certifier struct {
 
 // ensure returns the certificate HAProxy should serve, or nil if the instance
 // does not use TLS. It halts until there is one, since serving plain text instead
-// would be worse than not serving at all.
-func (c *certifier) ensure(ctx context.Context, instance *v1alpha1.RedisInstance) (*chart.ServingCertificate, error) {
+// would be worse than not serving at all. The remark says why the Certificate could not be
+// updated if there is one to go on with: cert-manager's webhook may be down, which must not
+// keep an instance from being upgraded, restarted or scaled.
+func (c *certifier) ensure(ctx context.Context, instance *v1alpha1.RedisInstance) (serving *chart.ServingCertificate, remark string, err error) {
 	if instance.Spec.TLS == nil {
-		return nil, nil
+		return nil, "", nil
 	}
 	if !c.hasCertManager {
-		return nil, &halt{reason: reasonWaitingForCertificate, needsHuman: true, message: certManagerMissing}
+		return nil, "", &halt{reason: reasonWaitingForCertificate, needsHuman: true, message: certManagerMissing}
 	}
 	desired, err := c.builder.BuildCertificate(instance, c.clusterDomain)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := c.applier.Apply(ctx, []*unstructured.Unstructured{desired}); err != nil {
-		return nil, refuseInUse(instance, err)
+		err = refuseInUse(instance, err)
+		if _, isHalt := errors.AsType[*halt](err); isHalt || !isServingTLS(instance) {
+			return nil, "", err
+		}
+		remark = "the Certificate could not be updated: " + err.Error()
 	}
 	certificate, err := c.lookup.certificate(ctx, instance)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// A certificate that cannot be renewed must not keep a running instance from
 	// being upgraded. The condition CertificateReady reports the problem.
 	if isReady, message := certificateState(certificate); !isReady && !isServingTLS(instance) {
-		return nil, &halt{reason: reasonWaitingForCertificate, message: message}
+		return nil, "", &halt{reason: reasonWaitingForCertificate, message: message}
 	}
 	issued := &corev1.Secret{}
 	key := client.ObjectKey{Namespace: instance.Namespace, Name: naming.CertificateSecret(instance.Name)}
 	if err := c.client.Get(ctx, key, issued); client.IgnoreNotFound(err) != nil {
-		return nil, fmt.Errorf("read the certificate's Secret: %w", err)
+		return nil, "", fmt.Errorf("read the certificate's Secret: %w", err)
 	}
-	serving, err := chart.NewServingCertificate(issued)
+	serving, err = chart.NewServingCertificate(issued)
 	if err != nil {
-		return nil, &halt{reason: reasonWaitingForCertificate, message: fmt.Sprintf("Secret %s: %s", key.Name, err)}
+		return nil, "", &halt{reason: reasonWaitingForCertificate, message: fmt.Sprintf("Secret %s: %s", key.Name, err)}
 	}
-	return serving, nil
+	return serving, remark, nil
 }
 
 // certificateState reports whether a certificate, which may be nil, is valid, and

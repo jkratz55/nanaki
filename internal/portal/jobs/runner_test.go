@@ -71,6 +71,28 @@ func TestRunner_Run_RepeatsUntilTheContextIsOver(t *testing.T) {
 	})
 }
 
+// If the host of the database disappears, a query waits for ever.
+func TestRunner_Run_EndsWhatTakesTooLong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var runs []time.Duration
+		hangs := func(ctx context.Context) error {
+			runs = append(runs, time.Since(start))
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		core, logs := observer.New(zapcore.ErrorLevel)
+		runner, err := NewRunner(nil, prometheus.NewRegistry(), zap.New(core), Job{Name: "a", Every: time.Second, Limit: 9 * time.Second, Run: hangs})
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		defer cancel()
+		runner.Run(ctx)
+		assert.Equal(t, []time.Duration{0, 10 * time.Second, 20 * time.Second}, runs)
+		require.Equal(t, 2, logs.Len(), "the last run was interrupted by the end of the test")
+		assert.Equal(t, "the job took longer than 9s: context deadline exceeded", logs.All()[0].ContextMap()["error"])
+	})
+}
+
 func TestRunner_Wake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var runs atomic.Int32
@@ -167,10 +189,10 @@ func TestRunner_FailedUnlockDoesNotBlockTheJob(t *testing.T) {
 	runner := newRunner(t, db.NewLocker(store), job)
 	elsewhere := newRunner(t, db.NewLocker(other), job)
 
-	runner.runOnce(t.Context(), job)
+	runner.runOnce(t.Context(), runner.jobs["a"].job)
 	assert.Empty(t, advisoryLockHolders(t.Context(), t, conn))
-	elsewhere.runOnce(t.Context(), job)
-	runner.runOnce(t.Context(), job)
+	elsewhere.runOnce(t.Context(), elsewhere.jobs["a"].job)
+	runner.runOnce(t.Context(), runner.jobs["a"].job)
 
 	assert.Equal(t, 3, runs)
 	assert.InDelta(t, 2, testutil.ToFloat64(runner.metrics.runs.WithLabelValues("a", "succeeded")), 0)
@@ -185,4 +207,26 @@ func advisoryLockHolders(ctx context.Context, t *testing.T, conn *pgx.Conn) []in
 	holders, err := pgx.CollectRows(rows, pgx.RowTo[int32])
 	require.NoError(t, err)
 	return holders
+}
+
+// The alert compares the two, so both have to be there before a job has succeeded.
+func TestRunner_Run_SaysWhenAJobLastSucceeded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start, failing := time.Now(), true
+		runner, err := NewRunner(nil, prometheus.NewRegistry(), zap.NewNop(), Job{Name: "a", Every: time.Hour, Run: func(context.Context) error {
+			if failing {
+				return errors.New("no")
+			}
+			return nil
+		}})
+		require.NoError(t, err)
+		assert.InDelta(t, 3600, testutil.ToFloat64(runner.metrics.interval.WithLabelValues("a")), 0)
+		lastSuccess := func() float64 { return testutil.ToFloat64(runner.metrics.lastSuccess.WithLabelValues("a")) }
+		time.Sleep(time.Hour)
+		runner.runOnce(t.Context(), runner.jobs["a"].job)
+		assert.InDelta(t, float64(start.Unix()), lastSuccess(), 1)
+		failing = false
+		runner.runOnce(t.Context(), runner.jobs["a"].job)
+		assert.InDelta(t, float64(start.Add(time.Hour).Unix()), lastSuccess(), 1)
+	})
 }

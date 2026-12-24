@@ -296,6 +296,28 @@ func TestProvisioner_Update_Refused(t *testing.T) {
 	requireCode(t, err, problem.CodeNotManaged)
 }
 
+// Otherwise new settings of the environment would reach an instance only with its next change.
+func TestProvisioner_Update_RenderAgain(t *testing.T) {
+	o := newOffice(t, config.DragonflyConfig{})
+	id := o.provision(t, o.redis())
+	preview, err := o.PreviewChange(t.Context(), o.store.Queries, id, Change{RenderAgain: true})
+	require.NoError(t, err)
+	require.Len(t, preview.Consequences, 1)
+	assert.Equal(t, "settings_applied", preview.Consequences[0].Code)
+
+	submission, err := o.change(t, id, Change{RenderAgain: true})
+	require.NoError(t, err)
+	request := o.request(t, submission.ChangeID)
+	assert.Equal(t, request.SpecBefore, request.SpecAfter)
+	assert.False(t, request.OverwriteManualEdits)
+
+	_, err = retryFailed(t, o, submission, false)
+	requireCode(t, err, problem.CodeInvalidState)
+	again, err := retryFailed(t, o, submission, true)
+	require.NoError(t, err)
+	assert.NotEmpty(t, again.ChangeID)
+}
+
 func TestProvisioner_Update_TLSHasToBeAcknowledged(t *testing.T) {
 	o := newOffice(t, config.DragonflyConfig{})
 	id := o.provision(t, o.redis())

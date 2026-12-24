@@ -277,8 +277,9 @@ func TestTracker_Claim_OldestFirstAndNotTooMany(t *testing.T) {
 	f := newFixture(t)
 	var ids []string
 	for i := range MaxClaim + 2 {
+		// Another kind, because the number of open diagnostics is limited.
 		id := f.diagnose(t, f.orders)
-		f.execute(t, `UPDATE operations SET created_at = now() - make_interval(secs => $2) WHERE id = $1`, id, float64(i))
+		f.execute(t, `UPDATE operations SET kind = 'reveal_credentials', created_at = now() - make_interval(secs => $2) WHERE id = $1`, id, float64(i))
 		ids = append([]string{id}, ids...)
 	}
 	f.execute(t, `UPDATE operations SET deadline = now() WHERE id = $1`, ids[0])

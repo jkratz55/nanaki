@@ -1,21 +1,33 @@
 package settings
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/gofrs/flock"
 	"sigs.k8s.io/yaml"
 )
 
 const (
 	configFile      = "config.yaml"
 	credentialsFile = "credentials.json"
+	// lockFile is locked by whoever changes the credentials. It stays: deleting it would let two
+	// commands lock two different files.
+	lockFile = "credentials.lock"
 
 	onlyOwner = 0o700 // of the directory
+)
+
+const (
+	// lockTimeout is longer than any other command needs, even to renew a session.
+	lockTimeout = 45 * time.Second
+	lockRetry   = 50 * time.Millisecond
 )
 
 // Store reads and writes the files.
@@ -70,13 +82,60 @@ func (s *Store) Credentials(context string) (Credentials, bool, error) {
 }
 
 // SaveCredentials replaces the tokens for a context.
-func (s *Store) SaveCredentials(context string, credentials Credentials) error {
-	return s.editCredentials(func(all map[string]storedCredentials) { all[context] = store(credentials) })
+func (s *Store) SaveCredentials(ctx context.Context, name string, credentials Credentials) error {
+	return s.changeCredentials(ctx, func(all map[string]storedCredentials) { all[name] = store(credentials) })
 }
 
 // DeleteCredentials forgets the tokens for a context.
-func (s *Store) DeleteCredentials(context string) error {
-	return s.editCredentials(func(all map[string]storedCredentials) { delete(all, context) })
+func (s *Store) DeleteCredentials(ctx context.Context, name string) error {
+	return s.changeCredentials(ctx, func(all map[string]storedCredentials) { delete(all, name) })
+}
+
+// ReplaceCredentials replaces the tokens for a context with what replace makes of those that
+// are stored at that time; found is false if there are none. No other command can change them
+// in the meantime.
+func (s *Store) ReplaceCredentials(
+	ctx context.Context, name string, replace func(stored Credentials, found bool) (Credentials, error),
+) error {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	stored, found, err := s.Credentials(name)
+	if err != nil {
+		return err
+	}
+	next, err := replace(stored, found)
+	if err != nil {
+		return err
+	}
+	return s.editCredentials(func(all map[string]storedCredentials) { all[name] = store(next) })
+}
+
+func (s *Store) changeCredentials(ctx context.Context, edit func(all map[string]storedCredentials)) error {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.editCredentials(edit)
+}
+
+// lock waits until no other command changes the credentials. The operating system releases the
+// lock of a command that is killed.
+func (s *Store) lock(ctx context.Context) (unlock func(), err error) {
+	if err := os.MkdirAll(s.directory, onlyOwner); err != nil {
+		return nil, fmt.Errorf("save the settings: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, lockTimeout)
+	defer cancel()
+	path := filepath.Join(s.directory, lockFile)
+	lock := flock.New(path, flock.SetPermissions(0o600))
+	if _, err := lock.TryLockContext(ctx, lockRetry); err != nil {
+		return nil, fmt.Errorf("another command seems to be renewing the session (%s is locked): %w", path, err)
+	}
+	return func() { _ = lock.Close() }, nil
 }
 
 func (s *Store) allCredentials() (map[string]storedCredentials, error) {
@@ -92,6 +151,7 @@ func (s *Store) allCredentials() (map[string]storedCredentials, error) {
 	return all, nil
 }
 
+// editCredentials is for those who have the lock.
 func (s *Store) editCredentials(edit func(all map[string]storedCredentials)) error {
 	all, err := s.allCredentials()
 	if err != nil {

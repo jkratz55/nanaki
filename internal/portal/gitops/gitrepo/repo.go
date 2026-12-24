@@ -92,12 +92,12 @@ func (r *Repo) ChangedFiles(ctx context.Context, from, to, dir string) (changes 
 // PushBranch implements gitops.Repo.
 func (r *Repo) PushBranch(ctx context.Context, request gitops.PushRequest) (commit string, err error) {
 	err = r.do(ctx, func(ctx context.Context, c *clone) error {
-		written, err := c.writeCommit(request, r.options.Author, r.clock.Now())
+		written, objects, err := c.writeCommit(request, r.options.Author, r.clock.Now())
 		if err != nil {
 			return fmt.Errorf("commit to %s: %w", request.Branch, err)
 		}
 		commit = written.String()
-		return c.pushCommit(ctx, written, request.Branch)
+		return c.pushCommit(ctx, written, objects, request.Branch)
 	})
 	if err != nil {
 		return "", err

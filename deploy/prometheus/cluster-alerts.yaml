@@ -1,0 +1,36 @@
+# Alerts about the Agent and the Controller, for the Prometheus of every cluster that has them.
+# What to do about each is in docs/runbooks.md. "make lint" tests the rules.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata: {name: nanaki-cluster}
+spec:
+  groups:
+    - name: nanaki-cluster
+      rules:
+        # No metric at all means that there is no Agent, or that Prometheus does not find it.
+        - alert: NanakiAgentNotConnected
+          expr: max(nanaki_agent_connected) == 0 or absent(nanaki_agent_connected)
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: The Agent is not connected to the Portal}
+        - alert: NanakiControllerDown
+          expr: absent(nanaki_controller_chart_info)
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "The Controller does not run: nothing repairs or changes Redis instances"}
+        - alert: NanakiAgentMetricsLost
+          expr: sum(increase(nanaki_agent_metrics_dropped_total[10m])) > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations: {summary: The Agent discards metrics of instances}
+        # The phase may change between the two without the instance getting any better.
+        - alert: NanakiRedisInstanceNotHealthy
+          expr: max by (instance_namespace, name) (nanaki_redisinstance_phase{phase=~"Degraded|Failed"}) == 1
+          for: 15m
+          labels: {severity: warning}
+          annotations: {summary: "{{ $labels.name }} in {{ $labels.instance_namespace }} is degraded or has failed"}
+        - alert: NanakiKeyVaultFailing
+          expr: sum(increase(nanaki_controller_keyvault_requests_total{result="failed"}[15m])) > 0
+          for: 15m
+          labels: {severity: warning}
+          annotations: {summary: Passwords do not reach the Key Vault}

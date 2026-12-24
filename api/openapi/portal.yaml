@@ -1512,6 +1512,12 @@ components:
         allowDowngrade: {type: boolean, default: false, description: Platform admins only}
         overwriteManualEdits: {type: boolean, default: false, description: Must be true when manifestDrift is}
         acknowledgeTlsChange: {type: boolean, default: false, description: Must be true when tls changes}
+        renderAgain:
+          type: boolean
+          default: false
+          description: |
+            Writes the manifests anew even if nothing else changes, with the environment's current settings.
+            Platform admins only; ignored for others.
         reason: {type: string, maxLength: 500, description: Shown to reviewers}
     UpdateDragonflyOptions:
       type: object
@@ -1577,6 +1583,7 @@ components:
             - manual_edits_overwritten
             - downtime_single_replica
             - ownership_restart
+            - settings_applied
         message: {type: string}
     DerivedSpec:
       type: object
@@ -1805,7 +1812,7 @@ components:
         errorMessage: {type: string, nullable: true}
         result:
           nullable: true
-          description: Null until the operation has succeeded. The shape depends on its kind.
+          description: Null until the operation has succeeded, and always in lists. The shape depends on its kind.
           allOf: [{$ref: "#/components/schemas/OperationResult"}]
         progress: {type: array, items: {$ref: "#/components/schemas/OperationProgress"}}
         requestedBy:

@@ -19,6 +19,13 @@ import (
 // treeEditor writes the trees that result from editing files, without a worktree.
 type treeEditor struct {
 	store storer.EncodedObjectStorer
+	// written are the objects that the editor has stored, which the remote repository lacks. Each
+	// is in it once, however often it was stored.
+	written map[plumbing.Hash]bool
+}
+
+func newTreeEditor(store storer.EncodedObjectStorer) treeEditor {
+	return treeEditor{store: store, written: map[plumbing.Hash]bool{}}
 }
 
 // checkEdits refuses edits that no file system would allow.
@@ -99,7 +106,7 @@ func (e treeEditor) editFile(entries map[string]object.TreeEntry, dir string, ed
 	if err := errors.Join(writeErr, writer.Close()); err != nil {
 		return err
 	}
-	hash, err := e.store.SetEncodedObject(blob)
+	hash, err := e.save(blob)
 	if err != nil {
 		return err
 	}
@@ -143,7 +150,15 @@ func (e treeEditor) write(value interface {
 	if err := value.Encode(encoded); err != nil {
 		return plumbing.ZeroHash, err
 	}
-	return e.store.SetEncodedObject(encoded)
+	return e.save(encoded)
+}
+
+func (e treeEditor) save(encoded plumbing.EncodedObject) (plumbing.Hash, error) {
+	hash, err := e.store.SetEncodedObject(encoded)
+	if err == nil {
+		e.written[hash] = true
+	}
+	return hash, err
 }
 
 // isRegular is false for directories, symbolic links and submodules.

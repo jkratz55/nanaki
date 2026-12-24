@@ -3,6 +3,7 @@ package redisinstance
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,92 +22,112 @@ type terminator struct {
 	certifier *certifier
 }
 
-// terminate goes one step further. It returns the step it waits for, or "" if
-// nothing is left.
+// terminate goes one step further. It returns what it waits for, or "" if nothing is
+// left.
 func (t *terminator) terminate(ctx context.Context, instance *v1alpha1.RedisInstance) (waitingFor string, err error) {
 	for _, step := range []struct {
 		name string
-		run  func(context.Context, *v1alpha1.RedisInstance) (done bool, err error)
+		run  func(context.Context, *v1alpha1.RedisInstance) (left []string, err error)
 	}{
 		{"pods", t.deletePods},
 		{"volumes", t.deleteVolumes},
 		{"credential", t.deleteCredential},
 		{"certificate", t.deleteCertificate},
 	} {
-		done, err := step.run(ctx, instance)
+		left, err := step.run(ctx, instance)
 		if err != nil {
 			return "", fmt.Errorf("delete the instance's %s: %w", step.name, err)
 		}
-		if !done {
-			return step.name, nil
+		if len(left) > 0 {
+			return step.name + " " + strings.Join(left, ", "), nil
 		}
 	}
 	return "", nil
 }
 
-func (t *terminator) deletePods(ctx context.Context, instance *v1alpha1.RedisInstance) (done bool, err error) {
+// deletePods deletes the workloads, and Kubernetes the pods with them. Pods whose
+// StatefulSet is gone already, as during a volume expansion, are deleted here: nothing
+// else would.
+func (t *terminator) deletePods(ctx context.Context, instance *v1alpha1.RedisInstance) (left []string, err error) {
 	for _, workload := range []client.Object{
 		&appsv1.StatefulSet{ObjectMeta: objectMeta(instance, naming.RedisStatefulSet(instance.Name))},
 		&appsv1.Deployment{ObjectMeta: objectMeta(instance, naming.RedisProxy(instance.Name))},
 	} {
 		if err := t.deleteOwned(ctx, instance, workload, metav1.DeletePropagationForeground); err != nil {
-			return false, err
+			return nil, err
 		}
 	}
+	statefulSet, err := t.lookup.statefulSet(ctx, instance)
+	if err != nil {
+		return nil, err
+	}
 	pods, err := t.lookup.pods(ctx, instance, "")
-	return len(pods) == 0, err
+	if err != nil {
+		return nil, err
+	}
+	for i := range pods {
+		pod := &pods[i]
+		left = append(left, pod.Name)
+		isOrphan := statefulSet == nil && pod.Labels[naming.LabelComponent] == naming.ComponentRedis
+		if !isOrphan || !pod.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if err := t.client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
+	}
+	return left, nil
 }
 
 // deleteVolumes destroys the instance's data. Kubernetes keeps the volumes of a
 // StatefulSet unless told otherwise. It waits until the volumes are gone, because
 // a new instance of the same name would refuse to start while they exist.
-func (t *terminator) deleteVolumes(ctx context.Context, instance *v1alpha1.RedisInstance) (done bool, err error) {
+func (t *terminator) deleteVolumes(ctx context.Context, instance *v1alpha1.RedisInstance) (left []string, err error) {
 	// The instance's own StatefulSet is gone. If there is one, the volumes are those of a
 	// Helm release that has the same name.
 	statefulSet, err := t.lookup.statefulSet(ctx, instance)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if statefulSet != nil && !metav1.IsControlledBy(statefulSet, instance) {
-		return true, nil
+		return nil, nil
 	}
 	claims, err := t.lookup.dataVolumeClaims(ctx, instance, maxReplicas)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	done = true
 	for i := range claims {
 		if isForeign(claims[i], instance) {
 			continue // It is somebody else's data.
 		}
-		done = false
+		left = append(left, claims[i].Name)
 		if !claims[i].DeletionTimestamp.IsZero() {
 			continue
 		}
 		if err := t.client.Delete(ctx, &claims[i]); client.IgnoreNotFound(err) != nil {
-			return false, err
+			return nil, err
 		}
 	}
-	return done, nil
+	return left, nil
 }
 
 // deleteCredential waits until the credential is gone. Its own finalizer may
 // still be removing the password from Key Vault, which must not happen to a new
 // instance of the same name.
-func (t *terminator) deleteCredential(ctx context.Context, instance *v1alpha1.RedisInstance) (done bool, err error) {
+func (t *terminator) deleteCredential(ctx context.Context, instance *v1alpha1.RedisInstance) (left []string, err error) {
 	credential := &v1alpha1.InstanceCredential{}
 	err = t.client.Get(ctx, client.ObjectKeyFromObject(instance), credential)
 	if apierrors.IsNotFound(err) || err == nil && !metav1.IsControlledBy(credential, instance) {
-		return true, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return false, t.deleteOwned(ctx, instance, credential, metav1.DeletePropagationBackground)
+	return []string{credential.Name}, t.deleteOwned(ctx, instance, credential, metav1.DeletePropagationBackground)
 }
 
-func (t *terminator) deleteCertificate(ctx context.Context, instance *v1alpha1.RedisInstance) (done bool, err error) {
-	return true, t.certifier.remove(ctx, instance)
+func (t *terminator) deleteCertificate(ctx context.Context, instance *v1alpha1.RedisInstance) (left []string, err error) {
+	return nil, t.certifier.remove(ctx, instance)
 }
 
 // deleteOwned deletes an object if the instance controls it.

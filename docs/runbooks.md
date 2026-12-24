@@ -5,10 +5,12 @@ Portal, the Agent or the Controller is down, applications go on working, but nob
 anything, and after the loss of a pod nobody but Kubernetes and Sentinel repairs it.
 
 - [Alerts](#alerts)
+- [The Controller does not run](#the-controller-does-not-run)
 - [An Agent is not connected](#an-agent-is-not-connected)
 - [A change does not arrive](#a-change-does-not-arrive)
 - [The fleet repository is not read](#the-fleet-repository-is-not-read)
 - [Bitbucket refuses requests](#bitbucket-refuses-requests)
+- [A background job does not succeed](#a-background-job-does-not-succeed)
 - [A Redis instance is degraded](#a-redis-instance-is-degraded)
 - [The password is not in the Key Vault](#the-password-is-not-in-the-key-vault)
 - [Metrics are lost](#metrics-are-lost)
@@ -23,50 +25,54 @@ Commands assume that the Portal is the release `nanaki` in the namespace `nanaki
 
 ## Alerts
 
-Both charts have a value `serviceMonitor.enabled`. The rules below are a start; adapt the times.
+Both charts have a value `serviceMonitor.enabled`. With the Prometheus Operator, apply the rules in
+[deploy/prometheus](../deploy/prometheus); adapt the times and the labels.
 
-```yaml
-apiVersion: monitoring.coreos.com/v1
-kind: PrometheusRule
-metadata: {name: nanaki}
-spec:
-  groups:
-    - name: nanaki
-      rules:
-        # In every cluster with an Agent.
-        - alert: NanakiAgentNotConnected
-          expr: nanaki_agent_connected == 0 or absent(nanaki_agent_connected)
-          for: 5m
-        - alert: NanakiAgentMetricsLost
-          expr: increase(nanaki_agent_metrics_dropped_total[10m]) > 0
-          for: 10m
-        - alert: NanakiRedisInstanceNotHealthy
-          expr: nanaki_redisinstance_phase{phase=~"Degraded|Failed"} == 1
-          for: 15m
-        - alert: NanakiKeyVaultFailing
-          expr: increase(nanaki_controller_keyvault_requests_total{result="failed"}[15m]) > 0
-          for: 15m
-        # Where the Portal runs. Every replica reports all change requests.
-        - alert: NanakiChangesNotApplied
-          expr: max(nanaki_portal_change_requests{status="merged"}) > 0
-          for: 15m
-        - alert: NanakiFleetRepositoryNotRead
-          expr: time() - max(nanaki_portal_indexer_last_success_timestamp_seconds) > 600
-        - alert: NanakiBitbucketFailing
-          expr: >-
-            sum(rate(nanaki_portal_bitbucket_requests_total{status=~"error|429|5.."}[10m]))
-            / sum(rate(nanaki_portal_bitbucket_requests_total[10m])) > 0.2
-          for: 10m
-        - alert: NanakiDragonflyLicenseExceeded
-          expr: >-
-            max(nanaki_portal_dragonfly_vcpus{kind="used"}) > max(nanaki_portal_dragonfly_vcpus{kind="limit"})
-        - alert: NanakiJobsFailing
-          expr: sum by (job) (increase(nanaki_portal_job_runs_total{result="failed"}[30m])) > 5
+- `cluster-alerts.yaml` in every cluster with an Agent and a Controller.
+- `portal-alerts.yaml` only where the Portal runs, because elsewhere *NanakiPortalDown* would always fire.
+
+```bash
+kubectl apply --namespace monitoring --filename deploy/prometheus/cluster-alerts.yaml
 ```
+
+```bash
+kubectl apply --namespace monitoring --filename deploy/prometheus/portal-alerts.yaml
+```
+
+| Alert | What to do |
+|---|---|
+| NanakiPortalDown | [The Portal does not start](#the-portal-does-not-start) |
+| NanakiControllerDown | [The Controller does not run](#the-controller-does-not-run) |
+| NanakiAgentNotConnected | [An Agent is not connected](#an-agent-is-not-connected) |
+| NanakiChangesNotApplied | [A change does not arrive](#a-change-does-not-arrive) |
+| NanakiFleetRepositoryNotRead | [The fleet repository is not read](#the-fleet-repository-is-not-read) |
+| NanakiBitbucketFailing | [Bitbucket refuses requests](#bitbucket-refuses-requests) |
+| NanakiJobNotSucceeding | [A background job does not succeed](#a-background-job-does-not-succeed) |
+| NanakiRedisInstanceNotHealthy | [A Redis instance is degraded](#a-redis-instance-is-degraded) |
+| NanakiKeyVaultFailing | [The password is not in the Key Vault](#the-password-is-not-in-the-key-vault) |
+| NanakiAgentMetricsLost | [Metrics are lost](#metrics-are-lost) |
+| NanakiDragonflyLicenseExceeded | [Too many Dragonfly vCPUs](#too-many-dragonfly-vcpus) |
 
 With many changes, there may always be one that was merged a moment ago, so that
 `NanakiChangesNotApplied` fires without a reason. The Portal marks the changes that really take too
 long.
+
+## The Controller does not run
+
+*NanakiControllerDown. Redis instances go on working, and Sentinel still replaces a master that is lost. But
+nothing applies changes, renews passwords or finishes a rolling update.*
+
+```bash
+kubectl get pods --namespace nanaki-system
+```
+
+```bash
+kubectl logs --namespace nanaki-system deployment/nanaki-controller --tail 50
+```
+
+An error in the configuration is in the last line of the log. If the pods run, Prometheus does not find
+them: look at the ServiceMonitor `nanaki-controller` and which labels your Prometheus wants
+(`serviceMonitor.labels`).
 
 ## An Agent is not connected
 
@@ -129,6 +135,26 @@ kubectl logs --namespace nanaki deployment/nanaki --all-pods --tail 200 | grep -
 | 409 when merging | A merge check in Bitbucket objects. The change request says which one |
 | 429 | Rate limit: exempt the service user, or lower `config.gitops.bitbucket.requestsPerSecond` |
 | `error` | No answer: network, proxy or an [internal CA](install.md#5-the-portal) |
+
+## A background job does not succeed
+
+*NanakiJobNotSucceeding. The label `name` says which one. It has missed at least two runs.*
+
+```bash
+kubectl logs --namespace nanaki deployment/nanaki --all-pods --since 24h | grep -E '"job (failed|interrupted)'
+```
+
+| Job | What stops |
+|---|---|
+| `gitops-worker` | Change requests: see [Bitbucket refuses requests](#bitbucket-refuses-requests) |
+| `gitops-indexer` | [The fleet repository is not read](#the-fleet-repository-is-not-read) |
+| `metric-partitions` | There will be no room for new metrics within a few days |
+| `retention`, `session-cleanup` | The database grows |
+| `sealed-result-scrubber` | Encrypted passwords stay in the database longer than they should |
+| others | The state that people see gets old |
+
+"the job took longer than" means that the database or the Git host did not answer in time. Jobs try again
+by themselves, so there is nothing to repeat once the cause is gone.
 
 ## A Redis instance is degraded
 

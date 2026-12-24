@@ -1,0 +1,17 @@
+# Values with which the tests install the Portal's chart, as docs/install.md describes it.
+image: {repository: nanaki-portal, tag: dev}
+config:
+  http: {publicUrl: https://nanaki.example.com}
+  auth: {oidc: {issuerUrl: https://provider/realm}}
+  gitops:
+    # It does not exist. The Portal starts all the same, and tries again and again.
+    bitbucket: {baseUrl: https://provider, projectKey: OPS, repositorySlug: fleet, username: svc-nanaki}
+    author: {email: svc-nanaki@example.com}
+secrets:
+  database: {name: nanaki}
+  oidcClientSecret: {name: nanaki}
+  bitbucketToken: {name: nanaki}
+extraCa: {configMapName: internal-ca}
+gateway: {enabled: false}
+catalogExport: {enabled: true}
+resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}

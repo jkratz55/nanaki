@@ -32,6 +32,34 @@ func TestAccess_ToChange_RefusalNamesTheInstance(t *testing.T) {
 		instance_id || ' ' || cluster_id || ' ' || team_id || ' ' || target_name FROM audit_log WHERE outcome = 'denied'`))
 }
 
+// Whoever tries something with an instance of another team is told that it does not exist. The
+// audit log knows better.
+func TestAccess_ToChange_IsAuditedAlsoIfTheTargetIsHidden(t *testing.T) {
+	const eve = "eve@example.com"
+	r := start(t)
+	_, _, team := recordSome(t, r)
+	id := "/instances/" + r.instance(t, "a").ID.String()
+	for _, attempt := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodPut, id, object{"memoryMb": 1024}},
+		{http.MethodPost, id + "/credentials/reveal", nil},
+		{http.MethodPost, id + "/operations", object{"kind": "flush", "confirmName": "a"}},
+		{http.MethodPost, id + "/delete", object{"confirmName": "a"}},
+		{http.MethodPut, id + "/assignment", object{"teamId": nil}},
+	} {
+		refusal := r.refused(t, eve, attempt.method, attempt.path, attempt.body, http.StatusNotFound)
+		assert.Equal(t, "This instance does not exist.", refusal.Message, attempt.path)
+	}
+	assert.Equal(t, []string{
+		"instance.update " + team, "credentials.reveal " + team, "operation.flush " + team, "instance.delete " + team, "instance.assign_team " + team,
+	}, r.query(t, `SELECT action || ' ' || team_id FROM audit_log WHERE outcome = 'denied' AND actor_email = 'eve@example.com' ORDER BY id`))
+	r.refused(t, eve, http.MethodGet, id, nil, http.StatusNotFound)
+	r.refused(t, eve, http.MethodPost, "/instances/"+uuid.NewString()+"/delete", object{"confirmName": "a"}, http.StatusNotFound)
+	assert.Len(t, r.query(t, `SELECT action FROM audit_log WHERE outcome = 'denied'`), 5, "neither reading nor guessing")
+}
+
 func TestAccess_ToChange_IsAudited(t *testing.T) {
 	r := start(t)
 	team := r.create(t, "/teams", object{"slug": "payments", "name": "Payments"})

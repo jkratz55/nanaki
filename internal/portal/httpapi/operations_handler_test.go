@@ -85,6 +85,13 @@ func TestOperationsHandler_ListInstanceOperations(t *testing.T) {
 		}
 	}
 	r.refused(t, "bob@example.com", http.MethodGet, path, nil, http.StatusNotFound)
+
+	// 50 of the largest results would be a gigabyte.
+	r.execute(t, `UPDATE operations SET status = 'succeeded', result = '{"podsRestarted": 3, "durationSeconds": 40}'`)
+	var list apigen.OperationList
+	r.call(t, "ada@example.com", http.MethodGet, path, nil, &list)
+	assert.Nil(t, list.Items[1].Result)
+	assert.Equal(t, administrator, list.Items[1].RequestedBy.Email)
 }
 
 func TestOperationsHandler_GetOperation(t *testing.T) {

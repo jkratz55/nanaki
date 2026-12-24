@@ -53,12 +53,21 @@ func (f *fakeReader) Get(_ context.Context, key client.ObjectKey, into client.Ob
 
 func newCertificatePEM(t *testing.T, notAfter time.Time) string {
 	t.Helper()
+	certificate, _ := newCertificateFiles(t, notAfter)
+	return string(certificate)
+}
+
+func newCertificateFiles(t *testing.T, notAfter time.Time) (certificate, privateKey []byte) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: notAfter}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	require.NoError(t, err)
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	encodedKey, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedKey})
 }
 
 func TestDetailReader_Certificate_IsReadOnceForEachIssue(t *testing.T) {

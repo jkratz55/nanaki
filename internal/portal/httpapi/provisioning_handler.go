@@ -112,10 +112,11 @@ func (h *provisioningHandler) ValidateInstanceUpdate(
 func (h *provisioningHandler) UpdateInstance(
 	ctx context.Context, request apigen.UpdateInstanceRequestObject,
 ) (apigen.UpdateInstanceResponseObject, error) {
-	row, caller, err := h.access.findInstance(ctx, h.store.Queries, request.ID.String())
+	row, err := h.access.getInstance(ctx, request.ID.String())
 	if err != nil {
 		return nil, err
 	}
+	caller, _ := auth.CallerFrom(ctx) // toChange makes sure that there is one.
 	wanted := onInstance(row.Instance, authz.InstanceUpdate, "instance.update")
 	by, err := h.access.toChange(ctx, wanted)
 	if err != nil {
@@ -123,7 +124,7 @@ func (h *provisioningHandler) UpdateInstance(
 	}
 	// Nobody can give an instance to a team for which they could not create one.
 	if resource, isMoved := newOwner(row.Instance, *request.Body); isMoved {
-		wanted.permission, wanted.resource = authz.InstanceCreate, resource
+		wanted.permission, wanted.resource, wanted.read = authz.InstanceCreate, resource, ""
 		if _, err := h.access.toChange(ctx, wanted); err != nil {
 			return nil, err
 		}
@@ -156,7 +157,7 @@ func newOwner(instance dbgen.Instance, body apigen.UpdateInstanceRequest) (authz
 func (h *provisioningHandler) DeleteInstance(
 	ctx context.Context, request apigen.DeleteInstanceRequestObject,
 ) (apigen.DeleteInstanceResponseObject, error) {
-	row, _, err := h.access.findInstance(ctx, h.store.Queries, request.ID.String())
+	row, err := h.access.getInstance(ctx, request.ID.String())
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +182,7 @@ func (h *provisioningHandler) DeleteInstance(
 func (h *provisioningHandler) AssignInstance(
 	ctx context.Context, request apigen.AssignInstanceRequestObject,
 ) (apigen.AssignInstanceResponseObject, error) {
-	row, _, err := h.access.findInstance(ctx, h.store.Queries, request.ID.String())
+	row, err := h.access.getInstance(ctx, request.ID.String())
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +240,7 @@ func newChange(body apigen.UpdateInstanceRequest, caller auth.Caller) instances.
 		Version: body.Version, MemoryMb: body.MemoryMb, Replicas: body.Replicas, TLS: body.TLS, TeamID: optionalID(body.TeamID),
 		CostCenterID: optionalID(body.CostCenterID), AllowDowngrade: orZero(body.AllowDowngrade) && caller.IsAdmin,
 		OverwriteManualEdits: orZero(body.OverwriteManualEdits), AcknowledgeTLSChange: orZero(body.AcknowledgeTLSChange),
-		Reason: orZero(body.Reason),
+		RenderAgain: orZero(body.RenderAgain) && caller.IsAdmin, Reason: orZero(body.Reason),
 	}
 	if body.Config != nil {
 		change.Config = new(map[string]string(*body.Config))

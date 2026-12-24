@@ -74,6 +74,11 @@ func (c *Cluster) Render(ctx context.Context, chart, release, namespace string, 
 	for _, value := range values {
 		arguments = append(arguments, "--set", value)
 	}
+	return c.Helm(ctx, arguments...)
+}
+
+// Helm runs Helm in the root of the repository and returns its output.
+func (c *Cluster) Helm(ctx context.Context, arguments ...string) (string, error) {
 	return c.run(ctx, "", os.Getenv("HELM"), arguments...)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -38,6 +39,7 @@ type reloadTest struct {
 	logs     *observer.ObservedLogs
 	wake     chan struct{}
 	reloaded []string // addresses
+	stale    bool     // whether the pod a-1 presents another certificate
 	err      error    // of the pod a-1
 }
 
@@ -56,7 +58,7 @@ func newReloadTest(t *testing.T) *reloadTest {
 	r := &reloadTest{
 		cluster: &fakeCluster{objects: newObjects()}, resource: &stored, logs: logs, wake: make(chan struct{}, 1),
 		kube: fake.NewClientBuilder().WithScheme(NewScheme()).WithObjects(object, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "redis", Name: "a-tls"}, Data: map[string][]byte{"tls.crt": []byte("first")},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "redis", Name: "a-tls"}, Data: map[string][]byte{"tls.crt": fileOf("first")},
 		}).Build(),
 		issued: &foreignapi.Certificate{ObjectMeta: metav1.ObjectMeta{UID: "c"}, Status: foreignapi.CertificateStatus{Revision: new(1)}},
 	}
@@ -77,7 +79,22 @@ func newReloadTest(t *testing.T) *reloadTest {
 		}
 		return nil
 	}
+	r.present = func(ctx context.Context, address string) ([]byte, error) {
+		if address == "10.0.0.2:6379" && r.stale {
+			return []byte("an old one"), nil
+		}
+		_, certificate, err := r.readCertificate(ctx, types.NamespacedName{Namespace: "redis", Name: "a-tls"})
+		return certificate, err
+	}
 	return r
+}
+
+// fileOf returns a file that looks like one with a certificate.
+func fileOf(certificate string) []byte {
+	if certificate == "" {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(certificate)})
 }
 
 // renew stores another certificate, as cert-manager does.
@@ -85,7 +102,7 @@ func (r *reloadTest) renew(t *testing.T, certificate string) {
 	t.Helper()
 	found := &corev1.Secret{}
 	require.NoError(t, r.kube.Get(t.Context(), client.ObjectKey{Namespace: "redis", Name: "a-tls"}, found))
-	found.Data = map[string][]byte{"tls.crt": []byte(certificate)}
+	found.Data = map[string][]byte{"tls.crt": fileOf(certificate)}
 	require.NoError(t, r.kube.Update(t.Context(), found))
 	r.issued.Status.Revision = new(*r.issued.Status.Revision + 1)
 }
@@ -106,7 +123,7 @@ func (r *reloadTest) takeReloaded() []string {
 }
 
 func hashOf(certificate string) string {
-	hash := sha256.Sum256([]byte(certificate))
+	hash := sha256.Sum256(fileOf(certificate))
 	return hex.EncodeToString(hash[:])
 }
 
@@ -147,6 +164,41 @@ func TestCertificateReloader_Check(t *testing.T) {
 	r.check(t.Context(), at.Add(certificateInterval))
 	assert.Equal(t, all, r.takeReloaded())
 	assert.Equal(t, hashOf("third"), r.marker(t))
+}
+
+// The kubelet may take longer than expected to replace the files. The server then reads the old
+// ones again, and says that all is well.
+func TestCertificateReloader_Check_BelievesOnlyWhatTheServerPresents(t *testing.T) {
+	r := newReloadTest(t)
+	r.stale = true
+	r.check(t.Context(), now)
+	at := now.Add(projectionTime)
+	r.check(t.Context(), at)
+	assert.Empty(t, r.marker(t))
+	warnings := r.logs.FilterLevelExact(zap.WarnLevel).All()
+	require.Len(t, warnings, 1)
+	assert.Equal(t, "pod a-1: it still presents another certificate", warnings[0].ContextMap()["error"])
+	r.stale = false
+	r.check(t.Context(), at.Add(certificateInterval))
+	assert.Equal(t, hashOf("first"), r.marker(t))
+}
+
+func TestPresentedCertificate(t *testing.T) {
+	first, firstKey := newCertificateFiles(t, time.Now().Add(time.Hour))
+	second, secondKey := newCertificateFiles(t, time.Now().Add(2*time.Hour))
+	server := enginetest.StartTLSDragonfly(t, "password", first, firstKey)
+	presented := func() string {
+		certificate, err := presentedCertificate(t.Context(), server.ClientAddress)
+		require.NoError(t, err)
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate}))
+	}
+	assert.Equal(t, string(first), presented())
+	server.Renew(t, second, secondKey)
+	assert.Equal(t, string(first), presented(), "it does not notice")
+	require.NoError(t, reloadCertificate(t.Context(), server.AdminAddress))
+	assert.Equal(t, string(second), presented())
+	_, err := presentedCertificate(t.Context(), "127.0.0.1:1")
+	assert.ErrorContains(t, err, "ask for the certificate")
 }
 
 func TestCertificateReloader_Check_WithoutCertManager(t *testing.T) {

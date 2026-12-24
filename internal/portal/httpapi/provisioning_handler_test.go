@@ -90,7 +90,8 @@ func TestProvisioningHandler_UpdateInstance(t *testing.T) {
 		r.refused(t, member, http.MethodPut, path, object{"memoryMb": 8192}, http.StatusPreconditionRequired).Code)
 	r.refused(t, stranger, http.MethodPut, path, object{"memoryMb": 8192}, http.StatusNotFound)
 	var updated apigen.InstanceChange
-	require.Equal(t, http.StatusOK, r.callWith(t, member, http.MethodPut, path, header, object{"memoryMb": 4096}, &updated).status)
+	require.Equal(t, http.StatusOK,
+		r.callWith(t, member, http.MethodPut, path, header, object{"memoryMb": 4096, "renderAgain": true}, &updated).status)
 	assert.Nil(t, updated.ChangeRequest)
 	require.Equal(t, http.StatusUnprocessableEntity,
 		r.callWith(t, member, http.MethodPut, path, header, object{"version": "8.10.5", "allowDowngrade": true}, nil).status)

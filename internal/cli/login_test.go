@@ -47,7 +47,7 @@ func TestNewLoginCommand_KeepsTheUserSignedIn(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o700), about.Mode().Perm())
 	entries, err := os.ReadDir(directory)
 	require.NoError(t, err)
-	assert.Len(t, entries, 2, "no drafts are left")
+	assert.Len(t, entries, 3, "the two and what locks them, but no drafts")
 }
 
 func TestNewLoginCommand_RenewsTheToken(t *testing.T) {

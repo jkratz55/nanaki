@@ -30,6 +30,8 @@ const (
 	// The job is woken when there is something to do. This is for what was missed, and for
 	// change requests that are looked at from time to time.
 	gitOpsInterval = 5 * time.Second
+	// gitLimit is long enough to clone a large repository for the first time.
+	gitLimit = 15 * time.Minute
 	// Named like its lock, which "portal reindex" takes too.
 	indexerJob = gitops.IndexerLock
 
@@ -113,7 +115,7 @@ func (f fleet) workerJob(
 		ReplicaID: replicaID, BasePath: settings.GitOps.BasePath, PortalURL: settings.HTTP.PublicURL,
 		Reviewers: settings.GitOps.DefaultReviewers, PollInterval: settings.GitOps.PollInterval,
 	}, store, f.repo, f.pulls, authz.NewPolicy(settings.GitOps.AllowSelfApproval), clock.System{}, registry, logger)
-	return jobs.Job{Name: gitOpsJob, Every: gitOpsInterval, Run: worker.Run}
+	return jobs.Job{Name: gitOpsJob, Every: gitOpsInterval, Limit: gitLimit, Run: worker.Run}
 }
 
 // indexer returns what reads the fleet repository.

@@ -62,9 +62,9 @@ export function VersionDialog({ version, isOpen, onClose }: VersionDialogProps) 
       schema={schema}
       initial={initial}
       isEdit={isEdit}
-      send={(values) =>
+      send={(values, before) =>
         isEdit
-          ? updateVersion({ path: { id: version.id }, body: changedFields(initial, values) })
+          ? updateVersion({ path: { id: version.id }, body: changedFields(before, values) })
           : createVersion({ body: values })
       }
       onSaved={(saved) => {

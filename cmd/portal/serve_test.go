@@ -76,10 +76,10 @@ func TestServe_BecomesReadyAndStops(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status, body)
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		_, body := get(t, base+"/metrics")
-		assert.Contains(c, body, `nanaki_portal_job_runs_total{job="retention",result="succeeded"} 1`)
-		assert.Contains(c, body, `nanaki_portal_job_runs_total{job="session-cleanup",result="succeeded"} 1`)
+		assert.Contains(c, body, `nanaki_portal_job_runs_total{name="retention",result="succeeded"} 1`)
+		assert.Contains(c, body, `nanaki_portal_job_runs_total{name="session-cleanup",result="succeeded"} 1`)
 		assert.Contains(c, body, `nanaki_portal_git_requests_total{operation="fetch",result="succeeded"} `)
-		assert.Contains(c, body, `nanaki_portal_job_runs_total{job="git-indexer",result="succeeded"} `)
+		assert.Contains(c, body, `nanaki_portal_job_runs_total{name="git-indexer",result="succeeded"} `)
 	}, 10*time.Second, 50*time.Millisecond)
 
 	stop()

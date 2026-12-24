@@ -1,0 +1,107 @@
+# What the Portal needs around it when its chart is tested: PostgreSQL, and an identity provider
+# of which only the discovery works. Both use certificates of the development authority. Every
+# secret here is made up.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: surroundings}
+spec:
+  secretName: surroundings-tls
+  dnsNames: [postgres, provider]
+  issuerRef: {kind: ClusterIssuer, name: internal-ca}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: nanaki}
+stringData:
+  url: postgres://nanaki:made-up@postgres:5432/nanaki?sslmode=verify-full&sslrootcert=/etc/nanaki/ca/ca.crt
+  clientSecret: made-up
+  token: made-up
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres}
+spec:
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, fsGroup: 70, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: postgres
+          image: public.ecr.aws/docker/library/postgres:18.7-alpine
+          args: [-c, ssl=on, -c, ssl_cert_file=/tls/tls.crt, -c, ssl_key_file=/tls/tls.key]
+          env: [{name: POSTGRES_USER, value: nanaki}, {name: POSTGRES_PASSWORD, value: made-up}]
+          readinessProbe: {exec: {command: [pg_isready, --host=127.0.0.1, --username=nanaki]}, periodSeconds: 2}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql}
+            - {name: tls, mountPath: /tls}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: tls, secret: {secretName: surroundings-tls, defaultMode: 0440}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: provider}
+spec:
+  selector: {app: provider}
+  ports: [{port: 443, targetPort: 8443}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: provider}
+data:
+  haproxy.cfg: |
+    defaults
+      mode http
+      timeout connect 5s
+      timeout client 30s
+      timeout server 30s
+    frontend provider
+      bind :8443 ssl crt /tls/site.pem
+      http-request return status 200 content-type application/json file /etc/provider/discovery.json if { path /realm/.well-known/openid-configuration }
+      http-request return status 404
+  discovery.json: |
+    {
+      "issuer": "https://provider/realm",
+      "authorization_endpoint": "https://provider/realm/auth",
+      "token_endpoint": "https://provider/realm/token",
+      "jwks_uri": "https://provider/realm/certs",
+      "end_session_endpoint": "https://provider/realm/logout",
+      "device_authorization_endpoint": "https://provider/realm/device",
+      "id_token_signing_alg_values_supported": ["RS256"]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: provider}
+spec:
+  selector: {matchLabels: {app: provider}}
+  template:
+    metadata: {labels: {app: provider}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 99, runAsGroup: 99, fsGroup: 99, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: haproxy
+          # The one that the Redis chart uses, so that it is there already.
+          image: public.ecr.aws/docker/library/haproxy:3.5.0-alpine
+          args: [haproxy, -W, -db, -f, /etc/provider/haproxy.cfg]
+          readinessProbe: {tcpSocket: {port: 8443}, periodSeconds: 2}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/provider}
+            - {name: tls, mountPath: /tls}
+      volumes:
+        - {name: config, configMap: {name: provider}}
+        - name: tls
+          secret:
+            secretName: surroundings-tls
+            defaultMode: 0440
+            items: [{key: tls.crt, path: site.pem}, {key: tls.key, path: site.pem.key}]

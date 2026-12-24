@@ -24,6 +24,6 @@ func TestMetrics_HaveOneSeriesPerInstance(t *testing.T) {
 nanaki_controller_chart_info{chart_version="4.52.0"} 1
 # HELP nanaki_redisinstance_phase Phase of a RedisInstance. 1 for the current phase; there is no series for the others.
 # TYPE nanaki_redisinstance_phase gauge
-nanaki_redisinstance_phase{name="orders",namespace="redis",phase="Ready"} 1
+nanaki_redisinstance_phase{instance_namespace="redis",name="orders",phase="Ready"} 1
 `)))
 }

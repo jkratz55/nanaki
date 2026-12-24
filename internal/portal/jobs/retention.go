@@ -16,7 +16,7 @@ import (
 // allows. Metric samples are not its business; they go with their partitions.
 func NewRetention(store *db.Store, limits config.RetentionConfig, now clock.Clock, logger *zap.Logger) Job {
 	r := &retention{store: store, limits: limits, clock: now, logger: logger.Named("jobs.retention")}
-	return Job{Name: "retention", Every: 24 * time.Hour, Singleton: true, Run: r.run}
+	return Job{Name: "retention", Every: 24 * time.Hour, Singleton: true, Limit: time.Hour, Run: r.run}
 }
 
 type retention struct {

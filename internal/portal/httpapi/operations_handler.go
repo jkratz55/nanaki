@@ -30,7 +30,7 @@ type operationsHandler struct {
 func (h *operationsHandler) CreateOperation(
 	ctx context.Context, request apigen.CreateOperationRequestObject,
 ) (apigen.CreateOperationResponseObject, error) {
-	row, _, err := h.access.findInstance(ctx, h.store.Queries, request.ID.String())
+	row, err := h.access.getInstance(ctx, request.ID.String())
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (h *operationsHandler) ListInstanceOperations(
 			return err
 		}
 		for _, row := range rows {
-			view, err := newOperation(dbgen.GetOperationRow(row))
+			view, err := newOperation(withoutResult(row))
 			if err != nil {
 				return err
 			}
@@ -189,6 +189,18 @@ func (h *operationsHandler) awaitChange(
 				return false
 			}
 		}
+	}
+}
+
+// withoutResult returns the entry of a list as if it had been read by itself.
+func withoutResult(row dbgen.ListOperationsRow) dbgen.GetOperationRow {
+	return dbgen.GetOperationRow{
+		Operation: dbgen.Operation{
+			ID: row.ID, InstanceID: row.InstanceID, Kind: row.Kind, Params: row.Params, Status: row.Status, ErrorCode: row.ErrorCode,
+			ErrorMessage: row.ErrorMessage, Progress: row.Progress, RequestedBy: row.RequestedBy, Deadline: row.Deadline,
+			CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
+		},
+		RequesterEmail: row.RequesterEmail, RequesterName: row.RequesterName,
 	}
 }
 

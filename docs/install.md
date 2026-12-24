@@ -13,6 +13,7 @@ Do it in this order:
 5. [The Portal](#5-the-portal)
 6. [The first steps in the Portal](#6-the-first-steps-in-the-portal)
 7. [Each cluster](#7-each-cluster)
+8. [The command line](#8-the-command-line)
 
 [Upgrades](#upgrades) and [uninstalling](#uninstalling) are at the end. What to try before you give a new
 version to others is in the [release checklist](release.md). What can go wrong later is in
@@ -25,13 +26,17 @@ Build them with a version, and push them to a registry that your clusters can re
 charts of one release belong together.
 
 ```bash
-make docker package-charts VERSION=v1.0.0 IMAGE_REPOSITORY=registry.example.com/nanaki
-docker push registry.example.com/nanaki-portal:v1.0.0
-docker push registry.example.com/nanaki-controller:v1.0.0
-docker push registry.example.com/nanaki-agent:v1.0.0
+make publish-images package-charts VERSION=v1.0.0 IMAGE_REPOSITORY=registry.example.com/nanaki
 helm push bin/charts/nanaki-portal-1.0.0.tgz oci://registry.example.com/charts
 helm push bin/charts/nanaki-cluster-1.0.0.tgz oci://registry.example.com/charts
 ```
+
+`publish-images` builds each image for amd64 and arm64 and pushes it at once. If Docker says that it does
+not support several platforms, create a builder that does: `docker buildx create --use`. For nodes of
+only one kind, `PLATFORMS=linux/amd64` is faster.
+
+On GitHub, pushing the tag `v1.0.0` does all of this (`.github/workflows/release.yaml`), with the registry
+`ghcr.io`.
 
 The charts use the image with their own version unless a value says otherwise. They need
 Kubernetes 1.30 or later.
@@ -59,8 +64,9 @@ teams.
 ## 3. Bitbucket
 
 Nanaki writes one file for each instance to the **fleet repository** and merges its own pull
-requests. Create the repository with a first commit, for example with a README, so that it has a
-default branch.
+requests. Create a repository **only for Nanaki**, with a first commit, for example with a README, so that
+it has a default branch. Every replica of the Portal keeps a clone with the whole history, so in a
+repository that others fill as well, starting takes longer and `workDir.sizeLimit` may have to be raised.
 
 1. Create a licensed **service user**, such as `svc-nanaki`, with a real e-mail address and *write*
    permission for the repository.
@@ -138,6 +144,14 @@ catalogExport: {enabled: true}
 helm upgrade --install nanaki oci://registry.example.com/charts/nanaki-portal --version 1.0.0 \
   --namespace nanaki --values portal-values.yaml
 kubectl rollout status --namespace nanaki deployment nanaki
+```
+
+Many storage classes create a volume only when a pod needs it, which for the catalog export is in the
+following night. Until then `helm --wait` would wait and Argo CD shows *Progressing*. To make the first
+backup, and with it the volume, at once:
+
+```bash
+kubectl create job --namespace nanaki --from=cronjob/nanaki-catalog-export first-export
 ```
 
 `helm show values` lists all values. The chart refuses values that it does not know, and secrets in
@@ -269,6 +283,29 @@ gateway's namespace: a policy sees the port of the gateway's pods, not that of i
 **Namespaces that exist already.** Set `create: false` for them. The chart otherwise creates them with
 the Pod Security level `baseline`.
 
+## 8. The command line
+
+Developers can do everything for their instances with `nanaki` as well. Build it for all platforms:
+
+```bash
+make package-cli VERSION=v1.0.0
+```
+
+`bin/cli/v1.0.0` then has an archive with the program for each of macOS, Linux and Windows, on amd64 and
+arm64, and their checksums in `SHA256SUMS`. Put them where your developers get their tools. On GitHub, they
+are attached to the release. To install one:
+
+```bash
+tar -xzf nanaki-v1.0.0-darwin-arm64.tar.gz && sudo install nanaki /usr/local/bin/
+```
+
+```bash
+nanaki login --server https://nanaki.example.com
+```
+
+The programs are not signed. macOS refuses one that was downloaded with a browser until its quarantine is
+removed: `xattr -d com.apple.quarantine nanaki`.
+
 ## Upgrades
 
 1. Read the release notes. If the Redis chart inside of the Controller has changed, the new Controller
@@ -278,6 +315,10 @@ the Pod Security level `baseline`.
 
 The first new pod of the Portal changes the database. To do that in a step of its own, set
 `config.db.autoMigrate: false`: a Job then does it before each upgrade.
+
+New settings of an environment, or defaults that a new version adds, reach an existing instance with its next
+change. To apply them at once, administrators choose *Apply environment settings* in the menu of the
+instance.
 
 Going back to the version before is possible as long as only the Portal has been upgraded. The
 database keeps the new schema, with which the version before still works.

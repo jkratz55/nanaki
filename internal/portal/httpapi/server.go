@@ -24,11 +24,26 @@ import (
 )
 
 const (
-	basePath          = "/api/v1"
-	readHeaderTimeout = 5 * time.Second
-	drainTimeout      = 30 * time.Second
-	maxBodyBytes      = 1 << 20
+	basePath     = "/api/v1"
+	drainTimeout = 30 * time.Second
+	maxBodyBytes = 1 << 20
+	// requestTimeout is how long a request may take. Only the stream of events lasts longer.
+	requestTimeout = time.Minute
 )
+
+// connectionLimits say how long a client may keep a connection busy.
+type connectionLimits struct {
+	header time.Duration // to send the header of a request
+	read   time.Duration // to send all of it
+	// write is how long after the header the answer has to be complete. The stream of events
+	// sets a limit of its own for each event.
+	write time.Duration
+	idle  time.Duration // between two requests
+}
+
+var defaultLimits = connectionLimits{
+	header: 5 * time.Second, read: 30 * time.Second, write: requestTimeout + 30*time.Second, idle: 2 * time.Minute,
+}
 
 // Dependencies is what the Server works with.
 type Dependencies struct {
@@ -69,6 +84,7 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 		newRequestMetrics(dependencies.Metrics).observeRequests(logger), //nolint:contextcheck // It uses the request's context.
 		middleware.Recover(),
 		middleware.BodyLimit(maxBodyBytes),
+		limitTime(requestTimeout), //nolint:contextcheck // It uses the context of each request.
 		setSecurityHeaders(settings.Auth.Session.SecureCookie),
 	)
 	if dependencies.Web != nil {
@@ -92,14 +108,36 @@ func NewServer(ctx context.Context, settings config.Config, dependencies Depende
 	return &Server{echo: router, listener: listener, stopping: stopping, logger: logger}, nil
 }
 
+// limitTime ends requests that take too long, for example because the database does not answer.
+func limitTime(limit time.Duration) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			if c.Request().URL.Path == eventsRoute {
+				return next(c)
+			}
+			ctx, cancel := context.WithTimeout(c.Request().Context(), limit)
+			defer cancel()
+			c.SetRequest(c.Request().WithContext(ctx))
+			return next(c)
+		}
+	}
+}
+
 // Address returns the address that the server listens on.
 func (s *Server) Address() string {
 	return s.listener.Addr().String()
 }
 
+func newHTTPServer(handler http.Handler, limits connectionLimits, logger *zap.Logger) *http.Server {
+	return &http.Server{
+		Handler: handler, ReadHeaderTimeout: limits.header, ReadTimeout: limits.read, WriteTimeout: limits.write, IdleTimeout: limits.idle,
+		ErrorLog: zap.NewStdLog(logger),
+	}
+}
+
 // Run serves until the context is over, and then finishes the requests in progress.
 func (s *Server) Run(ctx context.Context) error {
-	server := &http.Server{Handler: s.echo, ReadHeaderTimeout: readHeaderTimeout, ErrorLog: zap.NewStdLog(s.logger)}
+	server := newHTTPServer(s.echo, defaultLimits, s.logger)
 	drained := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(drained)

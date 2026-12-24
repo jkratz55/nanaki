@@ -40,8 +40,8 @@ export function AssignTeamDialog({ instance, isOpen, onClose }: AssignTeamDialog
       schema={schema}
       initial={initial}
       isEdit
-      send={(values) =>
-        assignInstance({ path: { id }, body: changedFields(toRequest(initial), toRequest(values)) })
+      send={(values, before) =>
+        assignInstance({ path: { id }, body: changedFields(toRequest(before), toRequest(values)) })
       }
       onSaved={(saved) => {
         const owner = saved.team === null ? 'nobody' : saved.team.name;

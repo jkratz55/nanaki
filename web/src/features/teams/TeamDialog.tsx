@@ -48,10 +48,10 @@ export function TeamDialog({ team, isOpen, onClose }: TeamDialogProps) {
       schema={schema}
       initial={initial}
       isEdit={team !== undefined}
-      send={(values) =>
+      send={(values, before) =>
         team === undefined
           ? createTeam({ body: toCreation(values) })
-          : updateTeam({ path: { id: team.id }, body: toChange(initial, values) })
+          : updateTeam({ path: { id: team.id }, body: toChange(before, values) })
       }
       onSaved={({ name }) => {
         afterChange(team === undefined ? `Created the team ${name}` : `Saved the team ${name}`, [

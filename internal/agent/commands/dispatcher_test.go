@@ -91,12 +91,17 @@ type testDispatcher struct {
 
 func newTestDispatcher(t *testing.T, instances ...string) *testDispatcher {
 	t.Helper()
+	return newConcurrentDispatcher(t, 1, instances...)
+}
+
+func newConcurrentDispatcher(t *testing.T, concurrency int, instances ...string) *testDispatcher {
+	t.Helper()
 	inventory := &fakeInventory{}
 	for _, name := range instances {
 		inventory.instances = append(inventory.instances, &agentpb.Instance{Ref: newRef(name)})
 	}
 	d := &testDispatcher{outbox: &fakeOutbox{}, executor: &fakeExecutor{finish: map[string]chan error{}}}
-	d.Dispatcher = New(config.CommandsConfig{Concurrency: 1, ResultCacheSize: 10, ResultCacheMaxBytes: 1000}, Dependencies{
+	d.Dispatcher = New(config.CommandsConfig{Concurrency: concurrency, ResultCacheSize: 10, ResultCacheMaxBytes: 1000}, Dependencies{
 		Inventory: inventory, Outbox: d.outbox, Metrics: prometheus.NewRegistry(), Logger: zap.NewNop(),
 	})
 	d.restarter, d.flusher, d.diagnoser, d.revealer, d.rotator = d.executor, d.executor, d.executor, d.executor, d.executor
@@ -130,6 +135,8 @@ func isRestart(command *agentpb.Command) { command.Action = &agentpb.Command_Res
 func isFlush(command *agentpb.Command) {
 	command.Action = &agentpb.Command_Flush{Flush: &agentpb.FlushCommand{}}
 }
+
+func isDiagnostic(command *agentpb.Command) { command.Action = &agentpb.Command_Diagnostic{} }
 
 func isReveal(command *agentpb.Command) { command.Action = &agentpb.Command_Reveal{} }
 func isRotate(command *agentpb.Command) { command.Action = &agentpb.Command_Rotate{} }
@@ -298,6 +305,20 @@ func TestDispatcher_Run_LetsCommandsWaitForAWorker(t *testing.T) {
 		assert.Equal(t, []string{"result late: STATUS_TIMED_OUT ERROR_CODE_UNSPECIFIED"}, d.outbox.take())
 		d.finish("1", nil)
 		assert.Equal(t, []string{"restart", "1", "rotate", "2"}, d.executor.started)
+	})
+}
+
+func TestDispatcher_Run_KeepsAWorkerFreeOfDiagnostics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newConcurrentDispatcher(t, 3, "a", "b")
+		for _, id := range []string{"1", "2", "3"} {
+			d.send(newCommand(id, "a", isDiagnostic))
+		}
+		assert.Len(t, d.executor.started, 2)
+		d.send(newCommand("reveal", "b", isReveal))
+		assert.Equal(t, "reveal", d.executor.started[2], "it does not wait for the diagnostics")
+		d.finish(d.executor.started[0], nil)
+		assert.Len(t, d.executor.started, 4)
 	})
 }
 

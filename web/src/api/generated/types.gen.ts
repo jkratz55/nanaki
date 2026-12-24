@@ -530,6 +530,12 @@ export type UpdateInstanceRequest = {
      */
     acknowledgeTlsChange?: boolean;
     /**
+     * Writes the manifests anew even if nothing else changes, with the environment's current settings.
+     * Platform admins only; ignored for others.
+     *
+     */
+    renderAgain?: boolean;
+    /**
      * Shown to reviewers
      */
     reason?: string;
@@ -570,7 +576,7 @@ export type InstanceDeletion = {
 };
 
 export type Consequence = {
-    code: 'rolling_restart' | 'storage_expansion' | 'tls_protocol_change' | 'manual_edits_overwritten' | 'downtime_single_replica' | 'ownership_restart';
+    code: 'rolling_restart' | 'storage_expansion' | 'tls_protocol_change' | 'manual_edits_overwritten' | 'downtime_single_replica' | 'ownership_restart' | 'settings_applied';
     message: string;
 };
 
@@ -757,7 +763,7 @@ export type Operation = {
     errorCode: string | null;
     errorMessage: string | null;
     /**
-     * Null until the operation has succeeded. The shape depends on its kind.
+     * Null until the operation has succeeded, and always in lists. The shape depends on its kind.
      */
     result: OperationResult | null;
     progress: Array<OperationProgress>;

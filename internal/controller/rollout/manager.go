@@ -206,6 +206,9 @@ func newSnapshot(instance *v1alpha1.RedisInstance, observed Observation, now tim
 	return snapshot
 }
 
+// redisContainer is the name that the chart gives to the container with the server.
+const redisContainer = "redis"
+
 func newPod(pod corev1.Pod, roles sentinel.View) Pod {
 	ordinal := naming.PodOrdinal(pod.Name)
 	result := Pod{
@@ -216,6 +219,11 @@ func newPod(pod corev1.Pod, roles sentinel.View) Pod {
 		UnreadySince: pod.CreationTimestamp.Time,
 		Terminating:  !pod.DeletionTimestamp.IsZero(),
 		Replication:  roles.Servers[ordinal],
+	}
+	for _, container := range pod.Status.ContainerStatuses {
+		if container.Name == redisContainer {
+			result.Running = container.State.Running != nil
+		}
 	}
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == corev1.PodReady {

@@ -24,7 +24,7 @@ func TestTreeEditor(t *testing.T) {
 	repo := newRepo(t, remote.Path)
 	head := mustSync(t, repo)
 	write := func(edits ...gitops.FileEdit) (string, error) {
-		commit, err := repo.clone.writeCommit(edit(head, "x", edits...), Author{Name: "a", Email: "a@example.com"}, repo.clock.Now())
+		commit, _, err := repo.clone.writeCommit(edit(head, "x", edits...), Author{Name: "a", Email: "a@example.com"}, repo.clock.Now())
 		return commit.String(), err
 	}
 	content := []byte("x")

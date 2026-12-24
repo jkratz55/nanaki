@@ -151,12 +151,16 @@ type decision func(tx *db.Tx, by audit.Source, view changeRequestView, caller au
 func (h *changeRequestsHandler) decide(
 	ctx context.Context, id uuid.UUID, permission authz.Action, carryOut decision,
 ) (apigen.ChangeRequestResponseJSONResponse, error) {
-	view, caller, err := h.find(ctx, h.store.Queries, id.String())
+	row, err := h.store.GetChangeRequest(ctx, id.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = problem.NotFound("change request")
+	}
 	if err != nil {
 		return apigen.ChangeRequestResponseJSONResponse{}, err
 	}
-	wanted := onInstance(view.Instance, permission, string(permission))
-	wanted.resource, wanted.target = view.resource(), audit.Target{Type: "change_request", ID: id.String(), Name: view.Instance.Name}
+	view := changeRequestView{row}
+	caller, _ := auth.CallerFrom(ctx) // toChange makes sure that there is one.
+	wanted := intentAbout(view, permission)
 	by, err := h.access.toChange(ctx, wanted)
 	if err != nil {
 		return apigen.ChangeRequestResponseJSONResponse{}, err
@@ -169,6 +173,13 @@ func (h *changeRequestsHandler) decide(
 		change, err := h.read(ctx, tx.Queries, result)
 		return apigen.ChangeRequestResponseJSONResponse(change), err
 	})
+}
+
+func intentAbout(view changeRequestView, permission authz.Action) intent {
+	wanted := onInstance(view.Instance, permission, string(permission))
+	wanted.resource, wanted.read, wanted.noun = view.resource(), authz.ChangeRead, "change request"
+	wanted.target = audit.Target{Type: "change_request", ID: view.ChangeRequest.ID, Name: view.Instance.Name}
+	return wanted
 }
 
 // ApproveChangeRequest lets the change request be merged.
@@ -223,7 +234,7 @@ func (h *changeRequestsHandler) RetryChangeRequest(
 ) (apigen.RetryChangeRequestResponseObject, error) {
 	view, err := h.decide(ctx, request.ID, authz.ChangeRetry,
 		func(tx *db.Tx, by audit.Source, view changeRequestView, caller auth.Caller) (string, error) {
-			if err := h.requireNewOwner(ctx, tx.Queries, view.ChangeRequest); err != nil {
+			if err := h.requireNewOwner(ctx, tx.Queries, view); err != nil {
 				return "", err
 			}
 			submission, err := h.provisioner.Retry(ctx, tx, by, view.ChangeRequest, caller.IsAdmin)
@@ -237,7 +248,8 @@ func (h *changeRequestsHandler) RetryChangeRequest(
 
 // requireNewOwner applies the rule of UpdateInstance for giving an instance to another team
 // to whoever tries that again.
-func (h *changeRequestsHandler) requireNewOwner(ctx context.Context, queries *dbgen.Queries, change dbgen.ChangeRequest) error {
+func (h *changeRequestsHandler) requireNewOwner(ctx context.Context, queries *dbgen.Queries, view changeRequestView) error {
+	change := view.ChangeRequest
 	if change.SpecBefore == nil || change.SpecAfter == nil || change.SpecBefore.Team == change.SpecAfter.Team {
 		return nil
 	}
@@ -248,5 +260,8 @@ func (h *changeRequestsHandler) requireNewOwner(ctx context.Context, queries *db
 	if err != nil {
 		return err
 	}
-	return h.access.toRead(ctx, authz.InstanceCreate, authz.Resource{TeamID: team.ID})
+	wanted := intentAbout(view, authz.ChangeRetry)
+	wanted.permission, wanted.resource, wanted.read = authz.InstanceCreate, authz.Resource{TeamID: team.ID}, ""
+	_, err = h.access.toChange(ctx, wanted)
+	return err
 }

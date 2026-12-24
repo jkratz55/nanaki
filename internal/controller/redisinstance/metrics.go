@@ -22,7 +22,7 @@ func newMetrics(registerer prometheus.Registerer, chartVersion string) *metrics 
 	return &metrics{phase: factory.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "nanaki_redisinstance_phase",
 		Help: "Phase of a RedisInstance. 1 for the current phase; there is no series for the others.",
-	}, []string{"namespace", "name", "phase"})}
+	}, []string{"instance_namespace", "name", "phase"})}
 }
 
 // setPhase replaces the series of an instance.
@@ -33,5 +33,5 @@ func (m *metrics) setPhase(instance client.ObjectKey, phase v1alpha1.RedisInstan
 
 // forget removes the series of an instance that no longer exists.
 func (m *metrics) forget(instance client.ObjectKey) {
-	m.phase.DeletePartialMatch(prometheus.Labels{"namespace": instance.Namespace, "name": instance.Name})
+	m.phase.DeletePartialMatch(prometheus.Labels{"instance_namespace": instance.Namespace, "name": instance.Name})
 }

@@ -147,8 +147,14 @@ func (s *Suite) Provision(t *testing.T, request apiclient.CreateInstanceRequest)
 	request.Name += "-" + s.Run
 	created, err := s.TryProvision(t.Context(), request)
 	require.NoError(t, err)
+	return s.Track(t, created)
+}
+
+// Track returns the instance that TryProvision has created, and deletes it at the end.
+func (s *Suite) Track(t *testing.T, created apiclient.InstanceChange) *Instance {
+	t.Helper()
 	i := &Instance{
-		ID: created.Instance.ID, Name: request.Name, Engine: request.Engine, Creation: created.ChangeRequest.ID, suite: s,
+		ID: created.Instance.ID, Name: created.Instance.Name, Engine: created.Instance.Engine, Creation: created.ChangeRequest.ID, suite: s,
 	}
 	t.Cleanup(func() { i.cleanUp(t) })
 	return i

@@ -1,0 +1,108 @@
+# Tests of the alerts next to this file, for "promtool test rules". "make lint" runs them. The
+# series have labels of their target as well, as they have after they were collected.
+rule_files: [cluster-rules.yaml, portal-rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: Nothing is reported while all is well
+    interval: 1m
+    input_series:
+      - {series: 'nanaki_agent_connected{job="nanaki-agent"}', values: '1x120'}
+      - {series: 'nanaki_controller_chart_info{job="nanaki-controller"}', values: '1x120'}
+      - {series: 'nanaki_agent_metrics_dropped_total{job="nanaki-agent"}', values: '3x120'}
+      - {series: 'nanaki_redisinstance_phase{instance_namespace="redis", name="a", phase="Ready"}', values: '1x120'}
+      - {series: 'nanaki_controller_keyvault_requests_total{operation="set", result="failed"}', values: '1x120'}
+      - {series: 'nanaki_portal_agents_connected{job="nanaki", pod="a"}', values: '0x120'}
+      - {series: 'nanaki_portal_change_requests{status="merged"}', values: '0x120'}
+      - {series: 'nanaki_portal_indexer_last_success_timestamp_seconds{pod="a"}', values: '0+60x120'}
+      - {series: 'nanaki_portal_bitbucket_requests_total{operation="get", status="200"}', values: '0+10x120'}
+      - {series: 'nanaki_portal_bitbucket_requests_total{operation="merge", status="409"}', values: '0+1x120'}
+      # Another replica runs the job, so that the one on "a" gets older and older.
+      - {series: 'nanaki_portal_job_last_success_timestamp_seconds{name="hub", pod="a"}', values: '0x120'}
+      - {series: 'nanaki_portal_job_last_success_timestamp_seconds{name="hub", pod="b"}', values: '0+60x120'}
+      - {series: 'nanaki_portal_job_interval_seconds{name="hub", pod="a"}', values: '15x120'}
+      - {series: 'nanaki_portal_job_last_success_timestamp_seconds{name="retention", pod="a"}', values: '0x120'}
+      - {series: 'nanaki_portal_job_interval_seconds{name="retention", pod="a"}', values: '86400x120'}
+      - {series: 'nanaki_portal_dragonfly_vcpus{kind="used"}', values: '8x120'}
+      - {series: 'nanaki_portal_dragonfly_vcpus{kind="limit"}', values: '8x120'}
+    promql_expr_test:
+      - {expr: 'count(ALERTS)', eval_time: 2h, exp_samples: []}
+
+  - name: Nothing runs, so that there are no metrics
+    interval: 1m
+    input_series: []
+    promql_expr_test:
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 6m
+        exp_samples:
+          - {labels: '{alertname="NanakiAgentNotConnected"}', value: 1}
+          - {labels: '{alertname="NanakiControllerDown"}', value: 1}
+          - {labels: '{alertname="NanakiPortalDown"}', value: 1}
+
+  - name: The Agent has lost the Portal, and an instance is broken
+    interval: 1m
+    input_series:
+      - {series: 'nanaki_agent_connected{job="nanaki-agent"}', values: '0x60'}
+      - {series: 'nanaki_controller_chart_info{job="nanaki-controller"}', values: '1x60'}
+      - {series: 'nanaki_agent_metrics_dropped_total{job="nanaki-agent"}', values: '0+1x60'}
+      # The phase changes from one to the other after ten minutes.
+      - {series: 'nanaki_redisinstance_phase{instance_namespace="redis", name="a", phase="Degraded"}', values: '1x9 stale'}
+      - {series: 'nanaki_redisinstance_phase{instance_namespace="redis", name="a", phase="Failed"}', values: '_x9 1x60'}
+      - {series: 'nanaki_controller_keyvault_requests_total{operation="set", result="failed"}', values: '0+1x60'}
+      - {series: 'nanaki_portal_agents_connected{pod="a"}', values: '0x60'}
+    alert_rule_test:
+      - alertname: NanakiRedisInstanceNotHealthy
+        eval_time: 18m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance_namespace: redis, name: a}
+            exp_annotations: {summary: a in redis is degraded or has failed}
+    promql_expr_test:
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 40m
+        exp_samples:
+          - {labels: '{alertname="NanakiAgentNotConnected"}', value: 1}
+          - {labels: '{alertname="NanakiAgentMetricsLost"}', value: 1}
+          - {labels: '{alertname="NanakiRedisInstanceNotHealthy"}', value: 1}
+          - {labels: '{alertname="NanakiKeyVaultFailing"}', value: 1}
+
+  - name: The access to Bitbucket has expired
+    interval: 1m
+    input_series:
+      - {series: 'nanaki_portal_agents_connected{pod="a"}', values: '1x60'}
+      - {series: 'nanaki_portal_bitbucket_requests_total{operation="get", status="401"}', values: '0+5x60'}
+      - {series: 'nanaki_portal_bitbucket_requests_total{operation="get", status="200"}', values: '100x60'}
+      - {series: 'nanaki_portal_indexer_last_success_timestamp_seconds{pod="a"}', values: '0x60'}
+      - {series: 'nanaki_portal_change_requests{status="merged", pod="a"}', values: '2x60'}
+      - {series: 'nanaki_portal_dragonfly_vcpus{kind="used"}', values: '9x60'}
+      - {series: 'nanaki_portal_dragonfly_vcpus{kind="limit"}', values: '8x60'}
+    promql_expr_test:
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing", alertname=~"NanakiPortal.*|NanakiBit.*|NanakiFleet.*|NanakiChanges.*|NanakiDragonfly.*"})'
+        eval_time: 30m
+        exp_samples:
+          - {labels: '{alertname="NanakiBitbucketFailing"}', value: 1}
+          - {labels: '{alertname="NanakiFleetRepositoryNotRead"}', value: 1}
+          - {labels: '{alertname="NanakiChangesNotApplied"}', value: 1}
+          - {labels: '{alertname="NanakiDragonflyLicenseExceeded"}', value: 1}
+
+  # Once every few seconds, every hour and every day.
+  - name: Jobs do not succeed any more
+    interval: 4m
+    input_series:
+      - {series: 'nanaki_portal_job_last_success_timestamp_seconds{job="nanaki", name="hub", pod="a"}', values: '0x740'}
+      - {series: 'nanaki_portal_job_interval_seconds{job="nanaki", name="hub", pod="a"}', values: '15x740'}
+      - {series: 'nanaki_portal_job_last_success_timestamp_seconds{job="nanaki", name="metric-partitions", pod="a"}', values: '0x740'}
+      - {series: 'nanaki_portal_job_interval_seconds{job="nanaki", name="metric-partitions", pod="a"}', values: '3600x740'}
+      - {series: 'nanaki_portal_job_last_success_timestamp_seconds{job="nanaki", name="retention", pod="a"}', values: '0x740'}
+      - {series: 'nanaki_portal_job_interval_seconds{job="nanaki", name="retention", pod="a"}', values: '86400x740'}
+    promql_expr_test:
+      - expr: 'count by (name) (ALERTS{alertname="NanakiJobNotSucceeding", alertstate="firing"})'
+        eval_time: 1h
+        exp_samples: [{labels: '{name="hub"}', value: 1}]
+      - expr: 'count by (name) (ALERTS{alertname="NanakiJobNotSucceeding", alertstate="firing"})'
+        eval_time: 3h
+        exp_samples: [{labels: '{name="hub"}', value: 1}, {labels: '{name="metric-partitions"}', value: 1}]
+      - expr: 'count by (name) (ALERTS{alertname="NanakiJobNotSucceeding", alertstate="firing"})'
+        eval_time: 49h
+        exp_samples:
+          - {labels: '{name="hub"}', value: 1}
+          - {labels: '{name="metric-partitions"}', value: 1}
+          - {labels: '{name="retention"}', value: 1}

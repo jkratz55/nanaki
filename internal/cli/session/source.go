@@ -24,6 +24,9 @@ var ErrExpired = errors.New("session expired")
 // way to the Portal.
 const earlier = 20 * time.Second
 
+// renewalTimeout keeps an identity provider that does not answer from blocking other commands.
+const renewalTimeout = 30 * time.Second
+
 // Source returns the access token for a context, which it keeps up to date in the store.
 type Source struct {
 	store      *settings.Store
@@ -71,42 +74,47 @@ func (s *Source) load() error {
 }
 
 // refresh gets a new access token. Many providers replace the refresh token as well, and the
-// old one stops working.
+// old one stops working. So only one of several commands that run at the same time may do it,
+// and the others use what it has stored.
 func (s *Source) refresh(ctx context.Context) error {
-	used := *s.current
+	return s.store.ReplaceCredentials(ctx, s.context, func(stored settings.Credentials, found bool) (settings.Credentials, error) {
+		if !found { // The user has signed out in the meantime.
+			return stored, ErrNone
+		}
+		if !isFresh(stored) {
+			var err error
+			if stored, err = s.renew(ctx, stored); err != nil {
+				return stored, err
+			}
+		}
+		s.current = &stored
+		return stored, nil
+	})
+}
+
+// renew exchanges the refresh token for new tokens.
+func (s *Source) renew(ctx context.Context, used settings.Credentials) (settings.Credentials, error) {
 	if used.RefreshToken.IsEmpty() {
-		return ErrExpired
+		return used, ErrExpired
 	}
 	config := oauth2.Config{
 		ClientID: used.ClientID, Endpoint: oauth2.Endpoint{TokenURL: used.TokenURL, AuthStyle: oauth2.AuthStyleInParams},
 	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, s.httpClient)
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, oauth2.HTTPClient, s.httpClient), renewalTimeout)
+	defer cancel()
 	token, err := config.TokenSource(ctx, &oauth2.Token{RefreshToken: used.RefreshToken.Reveal()}).Token()
 	var answer *oauth2.RetrieveError
 	switch {
 	case errors.As(err, &answer) && answer.ErrorCode == "invalid_grant":
-		return s.adopt(used)
+		return used, ErrExpired
 	case errors.As(err, &answer):
-		return fmt.Errorf("renew the session: %w", describe(err))
+		return used, fmt.Errorf("renew the session: %w", describe(err))
 	case err != nil:
-		return fmt.Errorf("renew the session: %w", err)
+		return used, fmt.Errorf("renew the session: %w", err)
 	}
 	next := used
 	next.AccessToken, next.RefreshToken, next.Expiry = secret.New(token.AccessToken), secret.New(token.RefreshToken), token.Expiry
-	s.current = &next
-	return s.store.SaveCredentials(s.context, next)
-}
-
-// adopt uses what another process has stored in the meantime. If two commands run at the
-// same time, only one of them can use the refresh token.
-func (s *Source) adopt(used settings.Credentials) error {
-	if err := s.load(); err != nil {
-		return err
-	}
-	if s.current.RefreshToken.Equal(used.RefreshToken) || !isFresh(*s.current) {
-		return ErrExpired
-	}
-	return nil
+	return next, nil
 }
 
 func isFresh(credentials settings.Credentials) bool {

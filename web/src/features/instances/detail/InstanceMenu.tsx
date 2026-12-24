@@ -4,6 +4,7 @@ import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
 import MoreVert from '@mui/icons-material/MoreVert';
 import KeyOutlined from '@mui/icons-material/KeyOutlined';
 import OpenInNew from '@mui/icons-material/OpenInNew';
+import SettingsOutlined from '@mui/icons-material/SettingsOutlined';
 import IconButton from '@mui/material/IconButton';
 import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
@@ -11,6 +12,8 @@ import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import type { InstanceDetail, Operation } from '@/api/generated';
 import { operationNames, RotateDialog } from '@/features/operations';
+import { useSession } from '@/app/session/useSession';
+import { ApplySettingsDialog } from './ApplySettingsDialog';
 import { AssignTeamDialog } from './AssignTeamDialog';
 import { DeleteInstanceDialog } from './DeleteInstanceDialog';
 import { isWaitingToMerge } from './isWaitingToMerge';
@@ -24,10 +27,13 @@ interface InstanceMenuProps {
 export function InstanceMenu({ instance, onOperationStarted }: InstanceMenuProps) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [open, setOpen] = useState<'rotate' | 'assign' | 'delete' | null>(null);
+  const [open, setOpen] = useState<'rotate' | 'assign' | 'apply' | 'delete' | null>(null);
+  const { user } = useSession();
   const { permissions, links, activeOperation } = instance;
   const isWaiting = isWaitingToMerge(instance);
+  const canApplySettings = user.isAdmin && permissions.update;
   const hasActions =
+    canApplySettings ||
     permissions.delete ||
     permissions.rotateCredentials ||
     permissions.assignTeam ||
@@ -88,6 +94,22 @@ export function InstanceMenu({ instance, onOperationStarted }: InstanceMenuProps
             <ListItemText>Assign team</ListItemText>
           </MenuItem>
         )}
+        {canApplySettings && (
+          <MenuItem
+            disabled={isWaiting}
+            onClick={() => {
+              close();
+              setOpen('apply');
+            }}
+          >
+            <ListItemIcon>
+              <SettingsOutlined />
+            </ListItemIcon>
+            <ListItemText secondary={isWaiting ? 'Another change is waiting to be merged' : ''}>
+              Apply environment settings
+            </ListItemText>
+          </MenuItem>
+        )}
         {links.grafana !== null && (
           <MenuItem
             component="a"
@@ -126,6 +148,7 @@ export function InstanceMenu({ instance, onOperationStarted }: InstanceMenuProps
         onStarted={onOperationStarted}
       />
       <AssignTeamDialog instance={instance} isOpen={open === 'assign'} onClose={closeDialog} />
+      <ApplySettingsDialog instance={instance} isOpen={open === 'apply'} onClose={closeDialog} />
       <DeleteInstanceDialog instance={instance} isOpen={open === 'delete'} onClose={closeDialog} />
     </>
   );

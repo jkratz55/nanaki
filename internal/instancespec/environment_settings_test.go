@@ -89,6 +89,18 @@ func TestParseEnvironmentSettings_Errors(t *testing.T) {
 	}
 }
 
+// The database has settings that were written by older and, after a rollback, newer releases.
+func TestEnvironmentSettings_UnmarshalJSON(t *testing.T) {
+	var settings EnvironmentSettings
+	require.NoError(t, json.Unmarshal([]byte(`{"mergePolicy": "approval", "ofTheFuture": 1, "redis": {"enabled": false}, "tls": {"issuerName": "ca"}}`), &settings))
+	want := DefaultEnvironmentSettings()
+	want.MergePolicy, want.Redis.Enabled = MergePolicyApproval, false
+	want.TLS = new(defaultTLSSettings())
+	want.TLS.IssuerName = "ca"
+	assert.Equal(t, want, settings)
+	require.Error(t, json.Unmarshal([]byte(`{"redis": 1}`), &settings))
+}
+
 func TestEnvironmentSettings_ForEngine(t *testing.T) {
 	settings := DefaultEnvironmentSettings()
 

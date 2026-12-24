@@ -111,6 +111,9 @@ type Dispatcher struct {
 
 	arrivals chan *agentpb.Command
 	workers  chan struct{} // holds one entry for each command that does something
+	// diagnostics holds one entry for each diagnostic among them. There is room for one less, so
+	// that a few slow diagnostics never keep others from their password, or from a flush.
+	diagnostics chan struct{}
 
 	mu       sync.Mutex
 	running  map[string]bool // by command ID
@@ -127,7 +130,8 @@ func New(settings config.CommandsConfig, dependencies Dependencies) *Dispatcher 
 		revealer:  &revealer{resolver: dependencies.Resolver}, rotator: newRotator(dependencies.Kubernetes),
 		metrics: newMetrics(dependencies.Metrics), logger: dependencies.Logger.Named("commands"),
 		arrivals: make(chan *agentpb.Command), workers: make(chan struct{}, settings.Concurrency),
-		running: map[string]bool{}, changing: map[instanceKey]bool{},
+		diagnostics: make(chan struct{}, max(settings.Concurrency-1, 1)),
+		running:     map[string]bool{}, changing: map[instanceKey]bool{},
 		results: newResultCache(settings.ResultCacheSize, settings.ResultCacheMaxBytes),
 	}
 }
@@ -260,10 +264,17 @@ func (d *Dispatcher) attempt(
 	}
 	// Whatever only waits must not keep others from their turn. There is at most one such
 	// command per instance.
+	var turns []chan struct{}
+	if kind.operation == engine.OperationDiagnostic {
+		turns = append(turns, d.diagnostics)
+	}
 	if !kind.onlyWaits {
+		turns = append(turns, d.workers)
+	}
+	for _, turn := range turns {
 		select {
-		case d.workers <- struct{}{}:
-			defer func() { <-d.workers }()
+		case turn <- struct{}{}:
+			defer func() { <-turn }()
 		case <-ctx.Done():
 		}
 	}

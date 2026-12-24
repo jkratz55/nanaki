@@ -9,6 +9,10 @@ VALUES (@id, @instance_id, @cluster_id, @kind, @params, 'queued', @requested_by,
 ON CONFLICT (instance_id) WHERE status IN ('queued', 'dispatched', 'running') AND kind IN ('restart', 'flush', 'rotate_credentials')
 DO NOTHING RETURNING *;
 
+-- name: CountOpenDiagnostics :one
+SELECT count(*) FROM operations
+WHERE instance_id = @instance_id AND kind = 'diagnostic' AND status IN ('queued', 'dispatched', 'running');
+
 -- name: ClaimOperations :many
 -- Marks the oldest operations that wait for a cluster as sent through a connection of its
 -- Agent. Returns none if there is a newer connection. Another process of the Agent must
@@ -130,7 +134,10 @@ FROM operations LEFT JOIN users ON users.id = operations.requested_by
 WHERE operations.id = @id;
 
 -- name: ListOperations :many
-SELECT sqlc.embed(operations), users.email AS requester_email, users.display_name AS requester_name
+-- Without the results, each of which can have several megabytes.
+SELECT operations.id, operations.instance_id, operations.kind, operations.params, operations.status, operations.error_code,
+  operations.error_message, operations.progress, operations.requested_by, operations.deadline, operations.created_at,
+  operations.started_at, operations.finished_at, users.email AS requester_email, users.display_name AS requester_name
 FROM operations LEFT JOIN users ON users.id = operations.requested_by
 WHERE operations.instance_id = @instance_id
   AND (sqlc.narg(kind)::text IS NULL OR operations.kind = sqlc.narg(kind))

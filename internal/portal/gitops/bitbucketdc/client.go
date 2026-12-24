@@ -81,7 +81,7 @@ func NewClient(
 		limiter: rate.NewLimiter(rate.Limit(options.RequestsPerSecond), int(math.Ceil(options.RequestsPerSecond))),
 		requests: promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
 			Name: "nanaki_portal_bitbucket_requests_total", Help: "Requests to the REST API of Bitbucket.",
-		}, []string{"endpoint", "status"}),
+		}, []string{"operation", "status"}),
 		logger: logger.Named("bitbucket"),
 	}
 }

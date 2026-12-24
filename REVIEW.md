@@ -157,6 +157,10 @@ All 14 are fixed, with tests, and `SPEC.md` says the same. The descriptions are 
 
 ## 2. Fix soon
 
+All 26 are fixed, with tests, and `SPEC.md` says the same. The descriptions are those of the reviewed commit. What
+could not be tested here: the pipelines (39) have never run, because there is no Git host yet, and the CLI (37)
+was only started on macOS.
+
 | # | Finding | Where | Fix | Checked |
 |---|---|---|---|---|
 | 15 | If the database host disappears without closing connections, background jobs hang while the Portal reports itself healthy | `internal/portal/jobs/runner.go`, `internal/portal/db/store.go` | Time limit per job and request, ping timeout, alert | run |

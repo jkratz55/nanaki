@@ -85,6 +85,19 @@ func TestStore_ReadsTimesInUTC(t *testing.T) {
 	assert.Equal(t, "test", read[string](t, store, "SELECT current_setting('application_name')"))
 }
 
+// Otherwise PostgreSQL would keep the locks of a Portal that has disappeared for hours.
+func TestOpen_NoticesThatTheOtherEndIsGone(t *testing.T) {
+	store := newStore(t)
+	for name, want := range map[string]string{
+		"tcp_keepalives_idle": "15", "tcp_keepalives_interval": "5", "tcp_keepalives_count": "3", "tcp_user_timeout": "30000",
+		"idle_in_transaction_session_timeout": "2min",
+	} {
+		var got string
+		require.NoError(t, store.pool.QueryRow(t.Context(), "SHOW "+name).Scan(&got))
+		assert.Equal(t, want, got, name)
+	}
+}
+
 func TestStore_WithTx(t *testing.T) {
 	store := newStore(t)
 	require.NoError(t, execute(t, store, "CREATE TABLE audit_log (at timestamptz)"))

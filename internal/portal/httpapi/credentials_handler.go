@@ -28,7 +28,7 @@ type credentialsHandler struct {
 func (h *credentialsHandler) RevealInstanceCredentials(
 	ctx context.Context, request apigen.RevealInstanceCredentialsRequestObject,
 ) (apigen.RevealInstanceCredentialsResponseObject, error) {
-	row, _, err := h.access.findInstance(ctx, h.store.Queries, request.ID.String())
+	row, err := h.access.getInstance(ctx, request.ID.String())
 	if err != nil {
 		return nil, err
 	}

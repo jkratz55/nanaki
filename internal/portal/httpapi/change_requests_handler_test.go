@@ -74,7 +74,7 @@ func TestChangeRequestsHandler_Approval(t *testing.T) {
 	assert.False(t, view.Permissions.Approve)
 	require.Equal(t, http.StatusOK, r.call(t, administrator, http.MethodPost, path+"/reject", object{"comment": "no"}, &view).status)
 	assert.Equal(t, apigen.ChangeRequestPendingActionReject, *view.PendingAction)
-	assert.Equal(t, []string{"denied", "success"}, r.outcomes(t, "change.approve"))
+	assert.Equal(t, []string{"denied", "denied", "success"}, r.outcomes(t, "change.approve"), "also that of a stranger")
 }
 
 func TestChangeRequestsHandler_CancelAndRetry(t *testing.T) {

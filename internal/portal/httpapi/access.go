@@ -38,6 +38,10 @@ type intent struct {
 	target     audit.Target // as far as it is known
 	// The instance that it is about, and its cluster. Empty if there is none.
 	instanceID, clusterID string
+	// Whoever may not even read the resource is told that there is no such thing. The defaults
+	// are TeamRead and "team".
+	read authz.Action
+	noun string
 }
 
 // onInstance returns the intent to change something about an instance.
@@ -45,7 +49,7 @@ func onInstance(instance dbgen.Instance, permission authz.Action, action string)
 	return intent{
 		permission: permission, resource: resourceOf(instance), action: action,
 		target:     audit.Target{Type: "instance", ID: instance.ID, Name: instance.Name},
-		instanceID: instance.ID, clusterID: instance.ClusterID,
+		instanceID: instance.ID, clusterID: instance.ClusterID, read: authz.InstanceRead, noun: "instance",
 	}
 }
 
@@ -63,7 +67,7 @@ func (a *access) toRead(ctx context.Context, permission authz.Action, resource a
 		return auth.ErrUnauthenticated
 	}
 	if err := a.policy.Authorize(caller.Identity, permission, resource); err != nil {
-		return a.conceal(caller, resource, err)
+		return a.conceal(caller, intent{resource: resource}, err)
 	}
 	return nil
 }
@@ -95,6 +99,17 @@ func (a *access) findInstance(ctx context.Context, queries *dbgen.Queries, id st
 	return row, caller, err
 }
 
+// getInstance returns an instance for a handler that calls toChange next, which tells callers
+// who may not see it that it does not exist. findInstance would do so before the attempt is on
+// record.
+func (a *access) getInstance(ctx context.Context, id string) (dbgen.GetInstanceRow, error) {
+	row, err := a.store.GetInstance(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = problem.NotFound("instance")
+	}
+	return row, err
+}
+
 // resourceOf returns what decides who may do something with an instance.
 func resourceOf(instance dbgen.Instance) authz.Resource {
 	if instance.TeamID == nil {
@@ -119,13 +134,19 @@ func (a *access) toChange(ctx context.Context, wanted intent) (audit.Source, err
 	if err := audit.RecordFailure(ctx, a.store, wanted.entry(by), audit.Denied); err != nil {
 		return by, err
 	}
-	return by, a.conceal(caller, wanted.resource, refused)
+	return by, a.conceal(caller, wanted, refused)
 }
 
-// conceal does not tell callers that a team exists which they may not see.
-func (a *access) conceal(caller auth.Caller, resource authz.Resource, refused error) error {
-	if resource.TeamID != "" && a.policy.Authorize(caller.Identity, authz.TeamRead, resource) != nil {
-		return problem.NotFound("team")
+// conceal does not tell callers that something exists which they may not see.
+func (a *access) conceal(caller auth.Caller, wanted intent, refused error) error {
+	if wanted.read == "" {
+		wanted.read, wanted.noun = authz.TeamRead, "team"
+		if wanted.resource.TeamID == "" {
+			return refused // It is not about a team.
+		}
+	}
+	if a.policy.Authorize(caller.Identity, wanted.read, wanted.resource) != nil {
+		return problem.NotFound(wanted.noun)
 	}
 	return refused
 }

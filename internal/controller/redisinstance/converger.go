@@ -69,35 +69,36 @@ type converger struct {
 }
 
 // converge brings the instance's objects into the state its spec describes. The
-// steps are those of SPEC §8.4.
-func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstance) error {
+// steps are those of SPEC §8.4. The remark says what did not work, but does not keep the
+// instance from being changed.
+func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstance) (remark string, err error) {
 	if instance.Spec.Paused {
-		return &halt{reason: "Paused", message: "spec.paused is set; nothing is changed until it is removed"}
+		return "", &halt{reason: "Paused", message: "spec.paused is set; nothing is changed until it is removed"}
 	}
 	if err := validate(instance); err != nil {
-		return &halt{reason: reasonInvalidSpec, message: err.Error(), needsHuman: true}
+		return "", &halt{reason: reasonInvalidSpec, message: err.Error(), needsHuman: true}
 	}
 	statefulSet, err := c.lookup.statefulSet(ctx, instance)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := c.requireFreeName(ctx, instance, statefulSet); err != nil {
-		return err
+		return "", err
 	}
 	credential, err := c.ensureCredential(ctx, instance)
 	if err != nil {
-		return err
+		return "", err
 	}
-	certificate, err := c.certifier.ensure(ctx, instance)
+	certificate, remark, err := c.certifier.ensure(ctx, instance)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := c.scaler.prepare(ctx, instance, statefulSet); err != nil {
-		return err
+		return "", err
 	}
 	storage, err := c.planStorage(ctx, instance, statefulSet)
 	if err != nil {
-		return err
+		return "", err
 	}
 	objects, err := c.builder.Build(ctx, chart.ValuesInput{
 		Instance:             instance,
@@ -112,21 +113,21 @@ func (c *converger) converge(ctx context.Context, instance *v1alpha1.RedisInstan
 		ServiceMonitors:      c.wantsServiceMonitors(),
 	})
 	if err != nil {
-		return &halt{reason: reasonRenderFailed, message: err.Error(), needsHuman: true}
+		return "", &halt{reason: reasonRenderFailed, message: err.Error(), needsHuman: true}
 	}
 	// Only now is it certain that there is a new one to take its place.
 	if storage.mustBeReplaced {
 		if err := c.expander.Release(ctx, statefulSet); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := c.applyObjects(ctx, instance, objects); err != nil {
-		return err
+		return "", err
 	}
 	if instance.Spec.TLS == nil {
-		return c.certifier.remove(ctx, instance)
+		return remark, c.certifier.remove(ctx, instance)
 	}
-	return nil
+	return remark, nil
 }
 
 // refuseInUse makes a halt of the error that an object exists already, such as that of a Helm
@@ -286,13 +287,17 @@ func (c *converger) wantsServiceMonitors() bool {
 }
 
 // applyObjects applies the objects, then deletes those of the last time that are
-// no longer wanted. The inventory only changes when everything worked.
+// no longer wanted. The inventory only changes when everything worked. The Certificate is
+// left out, because the certifier has just applied it, or knows that this is impossible now.
 func (c *converger) applyObjects(ctx context.Context, instance *v1alpha1.RedisInstance, objects []*unstructured.Unstructured) error {
 	owned := make([]apply.Reference, len(instance.Status.Inventory))
 	for i, entry := range instance.Status.Inventory {
 		owned[i] = apply.Reference(entry)
 	}
-	if err := c.applier.Apply(ctx, objects, owned...); err != nil {
+	others := slices.DeleteFunc(slices.Clone(objects), func(object *unstructured.Unstructured) bool {
+		return object.GetKind() == foreignapi.CertificateGVK.Kind
+	})
+	if err := c.applier.Apply(ctx, others, owned...); err != nil {
 		return refuseInUse(instance, err)
 	}
 	inventory := make([]v1alpha1.InventoryEntry, len(objects))

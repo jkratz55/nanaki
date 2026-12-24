@@ -32,8 +32,8 @@ const (
 	// The Portal cuts off whoever sends pings more often than every 15 seconds.
 	pingInterval = 30 * time.Second
 	pingTimeout  = 10 * time.Second
-	// uncertainty is how long before the end of a session was noticed messages may have been
-	// lost.
+	// uncertainty is how long before a heartbeat something may have happened that was sent only
+	// after it.
 	uncertainty = time.Minute
 )
 
@@ -82,8 +82,9 @@ type Client struct {
 	metrics     clientMetrics
 	logger      *zap.Logger
 	dialOptions []grpc.DialOption // more of them, for tests
-	// lost is when the last session ended. Only Run uses it.
-	lost time.Time
+	// confirmed is when the Agent sent the last heartbeat that the Portal has answered. It
+	// answers in order, so it has everything that was sent before. Only Run uses this.
+	confirmed time.Time
 }
 
 // NewClient returns a Client that introduces itself with hello, to which it adds the
@@ -149,9 +150,11 @@ func (c *Client) connect(ctx context.Context) (lasted time.Duration, err error) 
 	c.metrics.connected.Set(1)
 	defer c.metrics.connected.Set(0)
 	started := time.Now()
-	err = s.run(ctx, welcome.GetHeartbeatInterval().AsDuration(), c.lost.Add(-uncertainty))
-	c.lost = time.Now()
-	return c.lost.Sub(started), err
+	err = s.run(ctx, welcome.GetHeartbeatInterval().AsDuration(), c.confirmed.Add(-uncertainty))
+	if s.confirmed.After(c.confirmed) { // Otherwise what was uncertain before still is.
+		c.confirmed = s.confirmed
+	}
+	return time.Since(started), err
 }
 
 // dial connects to the Portal and opens a stream, which lasts until ctx ends. Files are

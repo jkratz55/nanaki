@@ -378,7 +378,7 @@ func testWaits(t *testing.T, f *fixture) {
 	r.request(t, "r1")
 	instance := &v1alpha1.RedisInstance{}
 	key := client.ObjectKey{Namespace: "default", Name: "busy"}
-	for _, condition := range []string{v1alpha1.ConditionReady, v1alpha1.ConditionRolloutComplete} {
+	for _, condition := range []string{v1alpha1.ConditionAvailable, v1alpha1.ConditionVolumesReady, v1alpha1.ConditionRolloutComplete} {
 		for _, status := range []metav1.ConditionStatus{metav1.ConditionFalse, metav1.ConditionTrue} {
 			require.NoError(t, f.kube.Get(t.Context(), key, instance))
 			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{Type: condition, Status: status, Reason: "Test"})
@@ -395,6 +395,12 @@ func testWaits(t *testing.T, f *fixture) {
 	require.NoError(t, f.kube.Update(t.Context(), instance))
 	r.assertWaiting(t) // The change has not been observed.
 	instance.Status.ObservedGeneration = instance.Generation
+	// These may stay like this for good, and have nothing to do with the password.
+	for name, reason := range map[string]string{
+		v1alpha1.ConditionVolumesReady: "ExpansionNotSupported", v1alpha1.ConditionCertificateReady: "Failed", v1alpha1.ConditionReady: "Failed",
+	} {
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{Type: name, Status: metav1.ConditionFalse, Reason: reason})
+	}
 	require.NoError(t, f.kube.Status().Update(t.Context(), instance))
 	credential, _ := r.step(t)
 	assert.Equal(t, []int64{2, 2, 1}, versions(credential))

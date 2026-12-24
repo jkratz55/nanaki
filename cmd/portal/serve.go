@@ -142,7 +142,7 @@ func run(
 		instances.NewCensus(store, settings.Dragonfly, registry).Job(),
 		metrics.NewPartitionJob(store, settings.Retention.Metrics, clock.System{}, logger),
 		fleet.workerJob(settings, replicaID, store, registry, logger),
-		jobs.Job{Name: indexerJob, Every: settings.GitOps.PollInterval, Singleton: true, Run: fleet.indexer(settings, store, registry, logger).Run})...)
+		jobs.Job{Name: indexerJob, Every: settings.GitOps.PollInterval, Singleton: true, Limit: gitLimit, Run: fleet.indexer(settings, store, registry, logger).Run})...)
 	if err != nil {
 		return err
 	}

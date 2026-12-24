@@ -58,7 +58,7 @@ release.
 | `charts/` | Helm charts (so far only the CRD templates) |
 | `tools/` | Developer tools: `filelint`, `lintcheck`, `crdwrap`, `vendor-chart` and `devsync` |
 | `build/` | Dockerfiles |
-| `deploy/` | Development services and their configuration |
+| `deploy/` | Development services and their configuration, examples for Argo CD, and alerts for Prometheus |
 | `test/` | Fixtures, and tests of several components together |
 
 SPEC §4.1 shows the complete planned tree.
@@ -71,12 +71,12 @@ You need Go 1.27.5, Node.js 26, Docker, Git and `make`. Other tools are installe
 ```bash
 make help      # list the targets
 make generate  # after changing api/, proto/ or the SQL in internal/portal/db
-make -j4 lint  # style, structure, import rules, protocol compatibility
+make -j4 lint  # style, structure, import rules, protocol compatibility, alerts
 make test      # unit and integration tests
 make test-e2e  # everything together, in a cluster of its own
 make vulncheck # known vulnerabilities in the dependencies
 make build     # all four binaries, into bin/
-make docker    # container images
+make docker    # container images, for this machine
 ```
 
 Tests that need a Kubernetes API server download one into `bin/envtest` the first

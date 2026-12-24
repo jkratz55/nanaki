@@ -2,12 +2,16 @@ package redisinstance
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
 	"github.com/jkratz55/nanaki/internal/foreignapi"
@@ -26,6 +30,7 @@ func TestCertifier(t *testing.T) {
 	t.Run("removes everything when TLS is turned off", func(t *testing.T) { testTurnsOff(t, f) })
 	t.Run("gives up a certificate that was never issued", func(t *testing.T) { testTurnsOffWhileWaiting(t, f) })
 	t.Run("deletes the keys with the instance", func(t *testing.T) { testDeletesKeys(t, f) })
+	t.Run("goes on while cert-manager cannot be reached", func(t *testing.T) { testWebhookDown(t, f) })
 	t.Run("needs cert-manager", func(t *testing.T) { testNeedsCertManager(t, f) }) // must be last
 }
 
@@ -133,6 +138,61 @@ func testDeletesKeys(t *testing.T, f *fixture) {
 	f.reconcile(t, "deleted")
 	assert.False(t, f.exists(t, &v1alpha1.RedisInstance{}, "deleted"))
 	f.assertNoCertificate(t, "deleted")
+}
+
+// If cert-manager's webhook does not answer, the API server refuses every change of a
+// Certificate, also one that changes nothing.
+func testWebhookDown(t *testing.T, f *fixture) {
+	const name = "webhook-down"
+	f.create(t, name, redistest.WithTLS)
+	f.reconcile(t, name)
+	_, err := f.credential.Reconcile(t.Context(), request(name))
+	require.NoError(t, err)
+	f.reconcile(t, name)
+	f.issue(t, name, "first", condition("Ready", "True", ""))
+	instance, _ := f.reconcile(t, name)
+	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionTrue, "Applied")
+	f.drainEvents()
+
+	fail, none := admissionv1.Fail, admissionv1.SideEffectClassNone
+	webhook := &admissionv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "cert-manager-webhook"},
+		Webhooks: []admissionv1.ValidatingWebhook{{
+			Name: "webhook.cert-manager.io", FailurePolicy: &fail, SideEffects: &none, AdmissionReviewVersions: []string{"v1"},
+			ClientConfig: admissionv1.WebhookClientConfig{URL: new("https://127.0.0.1:1/validate")},
+			Rules: []admissionv1.RuleWithOperations{{
+				Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
+				Rule:       admissionv1.Rule{APIGroups: []string{"cert-manager.io"}, APIVersions: []string{"v1"}, Resources: []string{"*/*"}},
+			}},
+		}},
+	}
+	require.NoError(t, f.kube.Create(t.Context(), webhook))
+	defer func() { require.NoError(t, f.kube.Delete(t.Context(), webhook)) }()
+	require.Eventually(t, func() bool { // The API server needs a moment to know it.
+		certificate := foreignapi.NewCertificate()
+		require.True(t, f.exists(t, certificate, naming.Certificate(name)))
+		certificate.SetAnnotations(map[string]string{"example.com/try": "x"})
+		return f.kube.Update(t.Context(), certificate, client.DryRunAll) != nil
+	}, 30*time.Second, 100*time.Millisecond)
+
+	metav1.SetMetaDataAnnotation(&instance.ObjectMeta, naming.AnnotationRestartRequestedAt, "2026-12-21T15:30:00Z")
+	require.NoError(t, f.kube.Update(t.Context(), instance))
+	for range 2 {
+		instance, _ = f.reconcile(t, name)
+		reconciled := meta.FindStatusCondition(instance.Status.Conditions, v1alpha1.ConditionReconciled)
+		assert.Equal(t, metav1.ConditionTrue, reconciled.Status)
+		assert.Contains(t, reconciled.Message, "the Certificate could not be updated: ")
+	}
+	events := f.drainEvents()
+	require.Len(t, events, 1, "reported once")
+	assert.Contains(t, events[0], "CertificateNotApplied")
+	statefulSet := &appsv1.StatefulSet{}
+	require.True(t, f.exists(t, statefulSet, naming.RedisStatefulSet(name)))
+	assert.Equal(t, "2026-12-21T15:30:00Z", statefulSet.Spec.Template.Annotations[naming.AnnotationRestartedAt])
+	assert.True(t, f.exists(t, foreignapi.NewCertificate(), naming.Certificate(name)), "it is not pruned either")
+	assert.Contains(t, instance.Status.Inventory, v1alpha1.InventoryEntry{
+		Group: foreignapi.CertificateGVK.Group, Kind: foreignapi.CertificateGVK.Kind, Name: naming.Certificate(name),
+	})
 }
 
 func testNeedsCertManager(t *testing.T, f *fixture) {

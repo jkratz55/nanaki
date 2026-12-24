@@ -158,7 +158,7 @@ func (p *plan) warnings() []Warning {
 
 // preview describes the plan. All that is wrong with it is attached to a field, so that a
 // form can show it.
-func (p *plan) preview(isEdited bool) Preview {
+func (p *plan) preview(isEdited, isRenderedAgain bool) Preview {
 	preview := Preview{Fields: p.fields, Warnings: p.warnings(), Consequences: []Consequence{}}
 	if p.isNameTaken {
 		preview.Fields = append(preview.Fields, instancespec.FieldError{
@@ -175,6 +175,12 @@ func (p *plan) preview(isEdited bool) Preview {
 	}
 	if p.before != nil {
 		preview.Consequences = consequences(*p.before, p.spec, isEdited)
+		if isRenderedAgain {
+			preview.Consequences = append(preview.Consequences, Consequence{
+				Code:    "settings_applied",
+				Message: "The current settings of the environment will be applied. Depending on what has changed in them, pods are replaced.",
+			})
+		}
 	}
 	return preview
 }

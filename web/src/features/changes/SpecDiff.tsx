@@ -26,8 +26,8 @@ export function SpecDiff({ change: { type, diff, instance } }: SpecDiffProps) {
   if (diff.length === 0) {
     return (
       <Typography variant="body2" color="textSecondary">
-        The configuration stays the same. What was edited in the fleet repository by hand is
-        overwritten.
+        The configuration stays the same. The manifests are written anew: with the current settings
+        of the environment, and without what was edited in the fleet repository by hand.
       </Typography>
     );
   }

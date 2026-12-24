@@ -53,6 +53,7 @@ type session struct {
 	end       context.CancelCauseFunc // ends the stream, and with it both goroutines
 	resync    chan struct{}           // holds one request for a snapshot
 	sequence  uint64
+	confirmed time.Time // of the last heartbeat that the Portal has answered; the receiver sets it
 }
 
 // open introduces the Agent and returns the Portal's welcome.
@@ -109,6 +110,7 @@ func (s *session) receive(ctx context.Context, alive func()) error {
 		alive()
 		switch body := message.GetBody().(type) {
 		case *agentpb.PortalMessage_HeartbeatAck:
+			s.confirmed = body.HeartbeatAck.GetSentAt().AsTime()
 		case *agentpb.PortalMessage_Goodbye:
 			return &goodbyeError{body.Goodbye.GetReason(), body.Goodbye.GetMessage()}
 		case *agentpb.PortalMessage_ResyncRequest:

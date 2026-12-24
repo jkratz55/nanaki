@@ -30,12 +30,12 @@ export function ConfigKeyDialog({ configKey, isOpen, onClose }: ConfigKeyDialogP
       schema={schema}
       initial={initial}
       isEdit={isEdit}
-      send={(values) => {
+      send={(values, begun) => {
         const request = toConfigKeyRequest(values);
         return isEdit
           ? updateConfigKey({
               path: { id: configKey.id },
-              body: changedFields(toConfigKeyRequest(initial), request),
+              body: changedFields(toConfigKeyRequest(begun), request),
             })
           : createConfigKey({ body: request });
       }}

@@ -1,10 +1,13 @@
 package inventory
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -43,9 +46,11 @@ type certificateReloader struct {
 	source     objectReader
 	kubernetes client.Client // asks the API server and not a cache
 	reload     func(ctx context.Context, address string) error
-	wake       <-chan struct{} // has an entry when something in the cluster has changed
-	known      map[types.NamespacedName]certificateCheck
-	logger     *zap.Logger
+	// present returns the certificate that a server shows to its clients, encoded in DER.
+	present func(ctx context.Context, address string) ([]byte, error)
+	wake    <-chan struct{} // has an entry when something in the cluster has changed
+	known   map[types.NamespacedName]certificateCheck
+	logger  *zap.Logger
 }
 
 // certificateCheck is what is remembered about the certificate of an instance.
@@ -59,7 +64,7 @@ type certificateCheck struct {
 
 func newCertificateReloader(source objectReader, kubernetes client.Client, wake <-chan struct{}, logger *zap.Logger) *certificateReloader {
 	return &certificateReloader{
-		source: source, kubernetes: kubernetes, reload: reloadCertificate, wake: wake,
+		source: source, kubernetes: kubernetes, reload: reloadCertificate, present: presentedCertificate, wake: wake,
 		known: map[types.NamespacedName]certificateCheck{}, logger: logger,
 	}
 }
@@ -71,6 +76,20 @@ func reloadCertificate(ctx context.Context, address string) error {
 	}
 	defer func() { _ = server.Close() }() // The command has succeeded or not.
 	return dragonfly.ReloadCertificate(ctx, server)
+}
+
+// presentedCertificate connects as a client does. Whether the certificate is to be trusted does
+// not matter here, only which one it is.
+func presentedCertificate(ctx context.Context, address string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, reloadTimeout)
+	defer cancel()
+	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // See above. Nothing is sent.
+	connection, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("ask for the certificate: %w", err)
+	}
+	defer func() { _ = connection.Close() }()                                    // The handshake was all.
+	return connection.(*tls.Conn).ConnectionState().PeerCertificates[0].Raw, nil //nolint:forcetypeassert // Documented by tls.Dialer.
 }
 
 // run checks certificates until the context is over.
@@ -138,7 +157,7 @@ func (r *certificateReloader) checkOne(
 ) certificateCheck {
 	logger := r.logger.With(logging.Instance(resource.Namespace, resource.Name))
 	last.next = now.Add(certificateInterval)
-	hash, err := r.readHash(ctx, types.NamespacedName{Namespace: resource.Namespace, Name: resource.Spec.TLSSecretRef.Name})
+	hash, certificate, err := r.readCertificate(ctx, types.NamespacedName{Namespace: resource.Namespace, Name: resource.Spec.TLSSecretRef.Name})
 	if err != nil {
 		logger.Warn("cannot read the certificate of an instance", zap.Error(err))
 		return last
@@ -154,7 +173,7 @@ func (r *certificateReloader) checkOne(
 		last.next = ready
 		return last
 	}
-	if err := r.reloadAll(ctx, resource, found); err != nil {
+	if err := r.reloadAll(ctx, resource, found, certificate); err != nil {
 		logger.Warn("not every pod has read the renewed certificate", zap.Error(err), zap.Duration("retry_in_seconds", certificateInterval))
 		return last
 	}
@@ -167,21 +186,25 @@ func (r *certificateReloader) checkOne(
 	return last
 }
 
-func (r *certificateReloader) readHash(ctx context.Context, name types.NamespacedName) (string, error) {
+// readCertificate returns the certificate in a Secret, encoded in DER, and the hash of the file.
+func (r *certificateReloader) readCertificate(ctx context.Context, name types.NamespacedName) (hash string, certificate []byte, err error) {
 	found := &corev1.Secret{}
 	if err := r.kubernetes.Get(ctx, name, found); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	certificate := found.Data[corev1.TLSCertKey]
-	if len(certificate) == 0 {
-		return "", fmt.Errorf("the Secret %s has no %s", name, corev1.TLSCertKey)
+	file := found.Data[corev1.TLSCertKey]
+	block, _ := pem.Decode(file)
+	if block == nil {
+		return "", nil, fmt.Errorf("the Secret %s has no certificate in %s", name, corev1.TLSCertKey)
 	}
-	hash := sha256.Sum256(certificate)
-	return hex.EncodeToString(hash[:]), nil
+	sum := sha256.Sum256(file)
+	return hex.EncodeToString(sum[:]), block.Bytes, nil
 }
 
-// reloadAll makes every pod read its certificate again. The error names those that did not.
-func (r *certificateReloader) reloadAll(ctx context.Context, resource *foreignapi.Dragonfly, found *objects) error {
+// reloadAll makes every pod read its certificate again, and looks whether it presents the
+// right one then: the kubelet may not have brought the new files to the pod yet. The error
+// names the pods that do not.
+func (r *certificateReloader) reloadAll(ctx context.Context, resource *foreignapi.Dragonfly, found *objects, certificate []byte) error {
 	var failures []error
 	labels := map[string]string{labelApp: resource.Name, labelAppName: appNameDragonfly}
 	for _, pod := range found.podsWhere(resource.Namespace, hasLabels(labels)) {
@@ -189,11 +212,22 @@ func (r *certificateReloader) reloadAll(ctx context.Context, resource *foreignap
 		if pod.Status.PodIP == "" || !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if err := r.reload(ctx, net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(naming.PortDragonflyAdmin))); err != nil {
+		if err := r.reloadOne(ctx, pod.Status.PodIP, certificate); err != nil {
 			failures = append(failures, fmt.Errorf("pod %s: %w", pod.Name, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (r *certificateReloader) reloadOne(ctx context.Context, ip string, certificate []byte) error {
+	if err := r.reload(ctx, net.JoinHostPort(ip, strconv.Itoa(naming.PortDragonflyAdmin))); err != nil {
+		return err
+	}
+	presented, err := r.present(ctx, net.JoinHostPort(ip, strconv.Itoa(naming.PortPrimary)))
+	if err == nil && !bytes.Equal(presented, certificate) {
+		err = errors.New("it still presents another certificate")
+	}
+	return err
 }
 
 // mark records which certificate all pods use. The operator does not replace pods for that.

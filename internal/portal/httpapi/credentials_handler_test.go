@@ -134,7 +134,7 @@ func TestCredentialsHandler_RevealInstanceCredentials_Refuses(t *testing.T) {
 		assert.Equal(t, "because", refusal.Message)
 		assert.Equal(t, test.agentCode, orZero(refusal.AgentErrorCode))
 	}
-	assert.Equal(t, []string{"error", "error", "error", "error"}, r.outcomes(t, "credentials.reveal"))
+	assert.Equal(t, []string{"denied", "error", "error", "error", "error"}, r.outcomes(t, "credentials.reveal"))
 	assert.Empty(t, r.query(t, `SELECT id::text FROM audit_log WHERE details ? 'pending'`), "it is known how each of them ended")
 }
 

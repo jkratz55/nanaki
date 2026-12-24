@@ -63,7 +63,7 @@ func login(ctx context.Context, a *app, server string) error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(store.SaveCredentials(chosen.Name, credentials), store.SaveConfig(config.With(chosen))); err != nil {
+	if err := errors.Join(store.SaveCredentials(ctx, chosen.Name, credentials), store.SaveConfig(config.With(chosen))); err != nil {
 		return err
 	}
 	a.note("Signed in to %s as %s.", chosen.Server, me.Value.User.Email)

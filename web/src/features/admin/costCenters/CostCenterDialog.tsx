@@ -52,9 +52,9 @@ export function CostCenterDialog({ costCenter, isOpen, onClose }: CostCenterDial
       schema={schema}
       initial={initial}
       isEdit={isEdit}
-      send={(values) =>
+      send={(values, before) =>
         isEdit
-          ? updateCostCenter({ path: { id: costCenter.id }, body: changedFields(initial, values) })
+          ? updateCostCenter({ path: { id: costCenter.id }, body: changedFields(before, values) })
           : createCostCenter({ body: values })
       }
       onSaved={({ code }) => {

@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
@@ -26,10 +26,12 @@ interface FormDialogProps<Values extends FieldValues, Result> {
   /** Whether it changes something, which is pointless as long as everything is as before. */
   isEdit?: boolean;
   /**
-   * Sends the request. Gets the values without spaces around them. The query client remembers
-   * the result, so it must not contain a secret.
+   * Sends the request. Gets the values without spaces around them, and what the form began with.
+   * An edit has to compare with that and not with what is there now: otherwise it would undo what
+   * somebody else has changed while the dialog was open. The query client remembers the result,
+   * so it must not contain a secret.
    */
-  send: (values: Values) => Promise<Result>;
+  send: (values: Values, before: Values) => Promise<Result>;
   /** Called before the dialog closes. */
   onSaved?: (result: Result) => void;
   onClose: () => void;
@@ -64,9 +66,10 @@ function Content<Values extends FieldValues, Result>({
   onClose,
   children,
 }: Omit<FormDialogProps<Values, Result>, 'isOpen' | 'title'>) {
-  const { form, values } = useValues(schema, initial);
+  const [before] = useState(initial);
+  const { form, values } = useValues(schema, before);
   const submission = useSubmission(trimStrings(values), {
-    send,
+    send: (request) => send(request, before),
     onSuccess: (result) => {
       onSaved?.(result);
       onClose();

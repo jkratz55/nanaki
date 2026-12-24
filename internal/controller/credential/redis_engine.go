@@ -8,9 +8,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jkratz55/nanaki/api/v1alpha1"
+	"github.com/jkratz55/nanaki/internal/controller/volume"
 	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/secret"
 )
@@ -25,7 +27,9 @@ type redisEngine struct {
 func (e *redisEngine) hasGracePeriod() bool { return true }
 
 // blocker waits for the instance to be at rest. A rotation ends by replacing the
-// pods, which must not get mixed up with an upgrade.
+// pods, which must not get mixed up with an upgrade or with volumes that grow. Whatever
+// else is wrong does not matter: a volume that cannot grow, or a certificate that cannot be
+// renewed, may stay like that for good.
 func (e *redisEngine) blocker(ctx context.Context, credential *v1alpha1.InstanceCredential) (string, error) {
 	instance, err := e.instance(ctx, credential)
 	if apierrors.IsNotFound(err) {
@@ -42,8 +46,12 @@ func (e *redisEngine) blocker(ctx context.Context, credential *v1alpha1.Instance
 		return "the last change of the instance has not been applied yet", nil
 	case !meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionRolloutComplete):
 		return "the instance's pods are being replaced", nil
-	case !meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionReady):
-		return "the instance is not ready", nil
+	case !meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionAvailable):
+		return "the instance has no master or no HAProxy", nil
+	}
+	volumes := meta.FindStatusCondition(conditions, v1alpha1.ConditionVolumesReady)
+	if volumes == nil || volumes.Status != metav1.ConditionTrue && volumes.Reason != volume.ReasonNotSupported && volumes.Reason != volume.ReasonRefused {
+		return "the instance's volumes are not ready", nil
 	}
 	return "", nil
 }

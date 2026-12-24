@@ -103,6 +103,23 @@ func TestProposal_Run_ManualEdits(t *testing.T) {
 	assert.False(t, f.instance(t, id).ManifestDrift)
 }
 
+func TestProposal_Run_RenderAgain(t *testing.T) {
+	f := newFixture(t)
+	id := f.provision(t)
+	require.NotContains(t, f.host.file(redisFile), "observability")
+	dbtest.Execute(t, f.store,
+		`UPDATE environments SET settings = jsonb_set(settings, '{networkPolicy,monitoringNamespaces}', '["observability"]')`)
+	submission := f.submit(t, func(tx *db.Tx) (instances.Submission, error) {
+		row := f.instance(t, id)
+		etag, err := instances.ETag(*row.DesiredSpec)
+		require.NoError(t, err)
+		return f.provisioner.Update(t.Context(), tx, f.member, row, etag, instances.Change{RenderAgain: true})
+	})
+	f.run(t)
+	assert.Equal(t, "merged", f.change(t, submission).Status)
+	assert.Contains(t, f.host.file(redisFile), "observability")
+}
+
 // Otherwise people would have to confirm after every update of Nanaki that their edits are
 // to be overwritten, although there are none.
 func TestProposal_Run_FileOfAnotherRelease(t *testing.T) {

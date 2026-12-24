@@ -167,7 +167,7 @@ func (s *Stack) SignIn(ctx context.Context, email, password string) (*User, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := store.SaveCredentials(email, credentials); err != nil {
+	if err := store.SaveCredentials(ctx, email, credentials); err != nil {
 		return nil, err
 	}
 	tokens := session.NewSource(store, email, httpClient)

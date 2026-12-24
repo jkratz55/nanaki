@@ -130,7 +130,7 @@ func (f *fixture) runRedis(t *testing.T, name string) *rotation {
 	instance := redistest.NewInstance(func(i *v1alpha1.RedisInstance) { i.Namespace, i.Name, i.UID = "default", name, "" })
 	require.NoError(t, f.kube.Create(t.Context(), instance))
 	instance.Status.ObservedGeneration = instance.Generation
-	for _, condition := range []string{v1alpha1.ConditionReady, v1alpha1.ConditionRolloutComplete} {
+	for _, condition := range []string{v1alpha1.ConditionAvailable, v1alpha1.ConditionVolumesReady, v1alpha1.ConditionRolloutComplete} {
 		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{Type: condition, Status: metav1.ConditionTrue, Reason: "Test"})
 	}
 	require.NoError(t, f.kube.Status().Update(t.Context(), instance))

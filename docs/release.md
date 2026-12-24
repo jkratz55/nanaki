@@ -11,6 +11,8 @@ into the release notes or a ticket, and write down the date and the result next 
 - [ ] Migrations in `internal/portal/db/migrations` since the last release work while the last version is
       still running: new columns are nullable or have a default, and nothing is dropped that it reads.
 - [ ] CRDs have only been extended: `git diff <last tag> -- api/crds`.
+- [ ] `make release-protocol`, and what it changes in `proto/released.binpb` is committed. Later versions are
+      compared with it, so that Agents of this one can still talk to them.
 - [ ] `git diff <last tag> --stat -- internal/controller/chart` shows whether the embedded Redis chart has
       changed. If so, the release notes say that **every managed Redis instance is rolled**.
 
@@ -58,8 +60,12 @@ changed since they were last tried, and before the very first release.
 
 - [ ] The release notes name new settings, changed defaults, a changed Redis chart, and anything to do
       by hand.
-- [ ] Tag the commit, then build and push images and charts with this version
-      ([installation](install.md#1-images-and-charts)).
+- [ ] Push the tag. On GitHub, the workflow *Release* then builds and pushes images and charts and prepares a
+      release with the CLI, whose text is still missing. Elsewhere, do it
+      [by hand](install.md#1-images-and-charts).
+- [ ] The images are there for amd64 and arm64: `docker buildx imagetools inspect <image>`.
+- [ ] `nanaki login` and `nanaki instance list` work with the published program on macOS, Linux and Windows.
+      The tests run only on the machine of whoever starts them.
 - [ ] `helm install` from the registry works in an empty cluster.
 - [ ] The alerts in the [runbooks](runbooks.md#alerts) are installed, and one of them has been seen to fire:
       stop an Agent for five minutes.

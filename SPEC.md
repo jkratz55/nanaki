@@ -610,12 +610,15 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 |---|---|
 | `make generate` | `controller-gen` (deepcopy, and raw CRDs into `api/crds/`), then `tools/crdwrap` (wraps each CRD into `charts/nanaki-cluster/templates/crds/`, §19.3), `buf generate`, `sqlc generate`, oapi-codegen (server and CLI client), and `@hey-api/openapi-ts` for the web client. |
 | `make verify-generate` | Runs `generate` and fails if the working tree changed. Used in CI. |
-| `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `helm lint --strict` of both charts with the values in their `ci/`, `buf lint`, `buf breaking` against `main`, web `eslint` and `tsc --noEmit`. |
+| `make lint` | Independent stages, so `make -j4 lint` is much faster: `golangci-lint run`, `go run ./tools/filelint ./...`, `go run ./tools/lintcheck` (§4.3), `helm lint --strict` of both charts with the values in their `ci/`, `buf lint`, `buf breaking` against the protocol of the last release (`proto/released.binpb`; there is no way to skip it), `promtool` for the alerts and their tests (§18.5), web `eslint` and `tsc --noEmit`. |
 | `make test` | Two independent stages, so `make -j2 test` is faster: `go test ./... -race` (unit + envtest + testcontainers), web `vitest run`. |
-| `make test-e2e` | End-to-end suites in a kind cluster (§20.4). Starts their stack with `make e2e-up`, and leaves it running for the next time. |
+| `make test-e2e` | End-to-end suites in a kind cluster (§20.4). Starts their stack with `make e2e-up`, builds the Portal's image for one of them, and leaves the stack running for the next time. |
 | `make e2e-up` / `make e2e-down` | The stack of the end-to-end tests. `e2e-down` deletes it with all of its data. |
 | `make test-ui-e2e` | Playwright browser suite (§15.11) in the installed Google Chrome, against the stack of `make e2e-up`. It starts `tools/devsync` and a Portal with the web application built in. `npm --prefix web run test:e2e` runs the same suite against a development stack that is running already (§19.6), and starts the web application's development server itself; `NANAKI_URL` names another address. |
 | `make package-charts VERSION=v1.2.3` | Packages both Helm charts for a release into `bin/charts` |
+| `make package-cli VERSION=v1.2.3` | Builds the CLI for macOS, Linux and Windows, each for amd64 and arm64, as archives with `SHA256SUMS` in `bin/cli/v1.2.3` |
+| `make publish-images VERSION=v1.2.3 IMAGE_REPOSITORY=…` | Builds the three images for amd64 and arm64 and pushes them (§19.1) |
+| `make release-protocol` | Notes the present protocol of the Agents as the released one. Part of every release, and only then: what has not been released may still change |
 | `make build` | Builds the web bundle into `web/dist`, then four Go binaries into `bin/`: `nanaki-portal`, `nanaki-controller`, `nanaki-agent` and `nanaki` (the CLI). The Portal is built with `-tags embedweb` so that it embeds the bundle (§13.15). |
 | `make docker` | Builds images `nanaki-portal`, `nanaki-controller`, `nanaki-agent` (multi-stage, distroless, non-root). The Portal image embeds `web/dist`. |
 | `make vendor-chart` | Fetches and verifies the pinned redis-ha chart (§8.3). |
@@ -624,7 +627,9 @@ Specified in §15.2. In short: TypeScript `strict`, one component per file named
 
 ### 4.6 Continuous integration
 
-A pipeline definition is out of scope for the code, but the repository **MUST** be buildable and testable with only: Go, Node, Docker, Git, `make`. (`make dev-up` and `make test-e2e` also need `kubectl` and `openssl`, and `make test-ui-e2e` Google Chrome.) CI runs `make verify-generate lint test build` on every PR, and `make test-e2e` followed by `make test-ui-e2e` on merge to `main`.
+The repository **MUST** be buildable and testable with only: Go, Node, Docker, Git, `make`. (`make dev-up` and `make test-e2e` also need `kubectl` and `openssl`, and `make test-ui-e2e` Google Chrome.) CI runs `make verify-generate lint test build` on every PR, and `make test-e2e` followed by `make test-ui-e2e` on merge to `main`.
+
+The pipelines are for GitHub Actions, because the module path and the default images name GitHub. `.github/workflows/ci.yaml` does the above; `release.yaml` publishes images, charts and the CLI when a version tag is pushed (§19.7). Every step is a target of the Makefile, so another CI system needs only a list of the same targets. Actions are pinned to a commit.
 
 ---
 
@@ -644,6 +649,7 @@ Versions were verified against upstream registries on 2026-12-21. Implementers *
 | golangci-lint | 2.16.0 | Config file needs `version: "2"`. |
 | oapi-codegen | 2.9.0 | Installed with `go get -tool`. Two settings are required: `name-normalizer: ToCamelCaseWithInitialisms` (`ID`, not `Id`) and `always-prefix-enum-values: true` (otherwise the value `engine` clashes with the type `Engine`). |
 | kind | 0.33.0 | Local and e2e clusters. |
+| promtool | 0.317.0 | Tests the alerts. It is the version of the Go module of Prometheus 3.317. |
 
 ### 5.2 Go modules
 
@@ -665,6 +671,7 @@ Versions were verified against upstream registries on 2026-12-21. Implementers *
 | Git | `github.com/go-git/go-git/v5` | v5.19.5 | v6 is still beta; do not use it. |
 | OIDC | `github.com/coreos/go-oidc/v3` | v3.22.0 | |
 | OAuth2 | `golang.org/x/oauth2` | v0.38.0 | |
+| File lock | `github.com/gofrs/flock` | v0.13.2 | Of the CLI, for its credentials (§16.1). |
 | Crypto | `golang.org/x/crypto` | latest | `nacl/box` for D-27. |
 | Rate limiting | `golang.org/x/time` | latest | Client-side limiter for Bitbucket calls. |
 | Analysis | `golang.org/x/tools` | latest | `go/analysis` framework for `tools/filelint`. |
@@ -1145,6 +1152,8 @@ Diagnostic kinds and engine support:
 | `ping` | `PING` on every pod, with round-trip time | ✓ | ✓ |
 | `events` | Kubernetes events for the instance's workloads and pods, newest first, last 60 minutes, at most 200 | ✓ | ✓ |
 | `logs` | Tail of one container's log. Params: `pod` (required; any engine or proxy pod of the instance), `container` (default by pod: `redis` for a Redis engine pod, `dragonfly` for a Dragonfly pod, `haproxy` for a proxy pod; any other container of that pod, such as `sentinel`, `split-brain-fix` or the exporter, may be named), `tailLines` (1 to 1000, default 200), `previous` (bool) | ✓ | ✓ |
+
+At most five diagnostics per instance may be unfinished at the same time; another one is refused with `409 operation_in_progress`. Otherwise one person could occupy the Agent for a whole cluster.
 
 An unsupported combination is rejected by the Portal with `422 diagnostic_not_supported` before any command is dispatched. The support matrix lives in one place, `internal/engine/capabilities.go`, and is exposed by the API (`GET /capabilities`, §14.2) so the UI can hide unsupported tabs.
 
@@ -1805,11 +1814,11 @@ Each step either completes, or records a condition and returns (with or without 
 | 6 | **Stale-volume guard**, on first reconcile only (no StatefulSet exists, `status.inventory` is empty, `status.firstReadyAt` is unset): if a PVC named `data-<name>-server-<i>` already exists and is older than this `RedisInstance`, stop. It belongs to an earlier instance of the same name whose clean-up did not finish, and starting pods would silently attach that instance's data, possibly another team's. | `VolumesReady=False/StaleVolumesFound`, phase `Failed`, warning event naming the PVCs. After an admin removes them the next reconcile proceeds. |
 | 6a | **Name guard.** If `StatefulSet/<name>-server` exists and this `RedisInstance` does not control it, stop before anything is scaled, grown or applied. Every later apply has the same guard for each object (§8.6.1). A redis-ha release of the same name has exactly these objects: taking them over would replace the configuration and password of a server in use, and deleting the instance would then destroy the release's data. | `Reconciled=False/NameInUse`, phase `Failed`, warning event naming the object. If the owner is an earlier `RedisInstance` of the same name, Kubernetes is still deleting its objects: `WaitingForCleanUp`, not a failure. |
 | 7 | Ensure the child `InstanceCredential` named like the instance (owner reference, `engine: redis`, `instanceName`, `keyVault` copied from `spec.credentials.keyVault`). | Wait for `SecretReady=True`: `Reconciled=False/WaitingForCredentials`. The `Owns` watch re-triggers. |
-| 8 | **TLS prerequisites.** If `spec.tls` is set: build the `Certificate` (§8.10) and apply it now, ahead of everything else, so that issuance can start. Once its Secret exists, build the derived HAProxy PEM Secret. An instance that already serves TLS (its inventory lists `<name>-proxy-tls`) goes on with the certificate it has when the `Certificate` is not Ready: an issuer that is down must not block upgrades and password rotations. `CertificateReady` and `Ready` still report the problem. If the cert-manager CRD is absent: `CertificateReady=False/CertManagerNotInstalled`. | Until the first certificate has been issued: `Reconciled=False/WaitingForCertificate`. Never serve plain text instead. |
+| 8 | **TLS prerequisites.** If `spec.tls` is set: build the `Certificate` (§8.10) and apply it now, ahead of everything else, so that issuance can start. Once its Secret exists, build the derived HAProxy PEM Secret. An instance that already serves TLS (its inventory lists `<name>-proxy-tls`) goes on with the certificate it has when the `Certificate` is not Ready: an issuer that is down must not block upgrades and password rotations. The same goes for a `Certificate` that cannot be applied, for example because cert-manager's webhook does not answer: everything else is applied, the message of `Reconciled` names the error, and one warning event `CertificateNotApplied` is emitted. `CertificateReady` and `Ready` still report the problem. If the cert-manager CRD is absent: `CertificateReady=False/CertManagerNotInstalled`. | Until the first certificate has been issued: `Reconciled=False/WaitingForCertificate`. Never serve plain text instead. |
 | 9 | **Scale-down pre-step** (§8.7.6), when a pod with ordinal `≥ spec.replicas` exists. May perform one action and requeue. | Requeue after 5 s. |
 | 10 | **Volume expansion** (§8.8). Runs after step 9 so that a combined scale-down and resize never removes the StatefulSet while the master is on a pod about to be deleted. | `VolumesReady=False/<reason>` |
 | 11 | Build values (§8.5), render (§8.3.2), post-process (§8.6). The result is the complete desired object set: chart objects plus generated objects. | `Reconciled=False/RenderFailed`, phase `Failed`. |
-| 12 | Apply the object set and prune (§8.6.1). | `Reconciled=False/ApplyFailed`, requeue with backoff. |
+| 12 | Apply the object set and prune (§8.6.1). The `Certificate` was applied in step 8 and is not applied again, but it is in the inventory. | `Reconciled=False/ApplyFailed`, requeue with backoff. |
 | 13 | Run one step of the rollout manager (§8.7). | Requeue after 5 s while a rollout is in progress. |
 | 14 | **Scale-down clean-up** (§8.7.6): for each ordinal `i ≥ spec.replicas` that no longer has a pod, delete `Service/<name>-announce-<i>` and PVC `data-<name>-server-<i>`; then reset stale Sentinel membership. | |
 | 15 | **TLS leftovers.** If `spec.tls` is unset, delete the `Certificate`, `Secret/<name>-proxy-tls` and `Secret/<name>-tls` as far as they exist (§8.10). Runs directly after step 12. | |
@@ -1968,11 +1977,11 @@ Evaluated top to bottom; the first match is returned. "Outdated" means `Revision
 |---|---|---|
 | 0 | `ObservedGeneration < Generation`, or `UpdateRevision` is empty | `Wait{"statefulset controller has not observed the latest spec"}`. Without this rule, the reconcile that has just applied a new pod template still sees the previous `updateRevision`, finds no outdated pod, and would report the rollout complete before it began. |
 | 1 | No pod is outdated, and either no rollout is recorded, or the right number of pods exists and all are Ready and in sync | `None`. The second half keeps the rollout open until the last pod is back. |
-| 1a | Pods are missing, none is `Terminating`, and an outdated pod is not Ready, and either the instance was never ready, or that pod is not (and is not taken for) the master and has been unready for a minute | `DeletePod` that pod. With `OrderedReady` Kubernetes creates no further pods while an earlier one is not Ready, and with `OnDelete` it never replaces that one. Without this rule, correcting a wrong image or too little memory on a new or growing instance would have no effect. |
+| 1a | The number of pods is not the desired one (some are missing, or there are too many while the StatefulSet is scaled down), none is `Terminating`, and an outdated pod is not Ready, and either the instance was never ready, or that pod is not (and is not taken for) the master and has been unready for a minute | `DeletePod` that pod. With `OrderedReady` Kubernetes creates no further pods while an earlier one is not Ready, and with `OnDelete` it never replaces that one. Without this rule, correcting a wrong image or too little memory on a new or growing instance would have no effect. |
 | 2 | `len(Pods) != DesiredReplicas` (the StatefulSet is scaling, or a deleted pod has not been recreated yet) | `Wait{"waiting for pods"}`; becomes `Stall` once `Now - StepStartedAt > podReadyTimeout` |
 | 3 | `MastersReported > 1` | `Wait{"more than one pod reports itself as master"}`; becomes `Stall` after `failoverTimeout`. Nothing is deleted while the instance may be split-brained, because one of those pods may hold the only copy of recent writes. The chart's split-brain sidecar resolves the condition and the rollout then resumes. |
 | 4 | Any pod is `Terminating`, or any **up-to-date** pod is not Ready, or any up-to-date pod is not in sync (which includes one that does not answer) | `Wait{"pod <name> not ready"}`; becomes `Stall` once `Now - StepStartedAt > podReadyTimeout` |
-| 5 | An outdated pod is not Ready, is neither `Master` nor `Elected`, and does not itself report role `master` | `DeletePod` that pod. If several, those not in sync first, then the highest ordinal. It is already not serving, so replacing it is the lowest-risk action, and it is what recovers a pod stuck on a bad earlier revision. The master is excluded on purpose: a master that is only failing its readiness probe (a slow fork, probe jitter) is still accepting writes and must be handed over, not deleted. |
+| 5 | An outdated pod is not Ready, is neither `Master` nor `Elected`, and does not itself report role `master` | `DeletePod` that pod. If several, those not in sync first, then the highest ordinal. It is already not serving, so replacing it is the lowest-risk action, and it is what recovers a pod stuck on a bad earlier revision. If no Sentinel majority names a master and no pod reports itself as one, a pod whose container runs but does not say what it is counts as a possible master and is not deleted here. The master is excluded on purpose: a master that is only failing its readiness probe (a slow fork, probe jitter) is still accepting writes and must be handed over, not deleted. |
 | 6 | `Master == nil` | `Wait{"no sentinel majority"}`; becomes `Stall` after `failoverTimeout` |
 | 7 | At least one outdated pod is not the master | `DeletePod` one of them: those not in sync first, since they add no redundancy, then the highest ordinal |
 | 8 | Only the master is outdated, and at least one replica is Ready and in sync | `Failover` away from it. If the last attempt failed, `Stall` until `stallRetryInterval` has passed since: every attempt makes writing clients wait. |
@@ -2091,7 +2100,7 @@ The reconciler returns an explicit `RequeueAfter` whenever it is waiting on time
 
 **Trigger.** Annotation `nanaki.jkratz55.github.io/rotate-requested-at` on the `InstanceCredential` (value *R*) differs from annotation `rotation-request` on the Secret, and `status.rotation` is nil. If the Secret has no such annotation, because an administrator put a lost one back, `status.observedRotationRequest` takes its place.
 
-**Preconditions.** The `RedisInstance` exists, is not paused, and has `RolloutComplete=True` and `Ready=True`. While they do not hold, nothing is generated: `Applied=False/WaitingForInstance` explains why, and the reconciler requeues after 30 seconds. The request stays pending and is honoured once the instance is idle. This is what prevents a rotation from interleaving with an upgrade or resize rollout.
+**Preconditions.** The `RedisInstance` exists, is not paused, has observed its current generation, and has `RolloutComplete=True` and `Available=True`. Its volumes are not being changed: `VolumesReady` is True, or False only because the storage class cannot expand them. `Ready` is not asked for, because it also depends on things that have nothing to do with passwords, such as a failed renewal of the certificate, and a password that has leaked must be replaceable all the same. While they do not hold, nothing is generated: `Applied=False/WaitingForInstance` explains why, and the reconciler requeues after 30 seconds. The request stays pending and is honoured once the instance is idle. This is what prevents a rotation from interleaving with an upgrade or resize rollout.
 
 A request that arrives while `status.rotation` is set is likewise left pending (warning event `RotationAlreadyInProgress`, once per request value) and starts by itself when the current rotation completes.
 
@@ -2217,7 +2226,7 @@ This is what makes D-21 acceptable: application namespaces can reach only HAProx
 
 `RedisInstance` finalizer, in this order:
 
-1. Delete the StatefulSet and Deployment (foreground) and wait until no pod with `nanaki.jkratz55.github.io/instance=<name>` remains.
+1. Delete the StatefulSet and Deployment (foreground) and wait until no pod with `nanaki.jkratz55.github.io/instance=<name>` remains. If the StatefulSet is gone already but Redis pods are left (it was deleted with `--cascade=orphan`), nobody else would delete them, so the Controller does. While it waits for something, in this step or a later one, `Ready=False/Terminating` says for what.
 2. Delete all PVCs matching `data-<name>-server-*` and **wait until they are gone**, except those the stale-volume guard (§8.4 step 6) refuses: an instance that never had objects of its own does not delete volumes older than itself. The rule is evaluated here again and does not rely on the guard having run, since a paused or invalid instance never reaches it. Nor does it delete any volume if it was refused because of its name (§8.4 step 6a) and never had objects, or if there still is a `StatefulSet/<name>-server`, which then is not its own. Instance data is destroyed here; the Portal has already required typed confirmation and, in `approval` environments, an approval.
 3. Delete the child `InstanceCredential` and **wait until it is gone**. Its own finalizer removes the Key Vault secret first. The `RedisInstance` still exists during this wait, so the Agent keeps reporting the instance (as `TERMINATING`) and the Portal does not free the name. Without the wait, a new instance of the same name could be created while the old credential was still being torn down, and the old finalizer could delete the new instance's vault secret.
 4. Delete the `Certificate`, `Secret/<name>-proxy-tls` and `Secret/<name>-tls` (the last only if it carries this instance's label, §8.10).
@@ -2265,7 +2274,7 @@ Prometheus metrics, in addition to controller-runtime's defaults:
 
 | Metric | Type | Labels |
 |---|---|---|
-| `nanaki_redisinstance_phase` | gauge (1 for the current phase). Exactly one series exists per instance: on every phase change the reconciler deletes the previous label set (`DeleteLabelValues`), and finalization deletes all of the instance's series. Otherwise stale `phase="..."` series would accumulate for ever. | `namespace`, `name`, `phase` |
+| `nanaki_redisinstance_phase` | gauge (1 for the current phase). Exactly one series exists per instance: on every phase change the reconciler deletes the previous label set (`DeleteLabelValues`), and finalization deletes all of the instance's series. Otherwise stale `phase="..."` series would accumulate for ever. | `instance_namespace` (not `namespace`, §18.2), `name`, `phase` |
 | `nanaki_controller_rollout_duration_seconds` | histogram; completed rollouts only, stalled ones are visible as a phase and an event | none |
 | `nanaki_controller_failovers_total` | counter | `result`: `succeeded`, `failed` |
 | `nanaki_controller_keyvault_requests_total` | counter | `operation`: `get`, `set`, `delete`, `recover`; `result`: `succeeded`, `declined` (HTTP 404 or 409, which are part of normal operation), `failed` |
@@ -2784,7 +2793,7 @@ Package `internal/agent/stream`. A `Client` stays connected for as long as the p
 | State | `InstanceUpdate`, `InstanceRemoved` | Coalescing, keyed by kind, namespace, name and UID: only the latest pending message per instance is kept, in the place of the one it replaces. The UID keeps the removal of an instance and the creation of its successor apart. Cannot overflow. |
 | Metrics | `MetricsBatch` | Ring buffer of 64 batches; when full the **oldest** batch is dropped and `nanaki_agent_metrics_dropped_total` is incremented |
 
-A message leaves the outbox once `stream.Send` has taken it. If the stream breaks first, it is sent again on the next one. What gRPC had taken but not delivered is lost, though, and nobody can tell. That does not matter for state (the snapshot tells all), metrics, or a `CommandAck` (the Portal redelivers, §13.8). A lost `CommandResult` would leave its operation running until the deadline. After every `Welcome` but the first, the command dispatcher therefore queues again all results since one minute before the previous connection ended; the Portal ignores a result for an operation that is already finished.
+A message leaves the outbox once `stream.Send` has taken it. If the stream breaks first, it is sent again on the next one. What gRPC had taken but not delivered is lost, though, and nobody can tell. That does not matter for state (the snapshot tells all), metrics, or a `CommandAck` (the Portal redelivers, §13.8). A lost `CommandResult` would leave its operation running until the deadline. After every `Welcome` but the first, the command dispatcher therefore queues again all results since one minute before the last heartbeat that the Portal has acknowledged: a connection may have been dead for some time before the Agent notices, and what it sent meanwhile is lost; the Portal ignores a result for an operation that is already finished.
 
 **Heartbeat.** The writer makes heartbeats itself. They do not go through the outbox, where they would pile up while there is no connection. The Agent sends `Heartbeat` every `Welcome.heartbeat_interval` (default 15 s). The Portal answers each with `HeartbeatAck`. If the Agent receives nothing for three intervals it closes the stream and reconnects. HTTP/2 keepalive pings are hop-by-hop and do not reset a proxy's idle-stream timer; the application heartbeat does.
 
@@ -2980,7 +2989,7 @@ A per-pod counter that goes backwards yields 0 for that pod in that interval, ne
 
 ### 11.8 Command executors
 
-Package `internal/agent/commands`. `Dispatcher` receives `Command` messages, sends `CommandAck`, runs the matching executor on a worker pool (`commands.concurrency`), and sends `CommandResult`. One executor per file. Commands that only watch something for a long time (`restart`, `rotate_credentials`) occupy no worker: a few slow restarts would otherwise block every flush and diagnostic in the cluster, and the rule of one mutating command per instance already limits them.
+Package `internal/agent/commands`. `Dispatcher` receives `Command` messages, sends `CommandAck`, runs the matching executor on a worker pool (`commands.concurrency`), and sends `CommandResult`. One executor per file. Commands that only watch something for a long time (`restart`, `rotate_credentials`) occupy no worker: a few slow restarts would otherwise block every flush and diagnostic in the cluster, and the rule of one mutating command per instance already limits them. Diagnostics occupy at most all workers but one, so that slow ones never keep a password from being revealed or an instance from being flushed.
 
 Cross-cutting rules:
 
@@ -3075,7 +3084,8 @@ Dragonfly does not pick up a renewed certificate by itself. For **managed** Drag
 3. Annotation absent: treated like a different one. The pods of a new instance started with this certificate, but nobody can tell a new instance from one whose certificate was renewed while the Agent was away, and to reload the same certificate does no harm.
 4. Different: wait until 120 seconds have passed since the difference was first seen, because the kubelet needs time to project the new Secret into the running pods. The "first seen" time is held in memory, and starts again if the certificate changes once more; after an Agent restart the wait simply starts again.
 5. Run `CONFIG SET tls true` on **every** pod of the instance through the admin port.
-6. **Only if every pod succeeded**, merge-patch the annotation to the new hash. (A metadata-only annotation does not trigger an operator rollout.) If any pod failed, the annotation is left unchanged, a warning is logged with the failing pods, and the next trigger retries all pods; the command is idempotent. Pods without an address and pods that are being deleted are left out: they read the present files when they start, or never.
+6. Open a TLS connection to port 6379 of every pod and compare the certificate that it presents with the one in the Secret. Dragonfly answers `OK` in step 5 also if the kubelet had not written the new files yet, and then goes on with the old certificate.
+7. **Only if every pod succeeded** and presents the new certificate, merge-patch the annotation to the new hash. (A metadata-only annotation does not trigger an operator rollout.) If any pod failed, the annotation is left unchanged, a warning is logged with the failing pods, and the next trigger retries all pods; the command is idempotent. Pods without an address and pods that are being deleted are left out: they read the present files when they start, or never.
 
 After a successful reload the Agent rebuilds the instance message, so `certificate_not_after` in the Portal reflects the renewed certificate.
 
@@ -3747,6 +3757,8 @@ Rules:
 - UUIDs are Go strings, like everywhere else in Nanaki. Rows seeded by a migration use `gen_random_uuid()`, because `uuidv7()` needs PostgreSQL 18.
 - `db.Store` holds the pool and every query. Multi-statement changes use `store.WithTx(ctx, func(tx *db.Tx) error)`. `Tx` is a type of its own so that a function can demand to be part of the caller's transaction (`audit.Record`, `events.Publish`).
 - JSON columns hold documents whose Go types are defined once (`instancespec.InstanceSpec`, `instancespec.EnvironmentSettings`, protojson of `agentpb.Instance`).
+- Settings of environments, also those in `render_inputs`, are decoded onto the defaults (`EnvironmentSettings.UnmarshalJSON`): a setting that a later release adds has its default in existing environments, not zero. Unknown settings are ignored there, because a newer release may have written them before it was rolled back; `ParseEnvironmentSettings` still refuses them in what people write.
+- A database host that disappears without closing its connections must be noticed, on both sides. Connections use TCP keepalives (15 s, 5 s, three times), and a connection that is taken from the pool after a pause is tried for at most 5 seconds. Each connection also asks PostgreSQL to do the same with `tcp_keepalives_*` and `tcp_user_timeout`, and sets `idle_in_transaction_session_timeout` to 2 minutes. Otherwise the advisory locks of a Portal whose node is gone would be held for hours.
 - Enumerations are `text` with `CHECK` constraints (cheaper to evolve than PostgreSQL enum types).
 - Free-text columns are bounded by the API (§14.1 "Input limits"), not by column types; the schema uses `text` throughout.
 - Rows that hang off an instance (`change_requests`, `operations`) reference it with `ON DELETE CASCADE`, so the retention job can remove an old instance in one statement whatever the relative retention periods are (§13.12). `audit_log.instance_id` is deliberately not a foreign key: audit rows outlive the instance they describe.
@@ -4107,7 +4119,7 @@ Migration `0002_seed_config_keys.sql` inserts the seed rows of §6.8.
 
 Migration `0003_seed_versions.sql` inserts the initial version catalog. Redis is seeded with 8.x only (§22.1 item 3); admins can add, deprecate or disable versions afterwards.
 
-Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, `0005_change_request_conflicts.sql` adds `change_requests.conflicts`, `0006_fleet_head.sql` adds `git_state.head`, `0007_sealed_results.sql` adds the partial index `operations_sealed_idx`, `0008_cluster_address.sql` adds `clusters.connected_from`, `0009_redis_yes_no.sql` turns Redis settings of the type `bool` into enums and forbids new ones (§6.8), and `0010_environment_version.sql` adds `environments.version`, which counts the changes (§14.9.1).
+Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, `0005_change_request_conflicts.sql` adds `change_requests.conflicts`, `0006_fleet_head.sql` adds `git_state.head`, `0007_sealed_results.sql` adds the partial index `operations_sealed_idx`, `0008_cluster_address.sql` adds `clusters.connected_from`, `0009_redis_yes_no.sql` turns Redis settings of the type `bool` into enums and forbids new ones (§6.8), `0010_environment_version.sql` adds `environments.version`, which counts the changes (§14.9.1), and `0011_open_operations.sql` adds the partial index `operations_open_idx`, with which the jobs that run every 5 seconds do not read finished operations.
 
 | Engine | Version | Image | Default | Counts toward vCPU limit |
 |---|---|---|---|---|
@@ -4198,9 +4210,9 @@ type Mergeability struct {
 - **The clone is disposable.** `workDir` is an `emptyDir`, which survives a container restart inside the same pod, and a crash can leave damaged files behind. `gitrepo` therefore deletes the clone and makes a new one when it is first used in a process, and whenever an operation fails for a reason that may lie in the clone (then it repeats the operation once). go-git has many different errors for damaged files, so every error counts as such unless it is known to come from the remote repository or from the request itself; otherwise an unreachable Git host would cause a new clone every few seconds. Only `fleet.git` is ever deleted, never `workDir`, which can be a mount point.
 - `RemoteBranchHead` asks the remote directly (`Remote.List`, the equivalent of `git ls-remote`); it does not depend on what the single-branch clone has fetched. `DeleteRemoteBranch` pushes an empty source refspec (`:refs/heads/<branch>`) and treats "branch does not exist" as success. Neither uses the Git host's REST API, which keeps `Repo` host-agnostic.
 - `Sync` fetches the target branch, also if its history was rewritten, and returns its head. The other methods work on the commit they are given; whoever needs current data calls `Sync` first.
-- `PushBranch`: write the commit on top of `Base` with the configured author and committer, check that the remote repository does not have the branch (Git itself would move it forward, and it would have two commits), push with refspec `<commit>:refs/heads/<branch>`. It refuses edits that change nothing or delete a file that does not exist. Neither it nor `DeleteRemoteBranch` accepts the target branch, so nothing is ever pushed there directly.
+- `PushBranch`: write the commit on top of `Base` with the configured author and committer, check that the remote repository does not have the branch (Git itself would move it forward, and it would have two commits), and push. **Only the new objects are sent**: the commit, the changed files and the directories around them, which the tree editor has noted while it wrote them. go-git's own `Push` finds out what is missing by walking through the whole history, and keeps it in memory: 490 MB and 9 seconds with 60,000 commits, compared with 2 MB and 50 ms. It refuses edits that change nothing or delete a file that does not exist. Whether the branch exists is seen in the same exchange that creates it. Neither it nor `DeleteRemoteBranch` accepts the target branch, so nothing is ever pushed there directly.
 - Authentication: `gitAuth: bearer` uses `http.TokenAuth{Token}` (sends `Authorization: Bearer`); `gitAuth: basic` uses `http.BasicAuth{Username, Password: token}`. Both are documented by Atlassian for personal tokens; `bearer` is the default. `gitrepo.InstallTransport` makes go-git use the HTTP client of `internal/outbound` (§13.2); go-git keeps its transports in a global variable, so `cmd/portal` calls it once.
-- Not shallow by default. go-git speaks pack protocol v1 and shallow pushes have server-side caveats; correctness is preferred over clone size. If the fleet repo is very large, operators can dedicate a repository to Nanaki.
+- Not shallow by default. go-git speaks pack protocol v1 and shallow pushes have server-side caveats; correctness is preferred over clone size. Every replica keeps the whole history on disk, so `docs/install.md` recommends a repository only for Nanaki.
 - The tests run against the program `git`, also as an HTTPS server with both kinds of authentication. **VERIFY** in a contract test against a real Bitbucket Data Center (or the `atlassian/bitbucket` container in CI where licensing allows; otherwise a manual pre-release check): clone, branch push, file delete, branch delete.
 
 #### 13.6.3 Bitbucket service user
@@ -4270,7 +4282,7 @@ A cancel that arrives while the worker is in the middle of pushing and opening t
 1. `Get` the PR. `MERGED` → `merged` (someone merged it in Bitbucket). `DECLINED` → `declined` with `error = "pull_request_declined: …"`; a pull request that does not exist any more likewise, with `pull_request_deleted`.
 2. If `Head` is not `commit_sha`, somebody has pushed to the branch, and merging would apply what nobody has approved. Treat it like a conflict (step 3), with the comment "The branch was changed outside Nanaki".
    Otherwise `Mergeability`. Mergeable → check that nobody has cancelled the change request meanwhile, `Merge` with the version from step 1 (if that is out of date, look again a second later), delete the branch, → `merged` with `merge_commit`, `merged_at`; wake the indexer.
-3. Conflicted → `Decline` with a comment, delete the branch, clear the Git fields, `conflicts++`, → `pending` (re-render on the new head), audit `change_request.reopened`. The third time → `failed`, error `merge_conflict`.
+3. Conflicted → clear `commit_sha`, `Decline` with a comment, delete the branch, clear the other Git fields, `conflicts++`, → `pending` (re-render on the new head), audit `change_request.reopened`. The third time → `failed`, error `merge_conflict`. `commit_sha` goes first because it says what is intended: if the Portal stops after it has declined the pull request, the next attempt finds a declined or missing pull request without a `commit_sha`, and goes on with the replacement instead of taking it for somebody else's decision.
 4. Vetoed → stay; store the joined vetoes in `merge_blocked_reason` and in `git_state.last_veto_reason`; retry in `pollInterval`. The reason disappears when it no longer applies, and when the change request is closed.
 
 `awaiting_approval`:
@@ -4447,6 +4459,7 @@ Package `internal/portal/operations`.
 1. Authorise (`instance.operate`, or `instance.rotate_credentials` for a rotation).
 2. Validate kind, parameters and engine support (§6.11). `rotate_credentials` requires a managed instance.
 3. The instance must have an observed resource and its cluster must be `connected`; otherwise `409 cluster_offline`.
+   A diagnostic is refused with `409 operation_in_progress` if five others of the instance have not ended yet (§6.11).
 4. Insert the row with `status = queued` and `deadline = now() + default` (§6.11). A unique-index violation on `operations_one_mutating_per_instance` → `409 operation_in_progress`.
 5. Write the audit row. `NOTIFY nanaki_ops` with the cluster ID.
 
@@ -4552,6 +4565,8 @@ Package `internal/portal/jobs`. `jobs.Runner` runs each job on its schedule. **S
 
 `db.Locker` implements this, and migrations use it too. A job's interval is the time between the end of one run and the start of the next, and the first run starts at once. A job woken while it runs, runs once more. A panic in a job is logged and counted as a failure; the job stays on its schedule.
 
+**Every run has a time limit**, after which its context ends and it counts as failed: 1 minute, but 15 minutes for the two Git jobs (the first one clones), 10 minutes for `metric-partitions` and 1 hour for `retention`. Without it, one request that never gets an answer would stop a job for good, while the Portal reports itself healthy. `NanakiJobNotSucceeding` (§18.5) tells people.
+
 | Job | Every | Singleton | Does |
 |---|---|---|---|
 | `gitops-worker` | wake-up + 5 s | no (row claims) | §13.6.5 |
@@ -4605,7 +4620,7 @@ Package `internal/portal/audit`. **How a row is written depends on the outcome**
 
 PostgreSQL refuses NUL and invalid UTF-8 in text. Both are replaced before writing, because a client could otherwise keep its actions out of the log, for instance with a crafted `User-Agent`. The `User-Agent` is cut at 512 bytes.
 
-Audited: every successful or denied state-changing API call; every credentials reveal; every change request transition; every operation creation and completion; login; cluster token creation and revocation; an Agent taking the place of another one (§17.2); catalog changes; team membership changes.
+Audited: every successful or denied state-changing API call, also if the answer is `404` because the caller may not know that the target exists; every credentials reveal; every change request transition; every operation creation and completion; login; cluster token creation and revocation; an Agent taking the place of another one (§17.2); catalog changes; team membership changes.
 
 `details` holds request parameters and before/after values with secrets removed. Details are built one by one with `audit.Value(key, value)` and `audit.Change(key, before, after)`, which accept only plain types (strings, numbers, booleans, lists of strings); there is deliberately no way to pass a struct, a map, a `secret.Value` or an arbitrary request body.
 
@@ -4615,8 +4630,9 @@ Package `internal/portal/httpapi`.
 
 - **Routing.** Server interface and request/response types are generated by oapi-codegen (`echo5-server`, `strict-server`) from `api/openapi/portal.yaml` into `httpapi/apigen` (generated). The type `api` implements the strict interface; each resource group's handlers live in their own file with their own type (`teamsHandler`, `clustersHandler`, ...) embedded in `api`, so no type's methods span files (§4.2.1). `registerAPI` adds a route for **every** operation of the contract. The contract test calls each of them and insists on an answer that matches the contract.
 - **Middleware order:** request ID and request-scoped logger (a zap child with `request_id` stored in the context, §4.2.7 rule 4) → tracing (§18.4) → request logger and metrics (§18.2) → recover → body limit 1 MiB → secure headers → static assets → IP rate limit (`/auth/*` only, §17.7) → authentication and CSRF (one middleware, `Authenticator.Middleware`, so that no route can have one without the other) → per-identity rate limit (keyed by session or, for bearer tokens, by user ID; `429 rate_limited` with `Retry-After`) → OpenAPI request validation → handler.
+- **Time limits.** The server closes connections on which nothing happens: 5 seconds for the header of a request, 30 for all of it, 90 for the answer, 2 minutes between two requests. A handler has 1 minute, after which its context ends. Event streams are exempt from all but the first.
 - **Request log.** One zap entry per request with method, path, route, status, size, duration, client address and user ID. It contains neither headers nor bodies nor the query string, in which the identity provider passes the authorization code to `/auth/callback`. Requests for the web application are logged at debug level. The logger is outside of `recover`, so that a panic is logged and counted as the 500 that it becomes. The metric label `route` is the route's pattern, `web` or `none`, never a path. An event stream is logged and counted when it ends, but not timed, because hours-long streams would hide how fast the Portal answers.
-- **Permissions.** Handlers call `access.toRead` or `access.toChange` before anything else. `toChange` writes the `denied` audit entry (§13.14), with the instance, cluster and team that it is about, so that refused attempts are found by the same filters as successful ones. Both answer `404 not_found` instead of `403` for a team that the caller may not see.
+- **Permissions.** Handlers call `access.toRead` or `access.toChange` before anything else. `toChange` writes the `denied` audit entry (§13.14), with the instance, cluster and team that it is about, so that refused attempts are found by the same filters as successful ones. Both answer `404 not_found` instead of `403` for a team that the caller may not see. `toChange` records the attempt first: handlers therefore load the target without looking at whether the caller may see it, and leave that decision to `toChange`.
 - **Public API routes.** Exactly one route under `/api/v1` is exempt from authentication: `GET /api/v1/auth/config`, which the CLI needs before it can sign in. It is registered explicitly without the authentication middleware; there is no prefix-based exemption.
 - **Non-API routes** registered by hand: `/auth/*`, `/webhooks/bitbucket`, `/api/v1/events` (SSE; behind the same authentication and rate limit as the generated routes, but excluded from request validation and timeouts), static SPA with HTML5 fallback for every path not starting with `/api/`, `/auth/` or `/webhooks/` (this is what serves the SPA's own unauthenticated `/signed-out` page). `POST /auth/logout` goes through the authentication and CSRF middleware like an API mutation (§13.3.1).
 - **Static assets.** A Go file cannot embed a path outside its own directory (`go:embed` rejects `..`), so the embedding lives next to the assets, in the `web/` directory:
@@ -4876,6 +4892,7 @@ Update body. All properties are optional and follow the omitted-versus-null rule
                                          // Rejected (immutable_field) when the instance has no snapshot volume.
   },
   "allowDowngrade": false,              // admin only
+  "renderAgain": false,                 // admin only: write the manifests anew even if nothing else changes
   "overwriteManualEdits": false,        // required true when manifestDrift
   "acknowledgeTlsChange": false,        // required true when tls changes
   "reason": ""
@@ -4890,6 +4907,8 @@ A request is checked in this order: existence and visibility (`404`), permission
 
 Update outcomes: `409 change_in_progress` if a change request is awaiting merge; `409 manifest_drift`; `409 invalid_state` (status table above); `412`; `422 not_managed`; `422 validation_failed`; an update that changes nothing returns `200` with the unchanged instance and no change request.
 
+With `renderAgain`, such an update is a change request all the same. New settings of an environment (§6.12), such as network policies, reach an existing instance only when its manifests are written; without this, an administrator would have to change something else about it. It is ignored if the caller is not an administrator.
+
 `derived` in both validate responses (used by the form's summary panel and by the edit dialog):
 
 ```jsonc
@@ -4903,7 +4922,7 @@ Update outcomes: `409 change_in_progress` if a change request is awaiting merge;
  ]}
 ```
 
-`changes` is computed by the server because only the server knows the inputs (the storage factor, for instance, is not exposed to clients). Codes: `rolling_restart`, `storage_expansion`, `tls_protocol_change`, `manual_edits_overwritten`, `downtime_single_replica`, `ownership_restart`.
+`changes` is computed by the server because only the server knows the inputs (the storage factor, for instance, is not exposed to clients). Codes: `rolling_restart`, `storage_expansion`, `tls_protocol_change`, `manual_edits_overwritten`, `downtime_single_replica`, `ownership_restart`, `settings_applied`.
 
 ### 14.5 Metrics response
 
@@ -5301,7 +5320,7 @@ A field shows its error once the user has left it or has submitted the form, not
 
 #### 15.7.3 Instance detail (`/instances/:id`)
 
-**Header**: engine icon, name, `StatusChip`, `StaleBadge`, environment chip, team, `ManagedBadge`. Actions on the right, each shown only when `permissions` allows: **Restart**, **Flush**, **Edit** (managed), overflow menu ("More actions") with **Rotate password** (managed), **Assign team** (unmanaged, platform admins), **Open in Grafana** (when linked), **Delete** (managed). Edit and Delete are disabled, and say why, while another change is not merged: until then the server refuses a second one (§14.4).
+**Header**: engine icon, name, `StatusChip`, `StaleBadge`, environment chip, team, `ManagedBadge`. Actions on the right, each shown only when `permissions` allows: **Restart**, **Flush**, **Edit** (managed), overflow menu ("More actions") with **Rotate password** (managed), **Assign team** (unmanaged, platform admins), **Apply environment settings** (managed, platform admins: sends `renderAgain`, §14.4, after a confirmation), **Open in Grafana** (when linked), **Delete** (managed). Edit, Apply environment settings and Delete are disabled, and say why, while another change is not merged: until then the server refuses a second one (§14.4).
 
 While a restart, flush or rotation is in progress, the other two are disabled as well: the Portal would refuse them (§6.11).
 
@@ -5380,7 +5399,7 @@ After confirmation, mutating dialogs switch to `OperationProgress`: status, prog
 Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-validated form):
 
 - **Clusters**: table with connection state (connected chip, last heartbeat, agent version, Kubernetes version, capabilities), instance counts. Detail: tokens table (description, created, last used, revoked) and "Create token", which shows the token once in a dialog with a copy button, the exact command for the Agent, `kubectl -n nanaki-system create secret generic nanaki-agent-token --from-literal=token=<token>` (namespace, Secret name and key are the `nanaki-cluster` chart's defaults, §19.3), and an explicit "I have stored this token" confirmation before it closes; neither the Escape key nor a click next to it closes it. The token exists only in the state of the component: like a revealed password (§15.8), it goes into no cache. "Delete", which asks for the cluster's name, is offered only while the cluster has no environment and no managed instances. The cluster page also shows the warnings of §14.9.1, for example an engine namespace the Agent does not watch.
-- **Environments**: table (name, cluster, merge policy, production). Editor: a structured form covering every field of §6.12 grouped into General, Network policy, TLS, Key Vault, Scheduling, Redis, Dragonfly; plus an "Edit the settings as JSON" toggle for the whole settings document. The fields and the JSON are two views of the same values: whatever is valid JSON of the right shape goes into the form at once, and what is not can neither be saved nor left. Both begin with the defaults of §6.12 in `defaultSettings.json`; a Go test compares that file with the Portal's. If somebody else changes the environment meanwhile, the page says so and offers to load it again. The Portal refuses to save what is based on an older version (§14.9), also if the page has not noticed yet. The limits of an engine that is not offered are hidden and not checked. A notice explains that changes apply to future renders only. The two engine namespace fields are read-only while the environment has managed instances of that engine (§14.9.1). The Network policy group recommends setting a monitoring pod selector whenever Dragonfly is enabled, and explains why (§9.4). It warns when network policies are off.
+- **Environments**: table (name, cluster, merge policy, production). Editor: a structured form covering every field of §6.12 grouped into General, Network policy, TLS, Key Vault, Scheduling, Redis, Dragonfly; plus an "Edit the settings as JSON" toggle for the whole settings document. The fields and the JSON are two views of the same values: whatever is valid JSON of the right shape goes into the form at once, and what is not can neither be saved nor left. Both begin with the defaults of §6.12 in `defaultSettings.json`; a Go test compares that file with the Portal's. If somebody else changes the environment meanwhile, the page says so and offers to load it again. The Portal refuses to save what is based on an older version (§14.9), also if the page has not noticed yet. The limits of an engine that is not offered are hidden and not checked. A notice explains that changes apply to future renders only; "Apply environment settings" on the page of an instance (§15.7.3) renders it again. The two engine namespace fields are read-only while the environment has managed instances of that engine (§14.9.1). The Network policy group recommends setting a monitoring pod selector whenever Dragonfly is enabled, and explains why (§9.4). It warns when network policies are off.
 - **Versions**: per engine; status, default, image, licence note, "counts toward vCPU limit".
 - **Cost centers**, **Config keys** (with the Dragonfly flag warning of §6.8, which has to be confirmed before a flag is allowed), **Users** (search by name or e-mail; admin toggle with a confirmation, disabled for oneself).
 - **Audit**: filterable table; a row expands to show `details` as formatted JSON, the IDs, the request ID and the address of the client, with links to the instance, team and cluster. The address contains the filters: `actor`, `action`, `about` (the target's type), `outcome`, `team`, `instance`, and the days `from` and `until` in UTC, both included. The community grid has no detail rows, so this is a plain MUI table.
@@ -5400,7 +5419,7 @@ Plain CRUD pages built from the same pieces (table, create/edit dialog, zod-vali
 
 ### 15.9 Forms and validation
 
-`react-hook-form` with `zod` resolvers. `components/form/` has what all forms share: the fields (`TextInput`, `NumberField`, `ChoiceField`, `SwitchField`, `CheckboxField`), which find their value and their error by name; `useValues` (the form and its current values), `useSubmission` (sends it and maps the errors), `assignErrors` (assigns the API's field errors to fields; what no field can show is listed at the end) and `FormDialog`. A `FormDialog` trims all texts, sends only what has changed when it edits something, has nothing to save until something has changed, and is closed only by its buttons.
+`react-hook-form` with `zod` resolvers. `components/form/` has what all forms share: the fields (`TextInput`, `NumberField`, `ChoiceField`, `SwitchField`, `CheckboxField`), which find their value and their error by name; `useValues` (the form and its current values), `useSubmission` (sends it and maps the errors), `assignErrors` (assigns the API's field errors to fields; what no field can show is listed at the end) and `FormDialog`. A `FormDialog` trims all texts, sends only what the user has changed when it edits something (compared with the values with which it was opened: if somebody else changes another field meanwhile, that change stays), has nothing to save until something has changed, and is closed only by its buttons.
 
 `form/instanceSchema.ts` builds the schema for both forms from the selected environment's bounds and the config-key catalog, mirroring §6.5 so most errors appear instantly. `zod` must run with `jitless: true` (set in `main.tsx`): otherwise it compiles its checks with `new Function`, which the Content-Security-Policy forbids (§13.15). The server remains authoritative: `POST /instances/validate` runs on every debounced change, and its field errors override client results. Error text is rendered next to the field and linked with `aria-describedby`.
 
@@ -5426,7 +5445,7 @@ Binary `nanaki`, built from `cmd/cli`, implemented in `internal/cli` with cobra 
 
 - `nanaki login --server https://nanaki.example.com`: fetches `GET /api/v1/auth/config`, runs the OAuth 2.0 device authorization flow against Keycloak with the public client `cliClientId` (`oauth2.Config.DeviceAuth`, then `DeviceAccessToken`), prints the verification URL and code, and stores the tokens after `GET /me` has shown that the Portal accepts them. The context is called like the server's host unless `--context` gives it a name, and becomes the current one. Without `--server`, the login is for the context that is in use.
 - The addresses of the Portal and of the identity provider must use `https`, except on the same machine: tokens are sent there. The client follows no redirects.
-- Tokens are refreshed automatically with the refresh token (`oauth2.TokenSource`), 20 seconds before they expire. Many providers accept a refresh token only once, so if it is refused, the CLI first looks whether another command has stored a new one meanwhile. When refresh fails the CLI says `Session expired. Run "nanaki login".` and exits with code 4.
+- Tokens are refreshed automatically with the refresh token (`oauth2.TokenSource`), 20 seconds before they expire. Many providers accept a refresh token only once, so commands that run at the same time must not all use it: whoever renews the session locks `credentials.lock` first, reads the stored tokens again, and uses them if another command has just renewed them. Everything else that changes `credentials.json` takes the same lock. The operating system releases it when a command ends in any way. When refresh fails the CLI says `Session expired. Run "nanaki login".` and exits with code 4.
 - Files (created with mode `0600` in a `0700` directory): `$XDG_CONFIG_HOME/nanaki/config.yaml` (`currentContext`, `contexts: [{name, server}]`) and `$XDG_CONFIG_HOME/nanaki/credentials.json` (tokens per context). Defaults to `~/.config/nanaki`.
 - Environment overrides: `NANAKI_SERVER`, `NANAKI_TOKEN` (a pre-obtained access token, for CI), `NANAKI_CONTEXT`. The global flag `--context` wins over the last. With `NANAKI_SERVER`, only the stored tokens for that very server are used: a token never goes to another one.
 - The API client is generated by oapi-codegen (`client: true`, `models: true`) from `api/openapi/portal.yaml` into `internal/cli/apiclient` (generated).
@@ -5601,13 +5620,17 @@ All components expose Prometheus metrics. Controller and Agent metrics are liste
 | `nanaki_portal_operations_total` | counter | `kind`, `status` |
 | `nanaki_portal_operation_duration_seconds` | histogram | `kind` |
 | `nanaki_portal_git_requests_total` | counter | `operation`, `result` |
-| `nanaki_portal_bitbucket_requests_total` | counter | `endpoint`, `status` |
+| `nanaki_portal_bitbucket_requests_total` | counter | `operation`, `status` |
 | `nanaki_portal_indexer_last_success_timestamp_seconds` | gauge | Set by the replica that ran the job, also if there was nothing to do; alert on the maximum of all replicas |
 | `nanaki_portal_metric_samples_ingested_total` | counter | |
 | `nanaki_portal_metric_samples_rejected_total` | counter | `reason` (`timestamp`, `unknown`; §13.7.5) |
 | `nanaki_portal_sse_subscribers` | gauge | |
-| `nanaki_portal_job_runs_total`, `nanaki_portal_job_duration_seconds` | counter, histogram | `job`, `result` (`succeeded`, `failed`, `skipped`; skipped runs have no duration) |
+| `nanaki_portal_job_runs_total`, `nanaki_portal_job_duration_seconds` | counter, histogram | `name`, `result` (`succeeded`, `failed`, `skipped`; skipped runs have no duration) |
+| `nanaki_portal_job_last_success_timestamp_seconds` | gauge | `name`. The start of the replica until the job has succeeded for the first time. Take the maximum of all replicas |
+| `nanaki_portal_job_interval_seconds` | gauge | `name`. With it, one alert is enough for jobs that run every few seconds and those that run once a day |
 | `nanaki_portal_dragonfly_vcpus` | gauge | `kind` (`used`, `limit`). Counted like the instances, as in §13.10. Missing if `dragonfly.licenseVcpuLimit` is 0 |
+
+No label may be called `job`, `instance`, `namespace`, `pod`, `container`, `service`, `endpoint` or `node`: Prometheus adds these to say where a metric comes from, and would rename ours, so that rules would look at the wrong ones. A test checks it.
 
 Label cardinality rule: no label may carry an instance name, user, or free-form string. Per-instance engine metrics belong to the existing Prometheus stack (redis_exporter, Dragonfly's `/metrics`), not to Nanaki's own metrics.
 
@@ -5633,7 +5656,7 @@ Spans contain neither SQL, arguments, query strings nor what PostgreSQL says abo
 
 ### 18.5 Suggested alerts (documentation deliverable)
 
-Portal has no connected agent for a registered cluster for 5 minutes; a change request has been `merged` without evidence for 15 minutes; indexer has not succeeded for 10 minutes; Bitbucket error rate above 20 % for 10 minutes; a `RedisInstance` has `RolloutComplete=False/Stalled`; `KeyVaultSynced=False` for 15 minutes; Agent metrics dropped; Dragonfly vCPUs above the limit. `docs/runbooks.md` has them as a `PrometheusRule`, each with what to do. A stalled rollout is visible as the phase `Degraded`. `test/integration/runbooks_test.go` checks that every metric and phase in the rules exists, and that §8.14, §11.11 and §18.2 list exactly the metrics of the code.
+No Portal, or no Controller in a cluster, for 5 minutes; an Agent is not connected for 5 minutes; a background job has missed two runs in a row; a change request has been `merged` without evidence for 15 minutes; indexer has not succeeded for 10 minutes; Bitbucket error rate above 20 % for 10 minutes, including refused credentials; a `RedisInstance` has `RolloutComplete=False/Stalled`; `KeyVaultSynced=False` for 15 minutes; Agent metrics dropped; Dragonfly vCPUs above the limit. They are `PrometheusRule` objects in `deploy/prometheus`: one for every cluster, and one for where the Portal runs, because an alert about something that is absent would always fire elsewhere. `docs/runbooks.md` says what to do about each. `make lint` tests them with `promtool` and the series in `alerts_test.yaml`: that they fire when they should, and are silent when all is well. A stalled rollout is visible as the phase `Degraded`. `test/integration/runbooks_test.go` checks that every metric and phase in the rules exists, that every alert has a test and a runbook, and that §8.14, §11.11 and §18.2 list exactly the metrics of the code.
 
 ---
 
@@ -5641,7 +5664,7 @@ Portal has no connected agent for a registered cluster for 5 minutes; a change r
 
 ### 19.1 Images
 
-Three images, built by multi-stage Dockerfiles under `build/` (`build/portal.Dockerfile` and so on): a Go builder stage (`CGO_ENABLED=0`, `-trimpath`, `-ldflags "-s -w -X .../buildinfo.Version=..."`), for the Portal a Node builder stage for `web/dist`, and a `gcr.io/distroless/static:nonroot` final stage. Tags are the Git tag; Helm values accept a digest.
+Three images, built by multi-stage Dockerfiles under `build/` (`build/portal.Dockerfile` and so on): a Go builder stage (`CGO_ENABLED=0`, `-trimpath`, `-ldflags "-s -w -X .../buildinfo.Version=..."`), for the Portal a Node builder stage for `web/dist`, and a `gcr.io/distroless/static:nonroot` final stage. Tags are the Git tag; Helm values accept a digest. Releases have every image for amd64 and arm64. The builder stages run on the processor of the machine that builds and compile for the other one, which is much faster than emulating it.
 
 ### 19.2 Chart `nanaki-portal`
 
@@ -5748,8 +5771,8 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 
 ### 19.7 Versioning and upgrades
 
-- One product version (semantic versioning) for all binaries and both charts. `make docker package-charts VERSION=v1.2.3` builds a release: the charts then use the images with that tag.
-- **Upgrade order**: Portal first, then `nanaki-cluster` per environment. The Portal therefore must accept Agents of the previous minor version; the protocol rules in §12 guarantee that additions are compatible.
+- One product version (semantic versioning) for all binaries and both charts. `make publish-images package-charts package-cli VERSION=v1.2.3` builds a release: the charts then use the images with that tag. On GitHub, `.github/workflows/release.yaml` does it when the tag is pushed, and prepares a release with the archives of the CLI, which is how users get it.
+- **Upgrade order**: Portal first, then `nanaki-cluster` per environment. The Portal therefore must accept Agents of the previous minor version; the protocol rules in §12 guarantee that additions are compatible, and `make lint` compares the protocol with that of the last release (§4.5).
 - Database migrations are forward-only and must be compatible with the previous Portal version running concurrently during a rolling update (add columns as nullable or defaulted; drop in a later release).
 - CRD changes within `v1alpha1` are additive. A breaking change requires a new API version and a conversion plan.
 - An upgrade that changes the embedded chart rolls every managed Redis instance (§8.16); release notes call this out.
@@ -5850,6 +5873,24 @@ Bitbucket Data Center and Argo CD are too heavy for a laptop or a CI job, so the
 | `portal/httpapi` | Every operation except `getAuthConfig` answers 401 without a caller, everything under `/admin` answers 403 to others than administrators, and every refused change is in the audit log | A new endpoint without access control |
 | `portal/jobs` | A job whose unlock fails does not return its connection to the pool | A singleton job blocked on every replica |
 | `portal/db` | The retention job deletes an old instance that still has operations and change requests | A foreign-key failure stopping retention |
+| `controller/rollout` | A running pod that does not say what it is, is not deleted while nobody knows the master; a pod stuck on a bad revision is replaced also if there are too many pods | Deleting the master while Sentinels are away; a scale-down that waits for ever |
+| `controller/redisinstance` | The `Certificate` is refused by a webhook that is down: everything else is applied, and people are told | cert-manager's outage blocking upgrades and password rotations |
+| `controller/redisinstance` | Deleting an instance whose StatefulSet was deleted without its pods deletes these too | An instance stuck in `Terminating`, with its name taken |
+| `controller/credential` | A rotation starts although the certificate could not be renewed or the volume cannot grow | A leaked password that cannot be replaced |
+| `agent/stream` | Results are sent again since the last acknowledged heartbeat | An operation without an end, because its result was sent into a dead connection |
+| `agent/inventory` | The reload marker is not written while a pod still presents the old certificate (also against a real Dragonfly) | An expired certificate, although the Agent believes it has reloaded it |
+| `agent/commands` | A flush runs while there are more slow diagnostics than workers | One person's diagnostics blocking a whole cluster |
+| `cli/session` | Eight commands at once with an expired token renew it exactly once; a renewal does not undo a logout | "Session expired" in scripts |
+| `portal/operations` | The sixth unfinished diagnostic of an instance is refused | A queue without a limit |
+| `portal/jobs` | A run that takes too long is ended and counts as failed; the metrics exist before the first run | A job that hangs for good while the Portal seems healthy |
+| `portal/db` | A connection whose other end is gone is noticed; PostgreSQL has the settings with which it notices the same | Locks that outlive their Portal by hours |
+| `portal/httpapi` | Connections that send nothing are closed, event streams are not; a handler's context ends | Exhausting connections with a few clients |
+| `portal/httpapi` | Refused changes of something that the caller may not see are answered with 404 and recorded | Attempts on other teams' instances that nobody can find |
+| `portal/gitops` | A crash between declining a pull request and opening its replacement does not decline the change | A change that is lost because the Portal restarted |
+| `portal/gitops/gitrepo` | A push sends only the new objects | Memory that grows with the history of the repository |
+| `portal/instances` | `Compare` notices a change of every field of a spec, found by reflection | A new field that cannot be changed, without any error |
+| `portal/instances`, `portal/gitops` | `renderAgain` brings new settings of the environment to an instance; members cannot use it | Settings that never reach existing instances |
+| `instancespec` | Stored settings that lack a key get its default | A setting of a new release being 0 in existing environments |
 
 ### 20.3 Integration tests
 
@@ -5869,7 +5910,7 @@ Run by `make test`; they need Docker.
 
 `test/e2e/stack` runs the Portal and devsync as processes that end with the tests, even if these crash. Users sign in with the CLI's own device flow (§16.1). Portals are behind a small relay with a fixed address, so that the Agent and the users find another one when one is gone. What applications would do happens in pods in other namespaces. Every run gives its instances names of their own and deletes them at the end; if a test fails, the state of its instance and the logs of Controller and Agent are in `.e2e/logs`. Without the stack, `go test ./...` skips all of it.
 
-`TestControlPlane` (approval, drift, takeover, rebuild) runs alone; all other suites run at the same time. Scenarios:
+`TestControlPlane` (approval, drift, takeover, rebuild) runs alone; all other suites run at the same time. All but one use a Portal that runs as a process; "Portal chart" tests its image and chart. Scenarios:
 
 | Suite | Steps and assertions |
 |---|---|
@@ -5886,6 +5927,7 @@ Run by `make test`; they need Docker.
 | **Approval flow** | Environment with `approval`: change request waits; approve in the Portal → merges and applies; second change rejected → instance unchanged; third change "merged externally" through the dev endpoint → detected |
 | **Unmanaged discovery** | Apply a redis-ha release rendered from the vendored chart and a hand-written `Dragonfly` resource in another namespace → both listed as unmanaged; diagnostics and restart work; flush works for Dragonfly, and ends with `command_disabled` for a redis-ha release with the defaults of its chart, which disable `FLUSHDB` and `FLUSHALL`; edit and delete are refused with `422 not_managed` |
 | **Drift and rebuild** | Hand-edit a manifest in the bare repo → `manifestDrift`; update without the flag → `409`; with the flag → overwritten. Then drop the Portal database, start empty, import the catalog → managed instances reappear with the same IDs and specs |
+| **Portal chart** | Build the Portal's image and install its chart as `docs/install.md` says, without `devMode`, in a namespace that enforces the Pod Security level `restricted`, with PostgreSQL over TLS and an internal CA → both replicas get ready with an empty database; the web application, the API and the port for Agents answer; an upgrade with `config.db.autoMigrate: false` runs the Job `migrate`; the catalog export succeeds; the release can be uninstalled |
 | **Portal HA** | Two Portal processes; kill the one holding the agent stream while a restart is running → Agent reconnects to the other, which hears of the end of the restart; operations and SSE continue |
 
 Volume expansion cannot be tested on kind's default storage (no expansion support); it is covered by unit and envtest tests, by the StatefulSet recreation suite above for its riskiest step, and by a manual pre-release check on AKS recorded in the release checklist (`docs/release.md`).
