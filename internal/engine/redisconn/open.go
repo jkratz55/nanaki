@@ -21,6 +21,8 @@ type Options struct {
 	Passwords []secret.Value
 	DB        int
 	Timeout   time.Duration // for connecting and for each command
+	// MaxReplyBytes is the limit for all replies together; 0 stands for 1 MiB.
+	MaxReplyBytes int64
 }
 
 // Open connects to a server and authenticates. The client has a single
@@ -51,6 +53,7 @@ func newClient(options Options, password secret.Value) *redis.Client {
 		Password:              password.Reveal(),
 		DB:                    options.DB,
 		Protocol:              2, // The replies are the same on every server version.
+		Dialer:                NewDialer(options.Timeout, options.MaxReplyBytes),
 		DialTimeout:           options.Timeout,
 		ReadTimeout:           options.Timeout,
 		WriteTimeout:          options.Timeout,

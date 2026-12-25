@@ -184,7 +184,7 @@ func (q *Queries) GetEnvironmentOfCluster(ctx context.Context, clusterID string)
 }
 
 const getInstance = `-- name: GetInstance :one
-SELECT instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at, clusters.name AS cluster_name, clusters.connected AS cluster_connected,
+SELECT instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at, instances.foreign_observed, clusters.name AS cluster_name, clusters.connected AS cluster_connected,
   clusters.last_heartbeat_at AS cluster_last_heartbeat_at, clusters.disconnected_at AS cluster_disconnected_at,
   teams.slug AS team_slug, teams.name AS team_name, cost_centers.code AS cost_center_code, cost_centers.name AS cost_center_name
 FROM instances
@@ -241,6 +241,7 @@ func (q *Queries) GetInstance(ctx context.Context, id string) (GetInstanceRow, e
 		&i.Instance.CreatedAt,
 		&i.Instance.UpdatedAt,
 		&i.Instance.DeletedAt,
+		&i.Instance.ForeignObserved,
 		&i.ClusterName,
 		&i.ClusterConnected,
 		&i.ClusterLastHeartbeatAt,
@@ -255,10 +256,10 @@ func (q *Queries) GetInstance(ctx context.Context, id string) (GetInstanceRow, e
 
 const insertIndexedInstance = `-- name: InsertIndexedInstance :one
 INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_source, status,
-  observed, observed_uid, observed_at, observed_change_id, first_ready_at)
+  observed, observed_uid, observed_at, observed_change_id, first_ready_at, foreign_observed)
 VALUES ($1, $2, $3, $4, $5, $6, $7, true, 'spec', 'provisioning',
-  $8, $9, $10, $11, $12)
-ON CONFLICT DO NOTHING RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at
+  $8, $9, $10, $11, $12, $13)
+ON CONFLICT DO NOTHING RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at, foreign_observed
 `
 
 type InsertIndexedInstanceParams struct {
@@ -274,6 +275,7 @@ type InsertIndexedInstanceParams struct {
 	ObservedAt       *time.Time
 	ObservedChangeID *string
 	FirstReadyAt     *time.Time
+	ForeignObserved  []byte
 }
 
 // For an instance whose file was found in the fleet repository. It may have been observed
@@ -292,6 +294,7 @@ func (q *Queries) InsertIndexedInstance(ctx context.Context, arg InsertIndexedIn
 		arg.ObservedAt,
 		arg.ObservedChangeID,
 		arg.FirstReadyAt,
+		arg.ForeignObserved,
 	)
 	var i Instance
 	err := row.Scan(
@@ -326,6 +329,7 @@ func (q *Queries) InsertIndexedInstance(ctx context.Context, arg InsertIndexedIn
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ForeignObserved,
 	)
 	return i, err
 }
@@ -335,7 +339,7 @@ INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, 
   cost_center_id, status, desired_spec, version, memory_mb, replicas, vcpus, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, 'spec',
   $9, 'requested', $10, $11, $12, $13, $14, $15)
-ON CONFLICT DO NOTHING RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at
+ON CONFLICT DO NOTHING RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at, foreign_observed
 `
 
 type InsertManagedInstanceParams struct {
@@ -408,6 +412,7 @@ func (q *Queries) InsertManagedInstance(ctx context.Context, arg InsertManagedIn
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ForeignObserved,
 	)
 	return i, err
 }
@@ -415,7 +420,7 @@ func (q *Queries) InsertManagedInstance(ctx context.Context, arg InsertManagedIn
 const insertObservedInstance = `-- name: InsertObservedInstance :one
 INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, status)
 VALUES ($1, $2, $3, $4, $5, $6, $7, false, 'provisioning')
-ON CONFLICT DO NOTHING RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at
+ON CONFLICT DO NOTHING RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at, foreign_observed
 `
 
 type InsertObservedInstanceParams struct {
@@ -472,6 +477,7 @@ func (q *Queries) InsertObservedInstance(ctx context.Context, arg InsertObserved
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ForeignObserved,
 	)
 	return i, err
 }
@@ -547,7 +553,7 @@ func (q *Queries) ListDragonflyUsage(ctx context.Context) ([]ListDragonflyUsageR
 
 const listInstances = `-- name: ListInstances :many
 
-SELECT instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at, clusters.name AS cluster_name, clusters.connected AS cluster_connected,
+SELECT instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at, instances.foreign_observed, clusters.name AS cluster_name, clusters.connected AS cluster_connected,
   clusters.last_heartbeat_at AS cluster_last_heartbeat_at, clusters.disconnected_at AS cluster_disconnected_at,
   teams.slug AS team_slug, teams.name AS team_name, cost_centers.code AS cost_center_code, cost_centers.name AS cost_center_name
 FROM instances
@@ -670,6 +676,7 @@ func (q *Queries) ListInstances(ctx context.Context, arg ListInstancesParams) ([
 			&i.Instance.CreatedAt,
 			&i.Instance.UpdatedAt,
 			&i.Instance.DeletedAt,
+			&i.Instance.ForeignObserved,
 			&i.ClusterName,
 			&i.ClusterConnected,
 			&i.ClusterLastHeartbeatAt,
@@ -690,15 +697,16 @@ func (q *Queries) ListInstances(ctx context.Context, arg ListInstancesParams) ([
 }
 
 const listObservedInstances = `-- name: ListObservedInstances :many
-SELECT namespace, name, resource_kind FROM instances
-WHERE cluster_id = $1 AND observed IS NOT NULL AND status NOT IN ('deleted', 'rejected')
+SELECT namespace, name, resource_kind, foreign_observed FROM instances
+WHERE cluster_id = $1 AND (observed IS NOT NULL OR foreign_observed IS NOT NULL) AND status NOT IN ('deleted', 'rejected')
 ORDER BY namespace, name
 `
 
 type ListObservedInstancesRow struct {
-	Namespace    string
-	Name         string
-	ResourceKind string
+	Namespace       string
+	Name            string
+	ResourceKind    string
+	ForeignObserved []byte
 }
 
 func (q *Queries) ListObservedInstances(ctx context.Context, clusterID string) ([]ListObservedInstancesRow, error) {
@@ -710,7 +718,12 @@ func (q *Queries) ListObservedInstances(ctx context.Context, clusterID string) (
 	items := []ListObservedInstancesRow{}
 	for rows.Next() {
 		var i ListObservedInstancesRow
-		if err := rows.Scan(&i.Namespace, &i.Name, &i.ResourceKind); err != nil {
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Name,
+			&i.ResourceKind,
+			&i.ForeignObserved,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -829,7 +842,7 @@ func (q *Queries) LockEnvironmentForUse(ctx context.Context, id string) error {
 
 const lockInstance = `-- name: LockInstance :one
 
-SELECT id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at FROM instances WHERE id = $1 FOR UPDATE
+SELECT id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at, foreign_observed FROM instances WHERE id = $1 FOR UPDATE
 `
 
 // Provisioning -------------------------------------------------------------
@@ -868,6 +881,7 @@ func (q *Queries) LockInstance(ctx context.Context, id string) (Instance, error)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ForeignObserved,
 	)
 	return i, err
 }
@@ -875,7 +889,7 @@ func (q *Queries) LockInstance(ctx context.Context, id string) (Instance, error)
 const lockLiveInstance = `-- name: LockLiveInstance :one
 
 
-SELECT id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at FROM instances
+SELECT id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at, foreign_observed FROM instances
 WHERE cluster_id = $1 AND namespace = $2 AND name = $3 AND status NOT IN ('deleted', 'rejected')
 FOR UPDATE
 `
@@ -923,6 +937,7 @@ func (q *Queries) LockLiveInstance(ctx context.Context, arg LockLiveInstancePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ForeignObserved,
 	)
 	return i, err
 }
@@ -947,7 +962,7 @@ func (q *Queries) LockVersionsForUse(ctx context.Context) error {
 }
 
 const manageInstance = `-- name: ManageInstance :one
-UPDATE instances SET managed = true, environment_id = $1, updated_at = now() WHERE id = $2 RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at
+UPDATE instances SET managed = true, environment_id = $1, updated_at = now() WHERE id = $2 RETURNING id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_id, team_source, cost_center_id, status, desired_spec, render_inputs, git_path, git_commit, git_present, manifest_drift, observed, observed_uid, observed_at, observed_change_id, first_ready_at, version, memory_mb, replicas, vcpus, created_by, created_at, updated_at, deleted_at, foreign_observed
 `
 
 type ManageInstanceParams struct {
@@ -990,6 +1005,7 @@ func (q *Queries) ManageInstance(ctx context.Context, arg ManageInstanceParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ForeignObserved,
 	)
 	return i, err
 }
@@ -1002,6 +1018,20 @@ WHERE id = $1
 
 func (q *Queries) RetireInstance(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, retireInstance, id)
+	return err
+}
+
+const setForeignObserved = `-- name: SetForeignObserved :exec
+UPDATE instances SET foreign_observed = $1, updated_at = now() WHERE id = $2
+`
+
+type SetForeignObservedParams struct {
+	ForeignObserved []byte
+	ID              string
+}
+
+func (q *Queries) SetForeignObserved(ctx context.Context, arg SetForeignObservedParams) error {
+	_, err := q.db.Exec(ctx, setForeignObserved, arg.ForeignObserved, arg.ID)
 	return err
 }
 

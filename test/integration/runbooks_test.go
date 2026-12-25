@@ -80,6 +80,16 @@ func TestAlerts_KnowTheMetrics(t *testing.T) {
 	}
 }
 
+func TestRunbooks_KnowTheJobs(t *testing.T) {
+	code := strings.Join(slices.Collect(sources(t)), "\n") + read(t, "../../cmd/portal/fleet.go")
+	section, _, _ := strings.Cut(strings.SplitAfter(read(t, "../../docs/runbooks.md"), "| Job | What stops |")[1], "\n\n")
+	names := regexp.MustCompile("`([a-z-]+)`").FindAllStringSubmatch(section, -1)
+	require.NotEmpty(t, names)
+	for _, name := range names {
+		assert.Contains(t, code, `"`+name[1]+`"`)
+	}
+}
+
 // Prometheus adds these labels to say where a metric comes from, and renames ours if they are
 // called the same. An alert that uses them would then look at the wrong ones.
 func TestMetrics_HaveNoLabelsOfPrometheus(t *testing.T) {

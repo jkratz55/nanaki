@@ -104,6 +104,11 @@ agent:
   # it sees only the namespaces above and extraNamespaces.
   watchAllNamespaces: true
   extraNamespaces: []
+  # Kubernetes can only allow the Agent to change a StatefulSet as a whole, which is nearly as much
+  # as to control the cluster. This policy limits it to the annotations that it needs. Without
+  # it, whoever gets hold of the Agent's ServiceAccount can run anything.
+  admissionPolicy:
+    enabled: true
 
   # The configuration file (SPEC §11.1), as far as it differs from the defaults. The chart
   # itself sets what has a value of its own here.

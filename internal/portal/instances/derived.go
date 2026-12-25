@@ -3,10 +3,12 @@ package instances
 import (
 	"maps"
 	"net"
+	"slices"
 	"strconv"
 
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/naming"
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 )
 
 const (
@@ -80,8 +82,27 @@ type Consequence struct {
 	Message string
 }
 
-// consequences returns what follows from changing before to after (SPEC §6.7).
-func consequences(before, after instancespec.InstanceSpec, isEdited bool) []Consequence {
+const consequenceDataLoss = "data_loss"
+
+// ConsequencesOf returns what follows from a change request that updates an instance. For the
+// others, that is obvious.
+func ConsequencesOf(change dbgen.ChangeRequest) []Consequence {
+	if change.Type != TypeUpdate || change.SpecBefore == nil || change.SpecAfter == nil {
+		return []Consequence{}
+	}
+	isRenderedAgain := !change.OverwriteManualEdits && len(Compare(change.SpecBefore, change.SpecAfter)) == 0
+	return consequences(*change.SpecBefore, *change.SpecAfter, change.OverwriteManualEdits, isRenderedAgain)
+}
+
+// losesData reports whether consequences say that data is lost.
+func losesData(consequences []Consequence) bool {
+	return slices.ContainsFunc(consequences, func(c Consequence) bool { return c.Code == consequenceDataLoss })
+}
+
+// consequences returns what follows from changing before to after (SPEC §6.7). isEdited is
+// whether manual edits are overwritten, and isRenderedAgain whether the manifests are written
+// anew in any case.
+func consequences(before, after instancespec.InstanceSpec, isEdited, isRenderedAgain bool) []Consequence {
 	found := []Consequence{}
 	add := func(applies bool, code, message string) {
 		if applies {
@@ -100,8 +121,15 @@ func consequences(before, after instancespec.InstanceSpec, isEdited bool) []Cons
 	add(replaced, "rolling_restart", "Pods will be replaced one at a time.")
 	add(ownership, "ownership_restart",
 		"Pods will be replaced one at a time, because their labels name the team and the cost center.")
-	add((replaced || ownership) && min(before.Replicas, after.Replicas) == 1, "downtime_single_replica",
+	hasOnePod := min(before.Replicas, after.Replicas) == 1
+	add((replaced || ownership) && hasOnePod, "downtime_single_replica",
 		"There is only one pod. The instance is unavailable while it is replaced.")
+	if hasOnePod && before.Dragonfly != nil && before.Dragonfly.Snapshot == nil {
+		add(replaced || ownership, consequenceDataLoss,
+			"All data of the instance will be lost: only the memory of its one pod has it, and there are no snapshots.")
+		add(!replaced && !ownership && (isEdited || isRenderedAgain), consequenceDataLoss,
+			"All data of the instance will be lost if its pod is replaced: only the memory of its one pod has it, and there are no snapshots.")
+	}
 	if isRedis && before.Redis != nil && after.Redis != nil && before.Redis.StorageGb != after.Redis.StorageGb {
 		add(true, "storage_expansion", "Storage will be expanded from "+strconv.Itoa(before.Redis.StorageGb)+" GiB to "+
 			strconv.Itoa(after.Redis.StorageGb)+" GiB per pod. It cannot be reduced again.")
@@ -109,6 +137,8 @@ func consequences(before, after instancespec.InstanceSpec, isEdited bool) []Cons
 	add(!before.TLS && after.TLS, "tls_protocol_change", "Clients must connect with TLS from then on.")
 	add(before.TLS && !after.TLS, "tls_protocol_change", "Clients must connect without TLS from then on.")
 	add(isEdited, "manual_edits_overwritten", "What was edited in the fleet repository by hand will be overwritten.")
+	add(isRenderedAgain, "settings_applied",
+		"The current settings of the environment will be applied. Depending on what has changed in them, pods are replaced.")
 	return found
 }
 

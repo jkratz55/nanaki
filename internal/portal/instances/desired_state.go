@@ -4,6 +4,8 @@ import (
 	"context"
 	"reflect"
 
+	"go.uber.org/zap"
+
 	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/portal/db"
@@ -67,7 +69,24 @@ func SaveDesired(ctx context.Context, tx *db.Tx, before, next dbgen.Instance) er
 	if err != nil {
 		return err
 	}
-	return announce(ctx, tx, before, next)
+	if err := announce(ctx, tx, before, next); err != nil || next.ForeignObserved == nil || status.IsLive() {
+		return err
+	}
+	return releaseName(ctx, tx, next)
+}
+
+// releaseName records what else had the name of an instance that is history now. The Agent will not
+// report it again before something about it changes.
+func releaseName(ctx context.Context, tx *db.Tx, row dbgen.Instance) error {
+	foreign, err := DecodeObserved(row.ForeignObserved)
+	if err != nil {
+		return err
+	}
+	if err := tx.SetForeignObserved(ctx, dbgen.SetForeignObservedParams{ID: row.ID}); err != nil {
+		return err
+	}
+	// Whatever is wrong with it was logged when it was reported.
+	return NewRecorder(row.ClusterID, zap.NewNop()).Update(ctx, tx, foreign)
 }
 
 // currentStatus derives the status of an instance from its row and its change requests. The

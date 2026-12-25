@@ -37,7 +37,7 @@ func testApproval(t *testing.T, s *stack.Suite, instance *stack.Instance) {
 			map[string]any{"comment": comment}, nil))
 	}
 
-	change := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(768)})
+	change := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(768), AcknowledgeDataLoss: new(true)})
 	waiting := s.AwaitChange(t, change.ID, apiclient.ChangeRequestStatusAwaitingApproval)
 	assert.Nil(t, waiting.Approval)
 	manifest, err := s.ReadManifest(t.Context(), "dragonfly/"+instance.Name+".yaml")
@@ -46,13 +46,13 @@ func testApproval(t *testing.T, s *stack.Suite, instance *stack.Instance) {
 	decide(change, "approve", "")
 	s.AwaitChange(t, change.ID, apiclient.ChangeRequestStatusApplied)
 
-	rejected := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(1024)})
+	rejected := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(1024), AcknowledgeDataLoss: new(true)})
 	s.AwaitChange(t, rejected.ID, apiclient.ChangeRequestStatusAwaitingApproval)
 	decide(rejected, "reject", "Too much")
 	s.AwaitChange(t, rejected.ID, apiclient.ChangeRequestStatusDeclined)
 	assert.Equal(t, 768, instance.Get(t).DesiredSpec.MemoryMb)
 
-	merged := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(1024)})
+	merged := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(1024), AcknowledgeDataLoss: new(true)})
 	merged = s.AwaitChange(t, merged.ID, apiclient.ChangeRequestStatusAwaitingApproval)
 	require.NotNil(t, merged.PullRequest)
 	require.NoError(t, s.Administrator.ActOnGitHost(t.Context(), merged.PullRequest.ID, "merge"))
@@ -87,7 +87,7 @@ func testDrift(t *testing.T, s *stack.Suite, instance *stack.Instance) {
 	_, err = instance.TryUpdate(t.Context(), apiclient.UpdateInstanceRequest{Config: &config})
 	assert.Equal(t, apiclient.ErrorCodeManifestDrift, portal.CodeOf(err), err)
 
-	change := instance.Update(t, apiclient.UpdateInstanceRequest{Config: &config, OverwriteManualEdits: new(true)})
+	change := instance.Update(t, apiclient.UpdateInstanceRequest{Config: &config, OverwriteManualEdits: new(true), AcknowledgeDataLoss: new(true)})
 	s.AwaitChange(t, change.ID, apiclient.ChangeRequestStatusApplied)
 	assert.False(t, instance.Get(t).ManifestDrift)
 	restored, err := s.ReadManifest(t.Context(), path)
@@ -194,6 +194,6 @@ func testRebuild(t *testing.T, s *stack.Suite, instance *stack.Instance) {
 	})
 	require.NoError(t, s.ReadCatalog(t.Context()), "the catalog has new IDs")
 	instance.AwaitReady(t)
-	change := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(1280)})
+	change := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(1280), AcknowledgeDataLoss: new(true)})
 	s.AwaitChange(t, change.ID, apiclient.ChangeRequestStatusApplied)
 }

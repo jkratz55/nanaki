@@ -48,6 +48,9 @@ func (r review) run(ctx context.Context) (time.Duration, error) {
 	if pull.Head != *r.change.CommitSha {
 		return 0, r.reopen(ctx, "The branch was changed outside Nanaki.")
 	}
+	if err := r.checkName(); err != nil {
+		return 0, r.giveUp(ctx, err)
+	}
 	approval := Approval{Approved: true}
 	if Status(r.change.Status) == StatusAwaitingApproval {
 		mayApprove, err := r.approvers(ctx, *pull)
@@ -60,6 +63,19 @@ func (r review) run(ctx context.Context) (time.Duration, error) {
 		return r.wait(ctx, approval.Reason)
 	}
 	return r.merge(ctx, *pull, approval)
+}
+
+// giveUp withdraws the pull request because of a reason, which is the result unless somebody
+// has merged it in the meantime.
+func (r review) giveUp(ctx context.Context, reason error) error {
+	merged, err := r.withdraw(ctx, reason.Error())
+	if err != nil {
+		return err
+	}
+	if merged != nil {
+		return r.enterMerged(ctx, *merged, r.foreignApproval(*merged))
+	}
+	return reason
 }
 
 // decline closes a change request whose pull request somebody has declined or deleted.

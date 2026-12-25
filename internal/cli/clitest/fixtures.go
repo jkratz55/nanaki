@@ -128,10 +128,11 @@ func Summary(instance apiclient.InstanceDetail) apiclient.InstanceSummary {
 func Change(instance apiclient.InstanceDetail, kind apiclient.ChangeRequestType, status apiclient.ChangeRequestStatus) apiclient.ChangeRequest {
 	change := apiclient.ChangeRequest{
 		ID: ChangeID, Type: kind, Status: status, Source: apiclient.ChangeRequestSourcePortal, MergePolicy: apiclient.MergePolicyApproval,
-		RequestedBy: &apiclient.UserRef{ID: userID, Email: "dev@example.com", Name: "Devin Developer"},
-		Diff:        []apiclient.ChangedField{{Field: "memoryMb", From: 4096, To: 8192}},
-		PullRequest: &apiclient.PullRequestRef{ID: 412, URL: "https://git.example.com/pull-requests/412"},
-		CreatedAt:   noon, UpdatedAt: noon,
+		RequestedBy:  &apiclient.UserRef{ID: userID, Email: "dev@example.com", Name: "Devin Developer"},
+		Diff:         []apiclient.ChangedField{{Field: "memoryMb", From: 4096, To: 8192}},
+		Consequences: []apiclient.Consequence{{Code: apiclient.ConsequenceCodeRollingRestart, Message: "Pods will be replaced one at a time."}},
+		PullRequest:  &apiclient.PullRequestRef{ID: 412, URL: "https://git.example.com/pull-requests/412"},
+		CreatedAt:    noon, UpdatedAt: noon,
 	}
 	change.Instance.ID, change.Instance.Name, change.Instance.Engine = instance.ID, instance.Name, instance.Engine
 	return change

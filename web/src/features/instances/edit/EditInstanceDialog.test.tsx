@@ -174,6 +174,23 @@ describe('EditInstanceDialog', () => {
     });
   });
 
+  it('insists that the user knows that the data is lost', async () => {
+    const sent = acceptChanges();
+    answerWith([{ code: 'data_loss', message: 'All data of the instance will be lost.' }]);
+    const { user, dialog } = await edit();
+    await user.click(dialog.getByRole('button', { name: '5' }));
+    const consent = await dialog.findByRole('checkbox', {
+      name: 'The data is not needed any more',
+    });
+    const submit = dialog.getByRole('button', { name: 'Submit change' });
+    expect(submit).toBeDisabled();
+    await user.click(consent);
+    await user.click(submit);
+    await waitFor(() => {
+      expect(sent[0]?.body).toEqual({ replicas: 5, acknowledgeDataLoss: true });
+    });
+  });
+
   it('can overwrite what was edited by hand, even without another change', async () => {
     const sent = acceptChanges();
     const asked = answerWith([

@@ -78,19 +78,59 @@ func (r *Recorder) Update(ctx context.Context, tx *db.Tx, message *agentpb.Insta
 	if err != nil {
 		return err
 	}
-	if row.ResourceKind == key.Kind {
-		return r.observe(ctx, tx, row, message)
+	if row.Managed && !belongsTo(message, row) {
+		return r.noteForeign(ctx, tx, row, message)
 	}
-	if row.Managed {
-		// It is for the people who own the manifest in Git to sort this out.
-		r.logger.Warn("another kind of resource has the name of a managed instance; it is ignored",
-			logging.InstanceID(row.ID), logging.Instance(key.Namespace, key.Name), zap.String("kind", key.Kind))
-		return nil
+	if row.ResourceKind == key.Kind && (row.Managed || !isSuccessor(message, row)) {
+		return r.observe(ctx, tx, row, message)
 	}
 	if err := r.forget(ctx, tx, row); err != nil {
 		return err
 	}
 	return r.insert(ctx, tx, message)
+}
+
+// belongsTo reports whether a resource is what Nanaki has made for the managed instance row.
+// The name alone does not say so: anybody who may write to the namespace can use it. What did
+// belong to the instance still does if somebody has removed the ID.
+func belongsTo(message *agentpb.Instance, row dbgen.Instance) bool {
+	isKnown := row.ObservedUID != nil && *row.ObservedUID == message.GetRef().GetUid()
+	return kinds[message.GetRef().GetKind()].name == row.ResourceKind &&
+		(isKnown || message.GetAnnotations()[naming.AnnotationInstanceID] == row.ID)
+}
+
+// isSuccessor reports whether a resource has replaced the one last seen under its name. While
+// the Agent is connected, it reports the end of the old one first.
+func isSuccessor(message *agentpb.Instance, row dbgen.Instance) bool {
+	uid := message.GetRef().GetUid()
+	return uid != "" && row.ObservedUID != nil && *row.ObservedUID != uid
+}
+
+// noteForeign remembers a resource that has the name of a managed instance, but does not belong
+// to it. It is for the people who own the two to sort this out. Until then the instance shows
+// nothing of the resource, and nobody can do anything to it.
+func (r *Recorder) noteForeign(ctx context.Context, tx *db.Tx, row dbgen.Instance, message *agentpb.Instance) error {
+	if row.Observed != nil && row.ResourceKind == kinds[message.GetRef().GetKind()].name {
+		if err := r.forget(ctx, tx, row); err != nil { // There can only be one of a kind.
+			return err
+		}
+	}
+	document, err := encodeObserved(message)
+	if err != nil || row.ForeignObserved != nil && isSameObservation(row.ForeignObserved, document) {
+		return err
+	}
+	if err := tx.SetForeignObserved(ctx, dbgen.SetForeignObservedParams{ID: row.ID, ForeignObserved: document}); err != nil {
+		return err
+	}
+	if row.ForeignObserved != nil {
+		return nil
+	}
+	r.logger.Warn("a resource has the name of a managed instance, but does not belong to it",
+		logging.InstanceID(row.ID), logging.Instance(row.Namespace, row.Name), zap.Stringer("kind", message.GetRef().GetKind()))
+	if err := tx.HastenCreation(ctx, row.ID); err != nil { // It must not be merged now.
+		return err
+	}
+	return events.Notify(ctx, tx.Queries, events.ChannelChanges, "")
 }
 
 // Remove records that an instance is not in the cluster any more. It ignores what is not
@@ -111,12 +151,18 @@ func (r *Recorder) RemoveOthers(ctx context.Context, tx *db.Tx, present map[Key]
 		return err
 	}
 	for _, row := range known {
-		key := Key{Kind: row.ResourceKind, Namespace: row.Namespace, Name: row.Name}
-		if present[key] {
-			continue
-		}
-		if err := r.remove(ctx, tx, key, ""); err != nil {
+		foreign, err := DecodeObserved(row.ForeignObserved)
+		if err != nil {
 			return err
+		}
+		for _, kind := range []string{row.ResourceKind, kinds[foreign.GetRef().GetKind()].name} {
+			key := Key{Kind: kind, Namespace: row.Namespace, Name: row.Name}
+			if kind == "" || present[key] {
+				continue
+			}
+			if err := r.remove(ctx, tx, key, ""); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -130,6 +176,13 @@ func (r *Recorder) remove(ctx context.Context, tx *db.Tx, key Key, uid string) e
 	}
 	if err != nil {
 		return err
+	}
+	foreign, err := DecodeObserved(row.ForeignObserved)
+	if err != nil {
+		return err
+	}
+	if ref := foreign.GetRef(); foreign != nil && kinds[ref.GetKind()].name == key.Kind && (uid == "" || ref.GetUid() == uid) {
+		return tx.SetForeignObserved(ctx, dbgen.SetForeignObservedParams{ID: row.ID})
 	}
 	isAnother := row.ResourceKind != key.Kind || uid != "" && row.ObservedUID != nil && *row.ObservedUID != uid
 	if row.Observed == nil || isAnother {
@@ -212,15 +265,21 @@ func (r *Recorder) observe(ctx context.Context, tx *db.Tx, row dbgen.Instance, m
 	if err != nil {
 		return err
 	}
+	foreign, err := DecodeObserved(row.ForeignObserved)
+	if err != nil {
+		return err
+	}
+	if foreign != nil && foreign.GetRef().GetKind() == message.GetRef().GetKind() {
+		if err := tx.SetForeignObserved(ctx, dbgen.SetForeignObservedParams{ID: row.ID}); err != nil {
+			return err
+		}
+		row.ForeignObserved = nil
+	}
 	next := row
 	if row.Observed == nil || !isSameObservation(row.Observed, document) {
 		next.Observed = document
 	}
-	next.ObservedUID = optional(message.GetRef().GetUid())
-	next.ObservedChangeID = nil
-	if id := message.GetAnnotations()[naming.AnnotationChangeID]; uuid.Validate(id) == nil {
-		next.ObservedChangeID = &id
-	}
+	next.ObservedUID, next.ObservedChangeID = optional(message.GetRef().GetUid()), changeIDOf(message)
 	if row.FirstReadyAt == nil && message.GetPhase() == agentpb.Phase_PHASE_READY {
 		now := time.Now()
 		next.FirstReadyAt = &now
@@ -233,6 +292,14 @@ func (r *Recorder) observe(ctx context.Context, tx *db.Tx, row dbgen.Instance, m
 		}
 	}
 	return r.store(ctx, tx, row, next, message)
+}
+
+// changeIDOf returns the change request that has written the manifest of a resource.
+func changeIDOf(message *agentpb.Instance) *string {
+	if id := message.GetAnnotations()[naming.AnnotationChangeID]; uuid.Validate(id) == nil {
+		return &id
+	}
+	return nil
 }
 
 // describe fills in the columns that lists show and sort by.

@@ -150,4 +150,6 @@ func TestUpdateEnvironment_NamespaceOfAnEngineInUse(t *testing.T) {
 	f.addRedis(t, true, "provisioning")
 	requireProblem(t, namespaces("redis-2", "dragonfly"), problem.CodeInvalidState)
 	require.NoError(t, namespaces("redis-1", "dragonfly-1"), "the other engine has no instances")
+	execute(t, store, `UPDATE environments SET settings = jsonb_set(settings, '{redis,namespace}', '"redis-2"')`)
+	require.NoError(t, namespaces("redis", "dragonfly-1"), "that is where they are")
 }

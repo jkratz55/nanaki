@@ -1045,7 +1045,7 @@ For Redis a config entry becomes a `redis.conf` line through the chart's `redis.
 
 **Hard deny-list.** These keys are rejected by code even if an admin adds them to the catalog, because Nanaki manages them or because they would break the deployment:
 
-- Redis: `requirepass`, `masterauth`, `masteruser`, `port`, `tls-*` (any key with that prefix), `bind`, `dir`, `dbfilename`, `replicaof`, `slaveof`, `rename-command`, `include`, `loadmodule`, `protected-mode`, `maxmemory`, `daemonize`, `pidfile`, `logfile`, `unixsocket`, `user`, `aclfile`, and any key beginning with `sentinel`.
+- Redis: `requirepass`, `masterauth`, `masteruser`, `port`, `tls-*` (any key with that prefix), `bind`, `dir`, `dbfilename`, `replicaof`, `slaveof`, `rename-command`, `include`, `loadmodule`, `protected-mode`, `maxmemory`, `daemonize`, `pidfile`, `logfile`, `unixsocket`, `user`, `aclfile`, `min-replicas-to-write`, `min-replicas-max-lag` and their old names `min-slaves-*` (failovers rely on them, §8.7.4), and any key beginning with `sentinel`.
 - Dragonfly: `requirepass`, `port`, `admin_port`, `admin_nopass`, `tls`, `tls_*`, `no_tls_on_admin_port`, `dir`, `dbfilename`, `snapshot_cron`, `proactor_threads`, `num_shards`, `maxmemory`, `tiered_prefix`, `cluster_mode`, `replicaof`, `primary_port_http_enabled`, `memcached_port`, `aclfile`, `break_replication_on_master_restart`, `alsologtostderr`.
 
 **Seed data** (inserted by migration, editable by admins afterwards):
@@ -1867,6 +1867,7 @@ type ValuesInput struct {
 | `redis.resources` | `spec.resources` | |
 | `redis.terminationGracePeriodSeconds` | config | |
 | `redis.updateStrategy.type` | `OnDelete` | D-19 |
+| `redis.startupProbe.override` | `/health/redis_liveness.sh` every 5 s, up to 24 times | The script is content if Redis answers `LOADING`. The chart's own probe waits until the pod is ready, and ends the container after 90 seconds. That is not enough to load some gigabytes or to copy them from the master (9 GB of small keys took 98 seconds on a fast computer), so a large instance could never start again. Whether a pod is ready is for the readiness probe. |
 | `redis.podAnnotations` | `nanaki.jkratz55.github.io/restarted-at` (from the instance annotation, when present), `nanaki.jkratz55.github.io/credentials-version` (`FinalizedCredVersion`), `nanaki.jkratz55.github.io/volume-resize` (`VolumeResizeNudge`, when set) | Changing any of them creates a new StatefulSet revision. |
 | `sentinel.quorum` | `floor(replicas/2)+1` | |
 | `sentinel.resources`, `splitBrainDetection.resources`, `init.resources` | config | |
@@ -1902,17 +1903,18 @@ Everything not listed keeps the chart default. Helm silently ignores a value the
 
 ### 8.6 Post-processing pipeline
 
-`PostProcessor.Process(objects, input ValuesInput)` runs these steps in order. Each step is a separate, individually tested function. Steps 1 to 7 operate on what the chart rendered; step 8 adds the objects Nanaki builds itself.
+`PostProcessor.Process(objects, input ValuesInput)` runs these steps in order. Each step is a separate, individually tested function. Steps 1 to 8 operate on what the chart rendered; step 9 adds the objects Nanaki builds itself.
 
 1. **Kind allow-list.** Allowed kinds: `StatefulSet`, `Deployment`, `Service`, `ConfigMap`, `ServiceAccount`, `PodDisruptionBudget`, `ServiceMonitor`. Any other kind is an error (`RenderFailed/UnexpectedObject`). This catches a values mistake or chart change that would make the chart emit Secrets, Roles or NetworkPolicies.
-2. **Normalise.** Remove keys whose value is `null` and maps or lists that are empty after that, except `emptyDir: {}`, where the empty map is the setting. Elements of lists are never removed. (The chart emits bare `annotations:` in several templates, which server-side apply rejects or misreads.) Set `metadata.namespace`. This step is applied to chart output **only**. Generated objects (step 8) are never normalised this way: removing an empty `from` list from a NetworkPolicy rule would turn "no one" into "everyone" (§8.11).
+2. **Normalise.** Remove keys whose value is `null` and maps or lists that are empty after that, except `emptyDir: {}`, where the empty map is the setting. Elements of lists are never removed. (The chart emits bare `annotations:` in several templates, which server-side apply rejects or misreads.) Set `metadata.namespace`. This step is applied to chart output **only**. Generated objects (step 9) are never normalised this way: removing an empty `from` list from a NetworkPolicy rule would turn "no one" into "everyone" (§8.11).
 3. **Object labels.** Add `app.kubernetes.io/managed-by=nanaki`, `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=redis` to every object's `metadata.labels`. Do **not** copy `app.kubernetes.io/instance` or any `argocd.argoproj.io/*` key from the parent; with Argo CD label tracking that would make Argo CD claim the children.
 4. **Owner reference.** Set the `RedisInstance` as controller owner (`blockOwnerDeletion: true`) on every object.
 5. **Pod labels.** Add `nanaki.jkratz55.github.io/instance`, `nanaki.jkratz55.github.io/engine=redis`, `nanaki.jkratz55.github.io/component` (`redis` or `proxy`), and the team and cost-center labels copied from the instance to the pod templates of the StatefulSet and the Deployment (§8.5 explains why the chart's `labels` value is not used; for HAProxy it has no working one).
 6. **HAProxy pod annotations.** Add `nanaki.jkratz55.github.io/credentials-version = input.AcceptedCredVersion` and, when TLS is on, `nanaki.jkratz55.github.io/tls-cert-hash = input.Certificate.Hash()` to the Deployment's pod template. A change to either rolls the HAProxy Deployment (§8.9, §8.10).
 7. **TLS on the read-only frontend** (only when TLS is on). The chart adds `ssl crt <path>` to the master frontend's `bind` lines but not to the read-only frontend's. `PatchReadOnlyFrontendTLS` edits the `haproxy.cfg` key of ConfigMap `<name>-configmap`: it locates the frontend block that binds port 6380, and appends to each `bind` line in that block the exact `ssl crt ...` suffix found on the master frontend's `bind` lines. It returns an error if it patches zero lines or finds no suffix to copy. Because the ConfigMap content changes, the chart's `checksum/config` annotation must be recomputed: the step also sets pod-template annotation `nanaki.jkratz55.github.io/haproxy-config-hash` to the SHA-256 of the patched file. The golden file of a TLS instance guards the structure of the block; HAProxy 3.5.0 accepted that file (`haproxy -c`).
    **Toggling TLS must not restart Redis.** The Redis StatefulSet's pod template carries the chart's `checksum/init-config` annotation. On the pinned chart it does not cover `haproxy.cfg`, so the pod template is the same with and without TLS; `TestBuilder_Build_TLSLeavesRedisPodsAlone` guards this. Should a chart upgrade change it, add a step that replaces the annotation with the SHA-256 of the ConfigMap keys the Redis pods actually consume: every key of `<name>-configmap` except `haproxy.cfg` and `haproxy_init.sh`.
-8. **Generated objects.** Append the objects Nanaki builds itself from typed structs: the NetworkPolicies of §8.11 (when enabled) and, when TLS is on, the `Certificate` and the derived HAProxy PEM Secret of §8.10. They receive the same labels and owner reference as chart objects (steps 3 and 4) and are recorded in the inventory, so switching a feature off prunes them. The kind allow-list of step 1 does not apply to them.
+8. **Split-brain script.** `PatchSplitBrainScript` edits the key `fix-split-brain.sh` of the same ConfigMap, always. The chart's sidecar takes a server that refuses its password for one that is not the master. During *Finalizing* (§8.9.2), that is what a pod that was not replaced yet sees of those that were, and it could promote its own server as a second master and point every Sentinel at it. The patch adds a function that asks all members, and makes the two functions that heal do nothing if one of them answers `NOAUTH` or `WRONGPASS`. It returns an error if the script does not have the expected functions, or knows about refused passwords already.
+9. **Generated objects.** Append the objects Nanaki builds itself from typed structs: the NetworkPolicies of §8.11 (when enabled) and, when TLS is on, the `Certificate` and the derived HAProxy PEM Secret of §8.10. They receive the same labels and owner reference as chart objects (steps 3 and 4) and are recorded in the inventory, so switching a feature off prunes them. The kind allow-list of step 1 does not apply to them.
 
 #### 8.6.1 Apply and prune
 
@@ -2016,12 +2018,12 @@ After a successful `Failover`, the old master is an outdated **non-master** pod,
 `sentinel.CoordinatedFailover(ctx, topology, cfg)`:
 
 1. `CLIENT PAUSE <clientPauseMs> WRITE` on the old master. Writes block; reads continue.
-2. Poll every 100 ms, up to `catchUpTimeout`, until some replica's `slave_repl_offset` equals the master's `master_repl_offset`. Proceed after the timeout even if not equal (the pause bounds the loss to in-flight replication).
+2. Poll every 100 ms, up to `catchUpTimeout`, until the `slave_repl_offset` of some replica that may become the master (not one that is about to be removed, §8.7.6) equals the master's `master_repl_offset`. Proceed after the timeout even if not equal (the pause bounds the loss to in-flight replication).
 3. Send `SENTINEL FAILOVER mymaster` to the Sentinel in a pod that is not the old master.
 4. Poll every 250 ms, up to `failoverTimeout`, until a majority of Sentinels report a different master.
 5. `REPLICAOF` the new master on the old one, **before** the pause ends. Sentinel demotes the old master only at its next check, up to ten seconds later. Without this step it would go on calling itself master, HAProxy would go on sending it clients, and writes it accepted would be lost; in practice `min-replicas-to-write` refused them, which made the outage ten seconds long.
 6. `CLIENT UNPAUSE` on the old master. Best effort; errors are ignored because the node may already be a replica and the pause expires on its own.
-7. On timeout in step 4: `CLIENT UNPAUSE`, return an error. The rollout is recorded as stalled with the error, and rule 8 tries again after `stallRetryInterval`.
+7. `CLIENT UNPAUSE` also if no Sentinel accepts the failover in step 3. **Once one has, the pause is not ended early** if step 4 or 5 fails or the Controller stops: another server may be the master by then, and whatever the old one still accepts is lost. (With a Controller that stopped within the first second, up to 80 writes were lost in a test before this rule.) The pause runs out by itself. The Sentinels demote the old master only about ten seconds after that, because the pause also holds up what they use to watch it. In between, the chart's `min-replicas-to-write 1` with `min-replicas-max-lag 5` keeps it from accepting anything, since its replicas follow the new master by then. Nobody can change these two settings (§6.8). Measured with real servers: no write is confirmed and lost. On timeout in step 4, return an error. The rollout is recorded as stalled with the error, and rule 8 tries again after `stallRetryInterval`.
 
 Clients connected through HAProxy cannot write for about four seconds (measured on kind: about one second of pause, then `READONLY` errors until HAProxy notices the new master) and are then routed to the new master. No acknowledged write was lost in that test. Clients still holding a connection to the old master are disconnected when that pod is deleted in the next step.
 
@@ -2038,7 +2040,7 @@ Scale-down is the one change in which pods disappear without the rollout manager
 **Pre-step, before anything is applied.** It works from the pods that exist, never from the StatefulSet's replica count, because the StatefulSet can be briefly absent during a volume expansion (§8.8). A pod is *doomed* when its ordinal is `≥ spec.replicas`.
 
 1. On every doomed pod that answers, `CONFIG SET replica-priority 0`, so that Sentinel will not promote it.
-2. If the current master is doomed, wait until every Sentinel lists those pods with priority 0 (`SENTINEL REPLICAS`). Sentinel asks the replicas only every ten seconds, and a failover before that could promote another doomed pod. Then run a coordinated failover (§8.7.4) and requeue. Continue only once the master's ordinal is `< spec.replicas`. A failed attempt is repeated after `stallRetryInterval`.
+2. If the current master is doomed, wait until every Sentinel lists those pods with priority 0 (`SENTINEL REPLICAS`). Sentinel asks the replicas only every ten seconds, and a failover before that could promote another doomed pod. Wait also until a pod that stays is a replica with `master_link_status:up`: Sentinel promotes the best of them even if all are behind, and the volumes of the pods with the data are then deleted. Then run a coordinated failover (§8.7.4) and requeue. Continue only once the master's ordinal is `< spec.replicas`. A failed attempt is repeated after `stallRetryInterval`.
 3. If it is unclear which pod is the master, wait, unless the instance was never ready.
 
 Meanwhile the instance reports `Reconciled=False/ScalingDown` and phase `Updating`. The pre-step is skipped once the StatefulSet has the lower replica count. While more pods exist than desired, majorities are counted against the pods that exist, because all their Sentinels still vote. If the scale-down is withdrawn during the pre-step, the pods keep priority 0 until their next restart.
@@ -2194,7 +2196,7 @@ spec:
 
 The Secret is mounted at `/etc/nanaki/tls/` (`haproxy.tls.certMountPath`), not at the chart's default `/tmp/`, which would cover the container's temporary directory with a read-only volume. The chart uses `certMountPath` for both the volume mount and the `ssl crt` path.
 
-**Both objects are generated objects** (§8.6 step 8): they are applied through the Applier and recorded in the inventory. Turning TLS off therefore removes them through the normal prune.
+**Both objects are generated objects** (§8.6 step 9): they are applied through the Applier and recorded in the inventory. Turning TLS off therefore removes them through the normal prune.
 
 **The Secret cert-manager writes is cleaned up explicitly.** cert-manager does not delete `Secret/<name>-tls` when its `Certificate` is deleted (unless it runs with `--enable-certificate-owner-ref`, which Nanaki does not require). Left alone, a private key would outlive the instance and could be picked up by a later instance of the same name. So:
 
@@ -2629,7 +2631,7 @@ Golden files under `test/fixtures/manifests/` (`{redis,dragonfly}-{minimal,full}
 | Commit subject | `nanaki: <create\|update\|delete> <engine> <name> in <environment>` |
 | Commit trailers | `Change-Id: <uuid>`, `Instance-Id: <uuid>`, `Requested-By: <email>` |
 | PR title | Same as the commit subject |
-| PR description | Markdown: a link to the change request in the Portal, the requester, and a table of changed InstanceSpec fields (`field`, `from`, `to`). For create: the full spec as a table. For delete: a warning that data will be destroyed. |
+| PR description | Markdown: a link to the change request in the Portal, the requester, a table of changed InstanceSpec fields (`field`, `from`, `to`), and the consequences of an update (§14.4). For create: the full spec as a table. For delete: a warning that data will be destroyed. |
 | PR target | `gitops.branch` (default: the repository's default branch) |
 | PR reviewers | `gitops.defaultReviewers` (list of Bitbucket user names, as used for signing in; Bitbucket's API does not take slugs here), only for `approval` environments |
 
@@ -2903,11 +2905,12 @@ The operator does not record whether an instance has ever been ready, and pods g
 |---|---|---|
 | 1 | StatefulSet `deletionTimestamp` set | `TERMINATING` |
 | 2 | Any pod's `controller-revision-hash` differs from `status.updateRevision`, or `status.observedGeneration != metadata.generation` | `UPDATING` |
-| 3 | At least `spec.replicas` pods are Ready, and a master is known or no pod could be asked for its role | `READY` |
-| 4 | The StatefulSet is younger than 10 minutes and the Agent has not seen the release `READY` | `PROVISIONING` |
-| 5 | Otherwise | `DEGRADED` |
+| 3 | `spec.replicas` is 0 | `DEGRADED` |
+| 4 | At least `spec.replicas` pods are Ready, a master is known or no pod could be asked for its role, and a HAProxy pod is Ready unless there is no `Service/<name>-haproxy` | `READY` |
+| 5 | The StatefulSet is younger than 10 minutes and the Agent has not seen the release `READY` | `PROVISIONING` |
+| 6 | Otherwise | `DEGRADED` |
 
-Row 2 looks at the pods because `status.currentRevision` never catches up with the update strategy `OnDelete`. Row 3 does not hold it against a release if the Agent cannot talk to its pods, since the reason may be a network policy or one of the limitations in §11.6.
+Row 2 looks at the pods because `status.currentRevision` never catches up with the update strategy `OnDelete`. Row 4 does not hold it against a release if the Agent cannot talk to its pods, since the reason may be a network policy or one of the limitations in §11.6.
 
 | Field | Source |
 |---|---|
@@ -2949,6 +2952,8 @@ type PodTarget struct {
 | `DRAGONFLY` | pod IP : 9999, plaintext | none | Pod label `role=master` |
 
 `secret.Value` (package `internal/secret`) wraps a string, redacts itself as `[REDACTED]` in every formatting and encoding path (§4.2.7 rule 9), and exposes the value only through `Reveal()`.
+
+**The servers are not trusted.** With the default `watchNamespaces`, whoever may create a StatefulSet in any namespace can make something that looks like a release, and the sampler connects to it unasked. `redisconn.NewDialer`, which every connection to a server or a Sentinel uses, reads along with the replies: more than 1 MiB (16 MiB for a diagnostic), 131,072 elements or 16,384 lists on one connection end it with `ErrOversizedReply`. The client library allocates what a reply announces before it has arrived, so that `*90000000000000` would otherwise end the process, and with it the connection of the whole cluster. `Hosts` covers at most 100 pods, whatever `spec.replicas` claims.
 
 Connections are opened per use and closed afterwards. No pooling: the Dragonfly operator kills client connections on master changes, and operation volume is low.
 
@@ -3118,6 +3123,8 @@ Cluster-wide when `watchNamespaces` is empty, otherwise a Role per namespace.
 | `""` | `pods/log` | get | `logs` diagnostic |
 | `""` | `secrets` | get | Access resolver, reveal. **No** list or watch. |
 | `cert-manager.io` | `certificates` | get, list, watch | Certificate expiry, and noticing renewals without watching Secrets (§11.9) |
+
+**RBAC cannot limit `patch` to annotations.** With it alone, the Agent's ServiceAccount could change the image, the volumes and the ServiceAccount of every StatefulSet that it may patch, which amounts to control of the cluster. The chart therefore also has a `ValidatingAdmissionPolicy` with its binding (`agent.admissionPolicy.enabled`, on by default; stable since Kubernetes 1.30, which the chart needs anyway). It applies to updates by this ServiceAccount only and refuses all but these changes: the annotations `restart-requested-at`, `rotate-requested-at` and `tls-reloaded-hash` of the resources, `kubectl.kubernetes.io/restartedAt` in the pod template of a StatefulSet, and `restarted-at` in `spec.podMetadata` of a Dragonfly. `TestClusterChart_LetsTheAgentChangeOnlyItsAnnotations` tries it with a real API server.
 
 `get` on Secrets across all watched namespaces is the most sensitive grant in the system. §17.4 discusses it and how `watchNamespaces` narrows it.
 
@@ -3944,6 +3951,7 @@ CREATE TABLE instances (
   observed_uid       text,
   observed_at        timestamptz,
   observed_change_id uuid,
+  foreign_observed   jsonb,               -- like observed: what has the name of a managed instance but is not its own (§13.7.4)
   first_ready_at     timestamptz,
   -- denormalised for listing; desired values when managed, observed otherwise
   version            text,
@@ -4126,7 +4134,7 @@ Migration `0002_seed_config_keys.sql` inserts the seed rows of §6.8.
 
 Migration `0003_seed_versions.sql` inserts the initial version catalog. Redis is seeded with 8.x only (§22.1 item 3); admins can add, deprecate or disable versions afterwards.
 
-Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, `0005_change_request_conflicts.sql` adds `change_requests.conflicts`, `0006_fleet_head.sql` adds `git_state.head`, `0007_sealed_results.sql` adds the partial index `operations_sealed_idx`, `0008_cluster_address.sql` adds `clusters.connected_from`, `0009_redis_yes_no.sql` turns Redis settings of the type `bool` into enums and forbids new ones (§6.8), `0010_environment_version.sql` adds `environments.version`, which counts the changes (§14.9.1), and `0011_open_operations.sql` adds the partial index `operations_open_idx`, with which the jobs that run every 5 seconds do not read finished operations.
+Migration `0004_cluster_connection.sql` adds `clusters.connection_id`, `0005_change_request_conflicts.sql` adds `change_requests.conflicts`, `0006_fleet_head.sql` adds `git_state.head`, `0007_sealed_results.sql` adds the partial index `operations_sealed_idx`, `0008_cluster_address.sql` adds `clusters.connected_from`, `0009_redis_yes_no.sql` turns Redis settings of the type `bool` into enums and forbids new ones (§6.8), `0010_environment_version.sql` adds `environments.version`, which counts the changes (§14.9.1), `0011_open_operations.sql` adds the partial index `operations_open_idx`, with which the jobs that run every 5 seconds do not read finished operations, and `0012_foreign_resources.sql` adds `instances.foreign_observed`.
 
 | Engine | Version | Image | Default | Counts toward vCPU limit |
 |---|---|---|---|---|
@@ -4278,9 +4286,9 @@ A cancel that arrives while the worker is in the middle of pushing and opening t
 `pending`:
 1. If `branch` is set, an earlier attempt was interrupted. If `FindOpenByBranch(branch)` returns a pull request whose head is `commit_sha`, adopt it and go to step 8. Otherwise decline it, if there is one, and delete the branch; the branch name contains the change request ID, so anything on it is a leftover of this same request.
 2. `Sync`, and read the instance's file at head (it may be absent). If the repository is **already as requested**, there is nothing to do: a `delete` whose file is absent, or a file that carries this change request's ID (somebody merged the pull request before the Portal had recorded it). → `merged` with `merge_commit = head` (the transition rules below apply), and audit `change_request.nothing_to_do`.
-3. **Base check.** For a `create`, the file must not exist: → `failed`, error `file_exists`. For an `update` or a `delete`, parse the file at head and compare its spec with `spec_before`. If they differ, if the file is gone, or if it cannot be parsed, Git has moved since the request was made. → `failed`, error `stale_base`. The user re-opens the edit form, which shows the current state as soon as the indexer has adopted it. Without this check the change would silently revert whatever landed in between.
+3. **Base check.** For a `create`, the file must not exist: → `failed`, error `file_exists`. Nor may the cluster have something else of that name (`instances.foreign_observed` is set, §13.7.4): → `failed`, error `name_in_use`, because Argo CD would apply the manifest over it. For an `update` or a `delete`, parse the file at head and compare its instance ID with that of the instance, and its spec with `spec_before`. If they differ, if the file is gone, or if it cannot be parsed, Git has moved since the request was made. → `failed`, error `stale_base`. The user re-opens the edit form, which shows the current state as soon as the indexer has adopted it. Without this check the change would silently revert whatever landed in between.
 4. `update` without `overwrite_manual_edits`: if `instances.manifest_drift`, or if somebody has edited the file (its checksum is wrong, and it is not what `manifest.Render` makes of its own spec with `instances.render_inputs`, §10.2) → `failed`, error `manifest_drift`, and `instances.manifest_drift = true`, so that the UI asks for the confirmation next time.
-5. `create`/`update`: `manifest.Render` with `RenderMeta{InstanceID, ChangeID: cr.id, RequestedBy}`, the current settings of the environment and the current catalog entry of the version. An error → `failed`, error `render_failed`. Store `branch`, `base_commit` and `render_inputs` **before** pushing, so that step 1 finds the branch after a crash.
+5. `create`/`update`: `manifest.Render` with `RenderMeta{InstanceID, ChangeID: cr.id, RequestedBy}`, the current settings of the environment and the current catalog entry of the version. An error → `failed`, error `render_failed`. So does an environment that uses another namespace for the engine now than the one the instance is in: Argo CD would delete the instance with its data and create an empty one. Store `branch`, `base_commit` and `render_inputs` **before** pushing, so that step 1 finds the branch after a crash.
 6. `PushBranch` with the file edit (content, or delete), plus the marker file of §10.4 if the engine directory lacks it. Record `git_state.last_successful_push_at`. Store `commit_sha` before the pull request is opened: step 1 needs it to tell the Portal's commit from anybody else's.
 7. `Open` the pull request (reviewers only for `approval`).
 8. → `pr_open` (policy `auto`) or `awaiting_approval` (policy `approval`), by guarded update, with `pr_id`, `pr_url` and `pr_version`. Audit `change_request.pr_opened`.
@@ -4288,6 +4296,7 @@ A cancel that arrives while the worker is in the middle of pushing and opening t
 `pr_open`:
 1. `Get` the PR. `MERGED` → `merged` (someone merged it in Bitbucket). `DECLINED` → `declined` with `error = "pull_request_declined: …"`; a pull request that does not exist any more likewise, with `pull_request_deleted`.
 2. If `Head` is not `commit_sha`, somebody has pushed to the branch, and merging would apply what nobody has approved. Treat it like a conflict (step 3), with the comment "The branch was changed outside Nanaki".
+   If it is a `create` and the cluster has something else of that name by now (step 3 of `pending`), decline the pull request, delete the branch, → `failed`, error `name_in_use`.
    Otherwise `Mergeability`. Mergeable → check that nobody has cancelled the change request meanwhile, `Merge` with the version from step 1 (if that is out of date, look again a second later), delete the branch, → `merged` with `merge_commit`, `merged_at`; wake the indexer.
 3. Conflicted → clear `commit_sha`, `Decline` with a comment, delete the branch, clear the other Git fields, `conflicts++`, → `pending` (re-render on the new head), audit `change_request.reopened`. The third time → `failed`, error `merge_conflict`. `commit_sha` goes first because it says what is intended: if the Portal stops after it has declined the pull request, the next attempt finds a declined or missing pull request without a `commit_sha`, and goes on with the replacement instead of taking it for somebody else's decision.
 4. Vetoed → stay; store the joined vetoes in `merge_blocked_reason` and in `git_state.last_veto_reason`; retry in `pollInterval`. The reason disappears when it no longer applies, and when the change request is closed.
@@ -4351,13 +4360,15 @@ An admin cannot approve their own change request in the Portal unless `gitops.al
 A pass:
 
 1. Read `git_state` and the time of the database, then `Sync`, and store the head in `git_state.head`.
-2. Collect the paths to look at. If `indexed_commit` is null or unknown to the clone: everything in `ListFiles(head, basePath)`, plus the `git_path` of every managed instance whose file should be there and is not. Otherwise `ChangedFiles(indexed_commit, head, basePath)`. In both cases also the files of instances for which a Portal change request was recorded as merged since `indexed_at`: somebody may have edited the file on top of that merge before the worker recorded it, and the worker then wrote the older state.
+2. Collect the paths to look at. If `indexed_commit` is null or unknown to the clone: everything in `ListFiles(head, basePath)`, plus the `git_path` of every managed instance whose file should be there and is not. Otherwise `ChangedFiles(indexed_commit, head, basePath)`. In both cases also the files of instances for which a Portal change request was recorded as merged since `indexed_at`: somebody may have edited the file on top of that merge before the worker recorded it, and the worker then wrote the older state. And also the files that have an unresolved warning, because the reason may not have been in the file: a missing team, a name that was taken.
 3. If files are gone and **nothing at all** is left below `basePath`, the pass fails. Then the settings are wrong or somebody has made a mistake, and Argo CD does not delete everything in that case either (§10.4).
 4. For every path matching `<basePath>/<cluster>/(redis|dragonfly)/<name>.yaml` (others are ignored; the marker file is ignored), those present at head first, so that a renamed file is not taken for a deleted one:
    - **Present at head:** `manifest.Parse`, resolve the cluster by the directory and the environment by the spec, and apply the rules of §10.6:
      - Known `InstanceID`: update `desired_spec`, `git_path`, `git_present = true`, team and cost center from the spec, the denormalised columns, and `manifest_drift` with `render_inputs` (§10.2). `git_commit` is the head if anything of this changes. When the worker has already recorded this commit for the instance (§13.6.5, "The transition to `merged` updates the instance"), there is nothing to change and nothing is written.
+     - If the environment uses another namespace for the engine than the file does, the instance is adopted with a warning. It cannot be changed until an administrator has corrected the environment (`409 invalid_state`).
      - If the spec differs from the cached one, insert a synthetic change request (`source = git`, `status = merged`, `spec_before`, `spec_after`, `merge_commit = head`) and audit `change_request.found_in_git`. The exception is a file whose `ChangeID` is a Portal change request of this instance that is still open and has the same `spec_after`: somebody has merged it on the Git host, and the worker is about to notice. That the `ChangeID` is known is not enough, because hand edits and reverts keep it.
-     - Unknown `InstanceID` with a valid spec: insert the instance (`managed = true`, `status` derived, `created_by = NULL`) and a synthetic `create` change request. The cluster's row is locked meanwhile, which keeps its Agent from reporting the instance.
+     - Unknown `InstanceID` with a valid spec: insert the instance (`managed = true`, `status` derived, `created_by = NULL`) and a synthetic `create` change request. The cluster's row is locked meanwhile, which keeps its Agent from reporting the instance. What the Agent has reported under that name becomes the observed state only if it carries this ID, and `foreign_observed` otherwise.
+     - Unknown `InstanceID` in the file of a managed instance: a warning, because it may be a mistake. If the cluster also has a resource with the new ID (`foreign_observed`), the old instance was deleted and another one got its name since the backup from which the database was restored. Then the old one is dealt with as if its file were gone and becomes `deleted`, and the new one is inserted.
    - **Absent at head:** if a managed instance has this `git_path`: `git_present = false`; unless a Portal `delete` change request is open or merged for it, insert a synthetic `delete` change request.
    - What is wrong with the file becomes an `indexer_warnings` row. There is at most one unresolved warning for each path. It is resolved when the file is read again and is in order, or gone.
 5. Set `git_state.indexed_commit = head`, `indexed_at` = the time of step 1, `last_error = NULL`. If somebody has requested a re-index since step 1 (which sets `indexed_commit` to null), it stays null.
@@ -4432,11 +4443,15 @@ For each `InstanceUpdate`:
 
 1. **Locate the row.** Rows with status `deleted` or `rejected` are never candidates.
    a. If annotation `nanaki.jkratz55.github.io/instance-id` is a UUID and a live row with that ID exists **in this cluster with the same namespace and name**: use it.
-   b. Else the live row with `(cluster_id, namespace, name)`.
+   b. Else the live row with `(cluster_id, namespace, name)`. If it is managed, step 3 says whether the resource belongs to it.
    c. Else insert a new row: `managed = false`, `engine` and `resource_kind` from the message, `environment_id` = the cluster's environment if one exists, team from label `nanaki.jkratz55.github.io/team` if it resolves to an active team (`team_source = label`). An unknown instance that is already `TERMINATING` is not inserted.
    An `instance-id` annotation that points to a row in another cluster, or with a different name, is ignored and logged: a copied manifest must not hijack another instance.
 2. **Tombstones.** If the `instance-id` annotation names a row that is `deleted`, the update is **dropped** (logged at debug): it describes a resource that Argo CD is in the middle of pruning, or one it briefly created from an intermediate commit. It must neither revive the deleted row nor appear as a new unmanaged instance. The matching `InstanceRemoved` is ignored in the same way.
-3. **Kind change.** If the located row's `resource_kind` differs from the message's (for example an unmanaged redis-ha release was replaced by a managed `RedisInstance` of the same name), and the row is unmanaged, mark it `deleted` and continue from 1c. If the row is managed, log a warning and drop the update: the manifest in Git still claims the name, and only its owners can settle that.
+3. **Kind change.** If the located row's `resource_kind` differs from the message's (for example an unmanaged redis-ha release was replaced by a managed `RedisInstance` of the same name), and the row is unmanaged, mark it `deleted` and continue from 1c. If the row is managed:
+
+   **Foreign resources.** A resource belongs to a managed row only if it has its `resource_kind` and carries its ID, or is the one last seen as such (`observed_uid`), from which somebody has removed the ID. Anybody who may write to the namespace can use a name, also while a request waits for its approval, and the team of the row must not be able to reveal the password of, flush or restart what belongs to others. Anything else is stored in `foreign_observed` and otherwise ignored; if it is of the row's kind, what was observed before is gone and is cleared. The first time, a warning is logged and the worker is woken, so that a `create` fails before it is merged (§13.6.5). `foreign_observed` is cleared by the matching `InstanceRemoved`, by a snapshot without the resource, and when the instance's own resource of that kind is reported. When the row becomes `rejected` or `deleted`, the foreign resource is recorded as an unmanaged instance, because the Agent does not repeat its report.
+
+   **Successors.** If the row is unmanaged, of the same kind, and `observed_uid` is another one, the old resource was deleted while the Agent was not connected. Mark the row `deleted` and continue from 1c: its owner, metrics and diagnostics are not those of the new one.
 4. **Write** `observed` (protojson), `observed_uid`, `observed_at`, `observed_change_id` (from annotation `nanaki.jkratz55.github.io/change-id`), `first_ready_at` (set once when phase first becomes `READY`). For unmanaged rows also write the denormalised `version`, `memory_mb`, `replicas`, `vcpus` from the message, and the team from its label: the assignment follows the label, and ends with it, unless an administrator has assigned the instance.
 5. **Derive status** (§6.9).
 6. If nothing differs from the stored row, which is usual during a snapshot, stop: nothing is written, not even `observed_at`. Otherwise write the row and publish `instance.updated`, also to a team that has just lost the instance. If the instance has a change request in status `merged`, `NOTIFY nanaki_changes`.
@@ -4554,7 +4569,7 @@ This is an operational aid, not legal advice; §22.1 lists licence review as an 
 
 If the database is restored from an old backup, or started empty:
 
-1. `portal catalog import --file catalog.yaml` (from the most recent file of `catalog export --directory`, which the Helm chart can run as a CronJob writing to a persistent volume, §19.2; suspend the CronJob meanwhile) restores teams, cost centers, versions, config keys, clusters and environments. **A backup that an older release has written can always be imported**, because it may be the only one. What that release allowed and this one refuses is converted (Redis settings of the type `bool`, §6.8) or accepted with a warning (environments that share a Key Vault with overlapping prefixes; the Controller refuses to overwrite the secrets of another cluster anyway, §8.9.4). Whoever makes a rule stricter has to extend the import.
+1. `portal catalog import --file catalog.yaml` (from the most recent file of `catalog export --directory`, which the Helm chart can run as a CronJob writing to a persistent volume, §19.2; suspend the CronJob meanwhile) restores teams, cost centers, versions, config keys, clusters and environments. **A backup that an older release has written can always be imported**, because it may be the only one. What that release allowed and this one refuses is converted (Redis settings of the type `bool`, §6.8) or accepted with a warning (environments that share a Key Vault with overlapping prefixes; the Controller refuses to overwrite the secrets of another cluster anyway, §8.9.4). The same holds within one release for what was retired after it was put to use: a team may have a default cost center that is not active any more. Whoever makes a rule stricter has to extend the import.
 2. Cluster tokens are not in the export. Create new tokens and update the Agents' Secrets (the Agent re-reads the token file on every connect).
 3. Starting the Portal scans the fleet repo, because `git_state.indexed_commit` is null; `portal reindex` does the same without a running Portal. (A restored backup knows which commit was indexed when it was made, so the next pass brings it up to date.) This recreates every managed instance from its manifest: ID from `nanaki.jkratz55.github.io/instance-id`, spec from `nanaki.jkratz55.github.io/spec`, team and cost center from the spec. If this happens before step 1, there are only warnings; repeat it afterwards.
 4. Agents connect and send snapshots, restoring observed state and re-discovering unmanaged instances.
@@ -4837,7 +4852,7 @@ Readable by any authenticated user; these feed the forms.
 |---|---|
 | `GET /instances` | List. Filters: `engine`, `environmentId`, `environment` (exact environment name), `clusterId`, `teamId`, `status` (repeatable), `managed` (bool), `name` (**exact** name match), `q` (case-insensitive substring of name), `includeDeleted` (default false; also hides `rejected`). Sort: `name` (default), `createdAt`, `status`, `memoryMb`, `version`. `name` together with `environment` identifies at most one managed instance, which is what the CLI uses to resolve `<environment>/<name>`. |
 | `POST /instances/validate` | Dry run of a create. Body: the create body. Always `200` with `{"valid", "fields": [...], "derived": {...}, "warnings": [...]}`. What a real request answers with an error of its own is an entry of `fields` here: `name` with `name_taken`, and `dragonfly.shards` with `dragonfly_vcpu_limit_exceeded`. Needs the same permission as the create. |
-| `POST /instances/{id}/validate` | Dry run of an update. Body: the update body. Same response; `derived` describes the instance as it would be after the change, and includes `changes` (below). It does not insist on `overwriteManualEdits` and `acknowledgeTlsChange`, but names the consequences. `409` as for the `PUT` if no change is possible at all. |
+| `POST /instances/{id}/validate` | Dry run of an update. Body: the update body. Same response; `derived` describes the instance as it would be after the change, and includes `changes` (below). It does not insist on `overwriteManualEdits`, `acknowledgeTlsChange` and `acknowledgeDataLoss`, but names the consequences. `409` as for the `PUT` if no change is possible at all. |
 | `POST /instances` | Provision. `202` with `{"instance": InstanceDetail, "changeRequest": ChangeRequest, "warnings": [...]}`. |
 | `GET /instances/{id}` | `InstanceDetail`. |
 | `PUT /instances/{id}` | Change a managed instance. Requires `If-Match`. `202` with `{"instance", "changeRequest", "warnings"}`. |
@@ -4902,6 +4917,7 @@ Update body. All properties are optional and follow the omitted-versus-null rule
   "renderAgain": false,                 // admin only: write the manifests anew even if nothing else changes
   "overwriteManualEdits": false,        // required true when manifestDrift
   "acknowledgeTlsChange": false,        // required true when tls changes
+  "acknowledgeDataLoss": false,         // required true when data_loss is among the consequences
   "reason": ""
 }
 ```
@@ -4929,7 +4945,11 @@ With `renderAgain`, such an update is a change request all the same. New setting
  ]}
 ```
 
-`changes` is computed by the server because only the server knows the inputs (the storage factor, for instance, is not exposed to clients). Codes: `rolling_restart`, `storage_expansion`, `tls_protocol_change`, `manual_edits_overwritten`, `downtime_single_replica`, `ownership_restart`, `settings_applied`.
+`changes` is computed by the server because only the server knows the inputs (the storage factor, for instance, is not exposed to clients). Codes: `rolling_restart`, `storage_expansion`, `tls_protocol_change`, `manual_edits_overwritten`, `downtime_single_replica`, `ownership_restart`, `settings_applied`, `data_loss`.
+
+**`data_loss`.** A Dragonfly instance with one pod and no snapshot volume has its data only in the memory of that pod. Everything that replaces the pod deletes all of it: any change but a second replica, also of the team only, and, depending on what is new, applying the settings of the environment or overwriting manual edits. That must not look like a short interruption. The `PUT` insists on `acknowledgeDataLoss` (`422` for that field), the forms and the CLI ask for it separately, and the restart in the web application and the CLI says the same.
+
+**Change requests carry their consequences** (`consequences`, for updates), computed from `spec_before`, `spec_after` and `overwrite_manual_edits`. Whoever approves has not seen the form: the page of the change request, the dialog to approve it, `nanaki change get` and the description of the pull request show them. The audit entry `instance.update` has `overwritesManualEdits` and `losesData`.
 
 ### 14.5 Metrics response
 
@@ -4989,6 +5009,7 @@ Each series has exactly one entry per timestamp; `null` marks a bucket with no d
   "pendingAction": null,                        // "cancel" | "reject" while the worker has not yet carried it out (§13.6.6)
   "requestedBy": {"id": "…", "email": "…", "name": "…"}, "reason": "",
   "diff": [{"field": "memoryMb", "from": 4096, "to": 8192}],     // for create: every field with from = null; empty for delete
+  "consequences": [{"code": "rolling_restart", "message": "Pods will be replaced one at a time."}], // of an update (above); else empty
   "specBefore": { /* InstanceSpec or null */ }, "specAfter": { /* InstanceSpec or null */ },
   "pullRequest": {"id": 412, "url": "https://bitbucket.example.com/projects/OPS/repos/fleet/pull-requests/412"}, // or null
   "approval": {"source": "portal", "by": "admin@example.com", "at": "…"},   // or null; "bitbucket": by is the slug, at the time of the merge
@@ -5059,7 +5080,7 @@ The table above lists the endpoints; this one fixes their contracts. "Create" ma
 | | `clusterId` | required | no | A cluster backs at most one environment (`409 invalid_state` if taken) |
 | | `displayName`, `active`, `sortOrder` | required, optional, optional | yes | Sort: `sortOrder`, then `name` |
 | | `etag` | read-only | | Changes with every change of the environment |
-| | `settings` | required | yes, with two exceptions | Validated as a whole against §6.12. **`settings.redis.namespace` and `settings.dragonfly.namespace` cannot change while the environment has a live managed instance of that engine** (`409 invalid_state`): existing instances would be left behind in the old namespace while the Portal rendered them into the new one. All other settings may change at any time and apply to future renders only; values that Kubernetes treats as immutable for an existing instance (storage classes) are pinned in each instance's InstanceSpec at creation and are not re-read (§6.4) |
+| | `settings` | required | yes, with two exceptions | Validated as a whole against §6.12. **`settings.redis.namespace` and `settings.dragonfly.namespace` cannot change while the environment has a live managed instance of that engine in another namespace than the new one** (`409 invalid_state`): existing instances would be left behind in the old namespace while the Portal rendered them into the new one. All other settings may change at any time and apply to future renders only; values that Kubernetes treats as immutable for an existing instance (storage classes) are pinned in each instance's InstanceSpec at creation and are not re-read (§6.4) |
 | Version | `engine`, `version` | required | no | `version` is a semantic version without `v` and without build metadata |
 | | `image` | required | while unused | Immutable while a live managed instance or an open change request has the version: changing it would silently alter what those instances run on their next render, so add a new version instead. Before that it can change, so that a company that mirrors images can correct the versions the migrations insert |
 | | `status`, `isDefault`, `notes`, `licenseNote`, `countsTowardVcpuLimit` | optional | yes | Only an `active` version can be the default. Sort: `engine`, then version descending (semantic) |
@@ -5171,7 +5192,7 @@ Conventions:
 2. Named exports only. Route modules (`*Page.tsx`) are the exception: they default-export for `lazy`. ESLint enforces it.
 3. Feature folders do not import from each other except through a feature's `index.ts`. `components/` and `lib/` import from no feature.
 4. Components are function components with explicit prop types. No `any`; `unknown` plus narrowing at boundaries.
-5. Server state lives only in TanStack Query. There is no global client-state library; UI state is local, URL state lives in the URL (filters, tabs, ranges).
+5. Server state lives only in TanStack Query. Its `networkMode` is `always`: by default, a mutation that is confirmed while the browser is offline waits without a word and is carried out whenever the connection returns, and nobody may still want a flush then. There is no global client-state library; UI state is local, URL state lives in the URL (filters, tabs, ranges).
 6. Every exported component, hook and function has a TSDoc comment stating its purpose (PROJECT.md style item 6).
 7. Styling uses the `sx` prop and theme tokens. No inline hex colours or pixel literals outside `theme.ts`. MUI 9 specifics: `Grid` uses `size={{ xs: 12, md: 6 }}` (no `item`), system props are removed from `Box`/`Stack`/`Typography` (use `sx`), and `slots`/`slotProps` replace `components`/`componentsProps`.
 
@@ -5393,7 +5414,7 @@ After confirmation, mutating dialogs switch to `OperationProgress`: status, prog
 #### 15.7.4 Change requests (`/changes`, `/changes/:id`)
 
 - List: filters Status, Environment, Team, "Requested by me", and for admins "Needs approval" (default on when the admin has pending items). The address contains the filters: `status`, `environment`, `team`, `mine=only`, `approval=needed`, `sort`, `page`, `pageSize`. An address without any means the default; `approval=any` says that the admin wants to see everything. Columns: Instance, Type, Status, Environment, Requested by, Created, Pull request (external link).
-- Detail: header (type, instance link, status); `SpecDiff` (a table of changed fields with before and after; whole spec for create; a destructive warning for delete); the timeline (Requested → Pull request opened → Approved, in approval environments → Merged → Applied; a change that was made in Git has only "Changed in Git" and Applied; one that was declined, cancelled, superseded or has failed ends there); the PR link; `mergeBlockedReason` and `error` in alerts; a warning when `applyDelayed`; `ApprovalActions` (Approve with optional comment; Reject with required comment; Cancel; Retry) according to `permissions`.
+- Detail: header (type, instance link, status); `SpecDiff` (a table of changed fields with before and after; whole spec for create; a destructive warning for delete), and the consequences; the dialog to approve shows them again; the timeline (Requested → Pull request opened → Approved, in approval environments → Merged → Applied; a change that was made in Git has only "Changed in Git" and Applied; one that was declined, cancelled, superseded or has failed ends there); the PR link; `mergeBlockedReason` and `error` in alerts; a warning when `applyDelayed`; `ApprovalActions` (Approve with optional comment; Reject with required comment; Cancel; Retry) according to `permissions`.
 
 #### 15.7.5 Teams
 
@@ -5473,9 +5494,9 @@ Instances are addressed as `<environment>/<name>` or by ID. `<name>` alone is ac
 | `nanaki instance get <ref>` | Detail: status, endpoints, pods, conditions, pending change. |
 | `nanaki instance create redis --name --env --team --cost-center --version --memory 4Gi --replicas 3 [--tls] [--config k=v ...] [--reason] [--wait]` | Provision Redis. `--memory` accepts `Mi`/`Gi` suffixes. |
 | `nanaki instance create dragonfly ... --shards 4 [--snapshots] [--snapshot-cron "0 */6 * * *"] [--snapshot-storage 16Gi] [--tiering-storage 64Gi]` | Provision Dragonfly. `--snapshots` alone creates a snapshot volume with no schedule (save on shutdown only). `--snapshot-cron` implies `--snapshots`. `--snapshot-storage` overrides the derived volume size and requires snapshots. |
-| `nanaki instance update <ref> [--version] [--memory] [--replicas] [--tls=true\|false] [--config k=v] [--unset-config k] [--shards] [--snapshot-cron] [--team] [--cost-center] [--reason] [--allow-downgrade] [--overwrite-manual-edits] [--acknowledge-tls-change] [--yes] [--wait]` | Change spec. Reads the current spec, applies the flags, calls the update-validate endpoint to print the diff and the consequences (`derived.changes`), then sends `PUT` with `If-Match`. `--snapshot-cron ""` pauses the schedule. The three acknowledgement flags map one-to-one onto the API's `allowDowngrade`, `overwriteManualEdits` and `acknowledgeTlsChange`; **`--yes` skips only the interactive confirmation and never implies any of them**, so a script cannot switch an instance's protocol or overwrite hand edits by accident. If the consequences need one that is missing, the command names the flag and exits with code 5 before it asks. `--config` and `--unset-config` change single settings, although the API replaces all of them. Prints the diff and asks for confirmation unless `--yes`. |
+| `nanaki instance update <ref> [--version] [--memory] [--replicas] [--tls=true\|false] [--config k=v] [--unset-config k] [--shards] [--snapshot-cron] [--team] [--cost-center] [--reason] [--allow-downgrade] [--overwrite-manual-edits] [--acknowledge-tls-change] [--acknowledge-data-loss] [--yes] [--wait]` | Change spec. Reads the current spec, applies the flags, calls the update-validate endpoint to print the diff and the consequences (`derived.changes`), then sends `PUT` with `If-Match`. `--snapshot-cron ""` pauses the schedule. The four acknowledgement flags map one-to-one onto the API's `allowDowngrade`, `overwriteManualEdits`, `acknowledgeTlsChange` and `acknowledgeDataLoss`; **`--yes` skips only the interactive confirmation and never implies any of them**, so a script cannot switch an instance's protocol, overwrite hand edits or delete the data by accident. If the consequences need one that is missing, the command names the flag and exits with code 5 before it asks. `--config` and `--unset-config` change single settings, although the API replaces all of them. Prints the diff and asks for confirmation unless `--yes`. |
 | `nanaki instance delete <ref> [--reason] [--yes] [--wait]` | Asks the user to type the name unless `--yes`. |
-| `nanaki instance restart <ref> [--yes] [--wait]` | Asks for confirmation, in a production environment by typing the name. |
+| `nanaki instance restart <ref> [--yes] [--wait]` | Asks for confirmation, by typing the name in a production environment, or if all data is lost with the only pod (`data_loss`, §14.4). |
 | `nanaki instance flush <ref> [--db N] [--yes]` | Typed confirmation unless `--yes`. Waits for the result. |
 | `nanaki instance rotate-password <ref> [--yes] [--wait]` | Typed confirmation unless `--yes`. |
 | `nanaki instance credentials <ref> [--field password\|username\|url]` | Reveals credentials. Prints only the requested field when `--field` is given, for use in scripts. `url` is `<scheme>://default:<password>@<primary host>:<port>`, where the scheme is `rediss` when the instance has TLS and `redis` otherwise, and the password is percent-encoded (generated passwords are alphanumeric, but an unmanaged instance's password can contain anything). The Portal's connection card shows the same form with `<password>` as a placeholder. An instance without a primary endpoint (unmanaged, Sentinel only) has no `url`; the command says so and exits with code 1. |
@@ -5510,7 +5531,7 @@ Instances are addressed as `<environment>/<name>` or by ID. `<name>` alone is ac
 ### 17.2 Trust relationships, stated plainly
 
 - **A compromised Portal** can issue any command the protocol defines to any cluster: restart, flush, diagnostics, rotate, and reveal (it chooses the key the result is sealed to). It can also push to the fleet repo. It **cannot** run arbitrary commands or arbitrary Kubernetes API calls: the Agent implements a closed set of commands with validated parameters, and there is no "exec" or "apply" command. Deployments are limited by the Argo CD project (17.6).
-- **A compromised Agent** can read Secrets in its watched namespaces, restart workloads through the three annotation patches, and send false status. It cannot write Secrets, change specs, or write to Git.
+- **A compromised Agent** can read Secrets in its watched namespaces, restart workloads through the annotation patches, and send false status. It cannot write Secrets, change specs, or write to Git. That it cannot change specs is due to the admission policy of §11.10; without it, a compromised Agent controls the cluster.
 - **A compromised Controller** can read and write Secrets and workloads in its watched namespaces and write to the configured Key Vault.
 - **A stolen agent token** lets an attacker connect as that cluster. The legitimate Agent is superseded and logs it; the Portal shows the session change in the audit log (`cluster.session_replaced` with both session IDs and addresses). An entry is written when a session takes over from another Agent process that still counts as connected; an Agent that merely reconnects keeps its session ID and causes none. The address is that of the peer or, behind one of `http.trustedProxyCidrs`, what the gateway says in `x-forwarded-for`. Tokens can be revoked individually.
 
@@ -5663,7 +5684,7 @@ Spans contain neither SQL, arguments, query strings nor what PostgreSQL says abo
 
 ### 18.5 Suggested alerts (documentation deliverable)
 
-No Portal, or no Controller in a cluster, for 5 minutes; an Agent is not connected for 5 minutes; a background job has missed two runs in a row; a change request has been `merged` without evidence for 15 minutes; indexer has not succeeded for 10 minutes; Bitbucket error rate above 20 % for 10 minutes, including refused credentials; a `RedisInstance` has `RolloutComplete=False/Stalled`; `KeyVaultSynced=False` for 15 minutes; Agent metrics dropped; Dragonfly vCPUs above the limit. They are `PrometheusRule` objects in `deploy/prometheus`: one for every cluster, and one for where the Portal runs, because an alert about something that is absent would always fire elsewhere. `docs/runbooks.md` says what to do about each. `make lint` tests them with `promtool` and the series in `alerts_test.yaml`: that they fire when they should, and are silent when all is well. A stalled rollout is visible as the phase `Degraded`. `test/integration/runbooks_test.go` checks that every metric and phase in the rules exists, that every alert has a test and a runbook, and that §8.14, §11.11 and §18.2 list exactly the metrics of the code.
+No Portal, or no Controller in a cluster, for 5 minutes; an Agent is not connected for 5 minutes; a background job has missed two runs in a row; a change request has been `merged` without evidence for 15 minutes; indexer has not succeeded for 10 minutes; Bitbucket error rate above 20 % for 10 minutes, including refused credentials; pushes to the fleet repository fail and none succeeds; a `RedisInstance` has `RolloutComplete=False/Stalled`; `KeyVaultSynced=False` for 15 minutes; Agent metrics dropped; Dragonfly vCPUs above the limit. They are `PrometheusRule` objects in `deploy/prometheus`: one for every cluster, and one for where the Portal runs, because an alert about something that is absent would always fire elsewhere. `docs/runbooks.md` says what to do about each. `make lint` tests them with `promtool` and the series in `alerts_test.yaml`: that they fire when they should, and are silent when all is well. A stalled rollout is visible as the phase `Degraded`. `test/integration/runbooks_test.go` checks that every metric and phase in the rules exists, that every alert has a test and a runbook, that the runbooks name jobs that exist, and that §8.14, §11.11 and §18.2 list exactly the metrics of the code.
 
 ---
 
@@ -5983,7 +6004,7 @@ Packages are sized for one implementer (or agent) each. "Depends on" lists hard 
 | WP-12 | Credentials (basic) | `controller/credential` steady state (§8.9.1) | WP-02 | Secret generated once, metadata repaired when damaged, never regenerated; a Secret owned by someone else is refused |
 | WP-13 | Engine clients | `internal/engine/{redisconn,sentinel,dragonfly}` | WP-00 | Engine integration tests of §20.3 |
 | WP-14 | Rollout manager | `controller/rollout` (§8.7), its metrics (§8.14), restart annotation handling, scale-down pre-step and Sentinel membership reset (§8.7.6) | WP-11, WP-13 | `Decide` table tests including the regression cases of §20.2; e2e upgrade and restart show exactly one failover; "Restart is real" e2e suite |
-| WP-15 | TLS and network policy | Reconciling the generated objects of WP-10 in the cluster: Certificate and derived Secret (§8.10), their place in apply and inventory (§8.6 step 8), TLS clean-up (§8.4 steps 8 and 15), `controller/tlssecret` janitor | WP-11 | Redis TLS and Network policy e2e suites |
+| WP-15 | TLS and network policy | Reconciling the generated objects of WP-10 in the cluster: Certificate and derived Secret (§8.10), their place in apply and inventory (§8.6 step 9), TLS clean-up (§8.4 steps 8 and 15), `controller/tlssecret` janitor | WP-11 | Redis TLS and Network policy e2e suites |
 | WP-16 | Volumes and deletion | §8.8, scale-down clean-up (§8.4 step 14), the e2e suites for deletion and name reuse (the code for both is in WP-11) | WP-11, WP-14 | Unit and envtest coverage; delete e2e leaves no PVCs; StatefulSet recreation and Deletion and name reuse e2e suites |
 | WP-17 | Key Vault | `controller/keyvault`, its metric (§8.14), §8.9.4, finalizer | WP-12 | Fake-store tests including 409 recovery; manual check against a real vault recorded |
 | WP-18 | Rotation | §8.9.2, §8.9.3 | WP-13, WP-14, WP-17 | Rotation e2e suites for both engines; the `controller/credential` regression cases of §20.2 |
@@ -6133,7 +6154,7 @@ The first draft of this specification was put through an adversarial review (`SP
 | 1.6, 1.14 | Managed deletes never completing; late reports reviving deleted rows; cancel racing the worker; change requests stuck in `merged` | D-32, §6.10 (`superseded`), §13.6.5, §13.7.4 |
 | 1.7 | Deletion racing Key Vault clean-up and name reuse | D-39, §8.12, §11.5.2 |
 | 1.8 | Rotation: crash could lose the working password; second rotation during the final rollout; no resume condition; no timer requeue; no exclusion with rollouts | D-34, §7.2, §8.9 |
-| 1.9 | TLS objects and Secrets never removed; PEM concatenation; mount path | D-39, §8.4 steps 8 and 15, §8.6 step 8, §8.10 |
+| 1.9 | TLS objects and Secrets never removed; PEM concatenation; mount path | D-39, §8.4 steps 8 and 15, §8.6 step 9, §8.10 |
 | 1.11, 1.12 | Stale Sentinel membership after scale-down; announce Services pruned too early; expansion ordering, phase flash and offline resize | §8.6.1, §8.7.6, §8.8, §8.13 |
 | 1.13 | A second update could revert the first; render inputs never stored; HTML escaping in the spec annotation | §6.4 (`CanonicalJSON`), §10.2, §13.6.5 ("The transition to `merged` updates the instance", stale-base check) |
 | 1.15, 2.6 | Empty monitoring list opening a policy to everyone; a monitoring namespace having admin access to Dragonfly | §6.12 (`monitoringPodSelector`), §8.11, §9.4 |

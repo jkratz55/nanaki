@@ -289,6 +289,11 @@ that existing instances appear in the Portal too. For that it may read every Sec
 which it knows the name; it cannot list them. If you do not need this, set
 `agent.watchAllNamespaces: false`, or name the namespaces that matter in `agent.extraNamespaces`.
 
+**What the Agent may change.** It restarts instances and replaces passwords by setting annotations. Kubernetes can
+only allow it to change a StatefulSet or a Dragonfly as a whole, so the chart comes with a
+`ValidatingAdmissionPolicy` that refuses everything else. Leave `agent.admissionPolicy.enabled` on: without the
+policy, whoever gets hold of the Agent's ServiceAccount can run any image with any ServiceAccount.
+
 **Network policies for Nanaki itself.** `networkPolicy.enabled` limits what the Controller and the Agent can
 reach. If the Portal and its gateway run in the same cluster, `networkPolicy.extraEgress` has to allow the
 gateway's namespace: a policy sees the port of the gateway's pods, not that of its Service.

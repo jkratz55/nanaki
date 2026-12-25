@@ -29,6 +29,11 @@ func isProduction(instance apiclient.InstanceDetail) bool {
 	return instance.Environment != nil && instance.Environment.Production
 }
 
+// losesDataOnRestart reports whether only the memory of the one pod has the data.
+func losesDataOnRestart(instance apiclient.InstanceDetail) bool {
+	return instance.Replicas < 2 && instance.Dragonfly != nil && instance.Dragonfly.SnapshotStorageGb == nil
+}
+
 func newInstanceRestartCommand(a *app) *cobra.Command {
 	call := operationCall{
 		request: apiclient.CreateOperationRequest{Kind: apiclient.CreateOperationRequestKindRestart},
@@ -37,9 +42,14 @@ func newInstanceRestartCommand(a *app) *cobra.Command {
 			if instance.Replicas < 2 {
 				text += " There is only one, so it cannot be used until the new one is ready."
 			}
+			if losesDataOnRestart(instance) {
+				text += " ALL ITS DATA WILL BE LOST, because there are no snapshots."
+			}
 			return text
 		},
-		needsName: isProduction,
+		needsName: func(instance apiclient.InstanceDetail) bool {
+			return isProduction(instance) || losesDataOnRestart(instance)
+		},
 	}
 	command := &cobra.Command{
 		Use:   "restart <instance>",

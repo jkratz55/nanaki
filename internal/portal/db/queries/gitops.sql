@@ -11,6 +11,11 @@ WHERE pr_id = @pr_id::bigint AND status IN ('pending', 'pr_open', 'awaiting_appr
 -- Lets the GitOps worker find out at once whether changes of an instance have arrived.
 UPDATE change_requests SET next_attempt_at = now() WHERE instance_id = @instance_id AND status = 'merged';
 
+-- name: HastenCreation :exec
+-- Lets the GitOps worker look at once at the request that is to create an instance.
+UPDATE change_requests SET next_attempt_at = now()
+WHERE instance_id = @instance_id AND type = 'create' AND status IN ('pending', 'pr_open', 'awaiting_approval');
+
 -- The GitOps worker --------------------------------------------------------
 
 -- name: ClaimChangeRequest :one

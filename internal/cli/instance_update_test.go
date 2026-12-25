@@ -70,6 +70,7 @@ func TestNewInstanceUpdateCommand_ChangesDragonfly(t *testing.T) {
 func TestNewInstanceUpdateCommand_WantsAcknowledgements(t *testing.T) {
 	for code, flag := range map[apiclient.ConsequenceCode]string{
 		"tls_protocol_change": "--acknowledge-tls-change", "manual_edits_overwritten": "--overwrite-manual-edits",
+		"data_loss": "--acknowledge-data-loss",
 	} {
 		portal := changeable(t, clitest.Redis(), code)
 		terminal := clitest.NewSignedInTerminal(t, portal)

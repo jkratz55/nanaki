@@ -178,7 +178,9 @@ WHERE id = @id RETURNING *;
 SELECT pg_advisory_xact_lock(hashtextextended('nanaki:key-vaults', 0));
 
 -- name: HasManagedInstances :one
+-- Whether there are any in another namespace than the one given.
 SELECT EXISTS (
   SELECT 1 FROM instances
   WHERE environment_id = @environment_id AND engine = @engine AND managed AND status NOT IN ('deleted', 'rejected')
+    AND namespace <> @except_namespace
 );

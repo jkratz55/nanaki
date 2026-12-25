@@ -195,6 +195,7 @@ type Instance struct {
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 	DeletedAt        *time.Time
+	ForeignObserved  []byte
 }
 
 type LoginState struct {

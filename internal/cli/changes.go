@@ -167,6 +167,13 @@ func describeChange(printer *output.Printer, change apiclient.ChangeRequest) {
 	if change.AppliedAt != nil {
 		add("Applied", output.Time(change.AppliedAt), output.ToneNone)
 	}
+	for _, consequence := range change.Consequences {
+		tone := output.ToneNone
+		if consequence.Code == apiclient.ConsequenceCodeDataLoss || consequence.Code == apiclient.ConsequenceCodeManualEditsOverwritten {
+			tone = output.ToneBad
+		}
+		add("Consequence", consequence.Message, tone)
+	}
 	printer.Fields(fields)
 	if len(change.Diff) == 0 {
 		return

@@ -33,6 +33,7 @@ import (
 	"github.com/jkratz55/nanaki/internal/controller/config"
 	"github.com/jkratz55/nanaki/internal/controller/credential"
 	"github.com/jkratz55/nanaki/internal/controller/volume"
+	"github.com/jkratz55/nanaki/internal/engine/redisconn"
 	"github.com/jkratz55/nanaki/internal/engine/sentinel"
 	"github.com/jkratz55/nanaki/internal/foreignapi"
 	"github.com/jkratz55/nanaki/internal/naming"
@@ -379,8 +380,22 @@ func testScaleDown(t *testing.T, f *fixture) {
 
 	f.engine.unwillingKnown = true
 	f.engine.setMaster(4, 5)
+	for _, ordinal := range []int{0, 1, 2} {
+		f.engine.roles.Servers[ordinal] = redisconn.Replication{Role: redisconn.RoleReplica}
+	}
+	instance, _ = f.reconcile(t, "shrinks")
+	assertCondition(t, instance, v1alpha1.ConditionReconciled, metav1.ConditionFalse, reasonScalingDown)
+	assert.Empty(t, f.engine.failedOver, "only pod 3 has the data, and it is about to be removed")
+	f.engine.setMaster(4, 5)
 	f.reconcile(t, "shrinks")
 	assert.Equal(t, []int{4}, f.engine.failedOver)
+	var leaving []int
+	for _, member := range f.engine.failoverCluster.Members {
+		if member.Leaving {
+			leaving = append(leaving, member.Ordinal)
+		}
+	}
+	assert.Equal(t, []int{3, 4}, leaving)
 	assert.EqualValues(t, 5, replicas())
 	f.reconcile(t, "shrinks")
 	assert.EqualValues(t, 3, replicas())

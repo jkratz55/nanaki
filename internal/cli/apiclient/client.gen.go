@@ -184,6 +184,7 @@ func (e ConfigValueType) Valid() bool {
 
 // Defines values for ConsequenceCode.
 const (
+	ConsequenceCodeDataLoss               ConsequenceCode = "data_loss"
 	ConsequenceCodeDowntimeSingleReplica  ConsequenceCode = "downtime_single_replica"
 	ConsequenceCodeManualEditsOverwritten ConsequenceCode = "manual_edits_overwritten"
 	ConsequenceCodeOwnershipRestart       ConsequenceCode = "ownership_restart"
@@ -196,6 +197,8 @@ const (
 // Valid indicates whether the value is a known member of the ConsequenceCode enum.
 func (e ConsequenceCode) Valid() bool {
 	switch e {
+	case ConsequenceCodeDataLoss:
+		return true
 	case ConsequenceCodeDowntimeSingleReplica:
 		return true
 	case ConsequenceCodeManualEditsOverwritten:
@@ -862,10 +865,13 @@ type ChangeRequest struct {
 	// ApplyDelayed Merged a while ago but not seen in the cluster
 	ApplyDelayed bool                   `json:"applyDelayed"`
 	Approval     *ChangeRequestApproval `json:"approval"`
-	CreatedAt    time.Time              `json:"createdAt"`
-	Diff         []ChangedField         `json:"diff"`
-	Error        *string                `json:"error"`
-	ID           openapi_types.UUID     `json:"id"`
+
+	// Consequences What an update brings about; empty for the others
+	Consequences []Consequence      `json:"consequences"`
+	CreatedAt    time.Time          `json:"createdAt"`
+	Diff         []ChangedField     `json:"diff"`
+	Error        *string            `json:"error"`
+	ID           openapi_types.UUID `json:"id"`
 	Instance     struct {
 		Engine Engine             `json:"engine"`
 		ID     openapi_types.UUID `json:"id"`
@@ -1915,6 +1921,9 @@ type UpdateDragonflyOptions struct {
 
 // UpdateInstanceRequest defines model for UpdateInstanceRequest.
 type UpdateInstanceRequest struct {
+	// AcknowledgeDataLoss Must be true when data_loss is among the consequences
+	AcknowledgeDataLoss *bool `json:"acknowledgeDataLoss,omitempty"`
+
 	// AcknowledgeTLSChange Must be true when tls changes
 	AcknowledgeTLSChange *bool `json:"acknowledgeTlsChange,omitempty"`
 

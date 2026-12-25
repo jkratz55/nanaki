@@ -28,6 +28,22 @@ func TestNewInstanceRestartCommand_AsksAsTheEnvironmentDemands(t *testing.T) {
 	assert.Zero(t, terminal.RunWithInput("orders\n", "instance", "restart", "orders").Code)
 }
 
+func TestNewInstanceRestartCommand_SaysThatDataIsLost(t *testing.T) {
+	test := clitest.Dragonfly()
+	test.Environment.Production, test.Replicas = false, 1
+	portal := portalWith(t, test)
+	portal.Answer("POST "+instancePath+"/operations", 202, clitest.Operation("restart", "queued", nil))
+	terminal := clitest.NewSignedInTerminal(t, portal)
+	assert.NotContains(t, terminal.RunWithInput("y\n", "instance", "restart", "orders").Err, "DATA")
+
+	test.Dragonfly.SnapshotStorageGb = nil
+	portal.Answer("GET "+instancePath, 200, test)
+	result := terminal.RunWithInput("y\n", "instance", "restart", "orders")
+	assert.Contains(t, result.Err, "ALL ITS DATA WILL BE LOST")
+	assert.Equal(t, 1, result.Code, "a yes is not enough")
+	assert.Zero(t, terminal.RunWithInput(test.Name+"\n", "instance", "restart", "orders").Code)
+}
+
 func TestNewInstanceFlushCommand(t *testing.T) {
 	portal := portalWith(t, clitest.Redis())
 	portal.Answer("POST "+instancePath+"/operations", 202, clitest.Operation("flush", "queued", nil))

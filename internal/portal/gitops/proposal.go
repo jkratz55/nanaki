@@ -97,7 +97,7 @@ func (p proposal) checkBase(file []byte, found bool) error {
 		if found {
 			return failure{"file_exists", "The fleet repository already has a file for an instance of this name: " + p.file()}
 		}
-		return nil
+		return p.checkName()
 	}
 	stale := failure{"stale_base", "The instance has changed in the fleet repository since this was requested. Look at it and request the change again."}
 	if !found {
@@ -107,7 +107,7 @@ func (p proposal) checkBase(file []byte, found bool) error {
 	if err != nil || parsed.Spec == nil {
 		return failure{"stale_base", "The file of the instance in the fleet repository cannot be read. Somebody has to repair it: " + p.file()}
 	}
-	if len(instances.Compare(p.change.SpecBefore, parsed.Spec)) > 0 {
+	if parsed.InstanceID != p.instance.ID || len(instances.Compare(p.change.SpecBefore, parsed.Spec)) > 0 {
 		return stale
 	}
 	if p.change.Type == instances.TypeDelete || p.change.OverwriteManualEdits {
@@ -161,6 +161,9 @@ func (p proposal) inputs(ctx context.Context, spec instancespec.InstanceSpec) (*
 	environment, err := p.store.GetEnvironment(ctx, *p.instance.EnvironmentID)
 	if err != nil {
 		return nil, err
+	}
+	if err := instances.CheckNamespace(p.instance, environment); err != nil {
+		return nil, failure{"render_failed", err.Error()}
 	}
 	inputs, err := currentInputs(ctx, p.store.Queries, environment, spec)
 	if err == nil && inputs == nil {

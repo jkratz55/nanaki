@@ -303,3 +303,126 @@ replaced by the upgrade. Two things have to be known if `9b471ba` was installed 
 
 - The first change of every instance fails with `manifest_drift` and has to be confirmed as overwriting manual edits.
 - Secrets that it has written to a Key Vault lack the tag `cluster` and are refused. Delete them, or add the tag.
+
+# Third review
+
+Reviewed: commit `bef7051`, 2026-12-24, the whole repository. The first two reviews went area by area. This time seven
+independent reviewers each followed one flow through all components, because errors between components were the likeliest to be
+left.
+
+**All high and medium findings are fixed**, with tests, and `SPEC.md` says the same; so are 115, 117, 130 and 131. The other low ones
+are open. The descriptions are those of the reviewed commit, and [how they were fixed](#how-they-were-fixed) is below.
+
+**Checked** says how sure a finding is. **run**: a reviewer reproduced it. **run twice**: reproduced a second time by whoever
+wrote this down. **read**: follows from the code. All high and medium findings were also confirmed in the code a second time.
+
+**Answer:** nothing is critical, and no way was found around the access rules of the API. But six findings are high.
+Three findings (96, 97, 107) let a team control an instance of another team if a name is reused, and seven can lose data (99, 102 to
+106, and 96 for the other team). The high and medium ones should be fixed before production.
+
+## High
+
+| # | Finding | Where | Fix | Checked |
+|---|---|---|---|---|
+| 96 | A requested Dragonfly takes over somebody else's Dragonfly of the same name in the namespace, even before it is approved. The Portal shows it as *ready* and accepts reveal and flush by the wrong team. The ID in the report is never compared. Finding 4 was the same for Redis | `internal/portal/instances/recorder.go` (`Update`), SPEC §13.7.4 | Ignore reports for a managed row that do not carry its ID; let the creation fail with a reason | run twice for the Portal, read for the Agent |
+| 97 | After an older database backup is restored, a team can get control of another team's instance, if it deleted its own after the backup and the other team has reused the name | `recorder.go`, `adoption.go` (`Adopt`), SPEC §13.7.4 | As 96; also adopt the new ID if the file has another one | run, read for reveal and flush |
+| 98 | The nightly catalog backup cannot be imported if a retired cost center is still the default of a team. Finding 79 was only partly fixed | `internal/portal/teams/teams.go`, `catalogfile/import.go` | Accept it with a warning when restoring | run twice |
+| 99 | Changing a Dragonfly with one pod and no snapshots deletes all its data: also a new team, a restart by CLI, or "Apply environment settings". People are only told that it is "unavailable", and the approver sees nothing | `internal/portal/instances/derived.go`, web dialogs, `internal/cli/operations.go`, SPEC §14.4 | A consequence `data_loss` that must be confirmed separately | run for the messages, read for the loss |
+| 100 | Somebody who may create a StatefulSet in any namespace can keep the Agent crashing, which cuts off the whole cluster: it asks everything that looks like redis-ha, and a forged answer makes the Redis library panic. A huge `replicas` stops all metrics | `internal/engine/sentinel`, `internal/engine/redisconn`, `internal/agent/access/resolver.go` (`hosts`) | Limit the size of answers and the number of pods; `recover` alone is not enough | run twice (crash), run (replicas) |
+| 101 | A large Redis cannot restart: the startup probe ends the container after about 90 seconds, also while it loads its data or copies it from the master. A rollout stalls, and after an outage of the cluster the instance does not come back. 9 GB of small keys already took 98 seconds on a fast computer | `internal/controller/chart/values.go`, SPEC §8.5 | A startup probe that accepts loading, or a limit that grows with the memory. This replaces all pods once, so do it before production | run for the times, read for the probe |
+
+## Medium
+
+| # | Finding | Where | Fix | Checked |
+|---|---|---|---|---|
+| 102 | Scaling down can promote a replica that lacks the data, if the master is to be removed and all pods that stay are behind. All 1,000 test writes were lost, and the failover counted as successful | `internal/controller/redisinstance/scaler.go`, `internal/engine/sentinel/failover.go` (`waitForCatchUp`), SPEC §8.7.6 | Wait until a pod that stays is in sync | run twice |
+| 103 | If the Controller stops during a failover, for instance because it is upgraded, it ends the pause for writes too early. Up to a second of confirmed writes is lost. A test and SPEC §8.7.4 demand this | `failover.go` (`ResumeWrites`) | Once a failover has begun, let the pause run out | run twice |
+| 104 | Near the end of a password rotation, the repair script of the chart in a pod with the old password cannot see the master, and can start a second one. Writes are lost. The timing is rare | `embedded/redis-ha/templates/_configs.tpl`, `internal/controller/credential/redis_engine.go` (`restore`) | A refused password means "unknown, do nothing" | run for the script, read for the timing |
+| 105 | The runbook for a lost Dragonfly password says to restart all pods, which empties an instance without snapshots, and is not necessary | `docs/runbooks.md` | Any password in the Secret, then a rotation | read |
+| 106 | If an environment is entered again with another namespace, the next change of an instance moves it there without a warning. Argo CD then deletes the old one with its data | `internal/portal/gitops/proposal.go` (`render`) | Refuse to render into another namespace | run twice for the file, read for the loss |
+| 107 | An unmanaged instance that is deleted and created again while the Agent is away keeps the team that an administrator gave the old one | `recorder.go` (`observe`), SPEC §13.7.4 | Another UID is another instance | run |
+| 108 | An action confirmed while the browser is offline, such as a flush, cannot be cancelled and is sent whenever the connection returns | `web/src/app/queryClient.ts` | `networkMode: 'always'` | run |
+| 109 | Approvers are not told that a change discards what somebody has edited by hand, and the audit log does not say so | `provisioner.go`, `description.go`, `api/openapi/portal.yaml`, `SpecDiff.tsx` | Show and record it | run |
+| 110 | The Agent may change every StatefulSet, by default in all namespaces, which amounts to control of the cluster. SPEC §17.2 says that it cannot, and the installation guide does not mention it | `charts/nanaki-cluster/templates/agent/rbac.yaml` | An admission policy that allows only the annotations; correct both texts | read |
+| 111 | No alert fires if pushing to the fleet repository fails, so that every change of every team stays pending. The runbook expects one | `deploy/prometheus/portal-alerts.yaml` | An alert on failed pushes | read |
+| 112 | An unmanaged Redis release is shown as *ready* although no HAProxy pod is, or although it has no pods at all | `internal/agent/inventory/redis_ha_release_builder.go`, SPEC §11.5.3 | Show it as degraded | run |
+
+## Low
+
+| # | Finding | Checked |
+|---|---|---|
+| 113 | Deleting an instance that no Agent has reported yet counts as done at once. Its name is free while it may still exist (`arrival.go`) | run twice |
+| 114 | "Apply environment settings" stays *merged* for good if somebody reverts it in Git before it arrives | run twice |
+| 115 | A file that the indexer has refused is not read again when the reason is gone | run twice |
+| 116 | If somebody merges in Bitbucket, the requester can be recorded as the approver (`review.go`, `foreignApproval`) | read |
+| 117 | The dialog to approve a deletion looks like any other, and names neither the instance nor the loss of data | read |
+| 118 | Instances of an inactive environment can only partly be edited, and not be filtered | run, partly read |
+| 119 | The edit dialog stays blocked after a colleague's change is finished, until a field is altered | run |
+| 120 | `nanaki login` undoes changes that other commands make to the contexts meanwhile. 40 was fixed for the tokens only | run |
+| 121 | `nanaki instance list --status deleted` always says that there are none | read |
+| 122 | Diagnostics on Dragonfly do not check that the address still belongs to the pod, and a flush does not check that the pod is running. 14 covered the address for flush only | read |
+| 123 | An Agent process that is no longer in use can end the operations of its successor (`hub/session.go`) | run, read for the timing |
+| 124 | An operation that was never sent ends with "It may still go on in the cluster" | read |
+| 125 | The Agent restarts whenever the version of Kubernetes changes, repeatedly during an upgrade, which fails running operations | read |
+| 126 | The new expiry date of a Dragonfly certificate is shown before the servers use it, and also if they never do | read |
+| 127 | While TLS is being switched on, the connection details already say `rediss://` | read |
+| 128 | The command shown with a new Agent token fails if there is a token already | read |
+| 129 | After scaling from 7 to 3, there is no automatic failover until the pods have been replaced | read |
+| 130 | The runbook names the job `gitops-indexer`, which is called `git-indexer` | read |
+| 131 | Restoring the database makes revoked Agent tokens valid again. The runbook does not say so | read |
+| 132 | Eleven behaviours broken on purpose were not noticed by the tests that were run; see below | run |
+
+Not noticed by tests (132): closing a change whose branch exists; waking up a claimed change; the time of a merge; `health.Stopping()`,
+`preStop` and `Recreate` in a rolling update; the order in which the Agent copies its inventory; dropping the previous password while
+a pod is starting; deleting a foreign Secret called `<name>-tls`; switching the Sentinels without the previous password; reading pods from the
+cache. The end-to-end tests were not run against these.
+
+## How they were fixed
+
+- **96, 97, 107:** the Portal compares the ID and the UID of what is reported. What has the name of a managed instance but does not
+  belong to it is remembered separately and never shown or operated as that instance. A request to create the instance then fails with
+  `name_in_use`, also while it waits for approval. If a restored database knows a predecessor, the new instance takes its place.
+- **98:** a backup may contain a retired cost center. The test for backups now retires everything.
+- **99:** the consequence `data_loss` has to be confirmed separately, in the API (`acknowledgeDataLoss`), the forms and the CLI
+  (`--acknowledge-data-loss`).
+- **100:** every connection to a server gives up if the replies announce or contain too much. At most 100 pods are looked at.
+- **101:** the startup probe is content with a Redis that is still loading. Tried in kind with one that was busy loading for more than three minutes: it was not ended, and then ready.
+- **102, 103:** scaling down waits for a pod that stays and has the data. A failover that was interrupted no longer ends the pause for
+  writes: repeated with real servers, no confirmed write was lost. The settings that this relies on can no longer be changed.
+- **104:** Nanaki changes the script of the chart, so that it does nothing if another pod refuses its password.
+- **105:** the runbook reads the password from the server, which knows it.
+- **106:** changes are refused while the environment uses another namespace than the instance is in, and the indexer warns.
+- **108:** the web application sends at once or says that it cannot.
+- **109:** change requests carry their consequences: on their page, in the dialog to approve, in the pull request, the CLI and the audit log.
+- **110:** an admission policy limits the Agent to its annotations. Tried with a real API server.
+- **111, 112:** the alert `NanakiPushesFailing`, and a release without HAProxy or pods is *degraded*.
+
+**When upgrading** an existing cluster, all Redis pods are replaced once, one after the other, because of 101.
+
+## In which order (as recommended before they were fixed)
+
+1. **96, 97 and 107** have one cause and belong in one change: the Portal must compare the ID and the UID of what is reported.
+2. **101, 102, 103 and 104**, because data depends on them, and 101 replaces all pods.
+3. **98, 99, 100, 105 and 106**, then the other medium ones.
+
+## What held up
+
+Access rules of every endpoint, sign-in, the event stream, and approvals. No injection was found. Commands do not run twice. Volumes
+grow and are removed safely, and the rules for rollouts never take down two pods. The rotation of passwords survives a crash after
+every step. The database stays fast with 500 instances and a year of history. Earlier fixes hold, except that 4, 14, 32, 40, 48
+and 79 were incomplete (96, 122, 111, 120, 105 and 98).
+
+## Results of the automatic checks
+
+All Go tests with the race detector, all web tests, lint, `govulncheck` and the check of the generated code pass on this commit.
+The end-to-end and browser tests were not repeated: 12 and 13 of them passed with the same code before. `npm audit` was not run.
+
+After the fixes, all of them pass again, the 12 end-to-end tests and the 13 browser tests included.
+
+## Not checked
+
+- As before: a real Azure Key Vault, Bitbucket Data Center, Argo CD, AKS, production identity provider, and the pipelines.
+- 100 and 104 in a complete cluster.
+- Whether the Dragonfly operator loses data when it scales down and the master is on a pod that is removed: tried in kind after the
+  fixes, and it does not. All 100,001 keys were still there.
+- An old Agent with a new Portal under load, the CLI on Windows, screen readers and contrast.

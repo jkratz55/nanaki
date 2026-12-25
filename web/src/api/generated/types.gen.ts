@@ -530,6 +530,10 @@ export type UpdateInstanceRequest = {
      */
     acknowledgeTlsChange?: boolean;
     /**
+     * Must be true when data_loss is among the consequences
+     */
+    acknowledgeDataLoss?: boolean;
+    /**
      * Writes the manifests anew even if nothing else changes, with the environment's current settings.
      * Platform admins only; ignored for others.
      *
@@ -576,7 +580,7 @@ export type InstanceDeletion = {
 };
 
 export type Consequence = {
-    code: 'rolling_restart' | 'storage_expansion' | 'tls_protocol_change' | 'manual_edits_overwritten' | 'downtime_single_replica' | 'ownership_restart' | 'settings_applied';
+    code: 'rolling_restart' | 'storage_expansion' | 'tls_protocol_change' | 'manual_edits_overwritten' | 'downtime_single_replica' | 'ownership_restart' | 'settings_applied' | 'data_loss';
     message: string;
 };
 
@@ -1043,6 +1047,10 @@ export type ChangeRequest = {
     requestedBy: UserRef | null;
     reason: string;
     diff: Array<ChangedField>;
+    /**
+     * What an update brings about; empty for the others
+     */
+    consequences: Array<Consequence>;
     specBefore: InstanceSpec | null;
     specAfter: InstanceSpec | null;
     pullRequest: PullRequestRef | null;

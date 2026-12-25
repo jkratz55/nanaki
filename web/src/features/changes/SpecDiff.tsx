@@ -1,5 +1,6 @@
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
+import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
 import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
@@ -8,6 +9,7 @@ import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import Typography from '@mui/material/Typography';
 import type { ChangeRequest } from '@/api/generated';
+import { ChangeConsequences } from './ChangeConsequences';
 import { formatValue, labelOf } from './specFields';
 
 interface SpecDiffProps {
@@ -15,7 +17,16 @@ interface SpecDiffProps {
 }
 
 /** What a change request changes: before and after, or everything about a new instance. */
-export function SpecDiff({ change: { type, diff, instance } }: SpecDiffProps) {
+export function SpecDiff({ change }: SpecDiffProps) {
+  return (
+    <Stack sx={{ gap: 2 }}>
+      <Differences change={change} />
+      <ChangeConsequences change={change} />
+    </Stack>
+  );
+}
+
+function Differences({ change: { type, diff, consequences, instance } }: SpecDiffProps) {
   if (type === 'delete') {
     return (
       <Alert severity="error">
@@ -26,8 +37,9 @@ export function SpecDiff({ change: { type, diff, instance } }: SpecDiffProps) {
   if (diff.length === 0) {
     return (
       <Typography variant="body2" color="textSecondary">
-        The configuration stays the same. The manifests are written anew: with the current settings
-        of the environment, and without what was edited in the fleet repository by hand.
+        {consequences.some(({ code }) => code === 'manual_edits_overwritten')
+          ? 'The configuration stays the same. The manifests are written anew: with the current settings of the environment, and without what was edited in the fleet repository by hand.'
+          : 'The configuration stays the same. The manifests are written anew, with the current settings of the environment.'}
       </Typography>
     );
   }

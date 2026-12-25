@@ -20,6 +20,10 @@ import (
 // lacks the key.
 var ErrNoPassword = errors.New("the instance's password cannot be found")
 
+// maxPods is more than any instance has. Anybody may be able to make a StatefulSet that looks like
+// an instance, and claims to have millions.
+const maxPods = 100
+
 // PodTarget is an engine pod that can be connected to.
 type PodTarget struct {
 	Name    string
@@ -165,7 +169,7 @@ func (r *Resolver) hosts(ctx context.Context, ref *agentpb.InstanceRef, access A
 		hosts[pod.IP] = pod.Ordinal
 		add(pod.Name+"."+naming.RedisHeadlessService(ref.GetName()), pod.Ordinal)
 	}
-	for ordinal := range pods {
+	for ordinal := range min(pods, maxPods) {
 		service := &corev1.Service{}
 		name := naming.RedisAnnounceService(ref.GetName(), ordinal)
 		err := r.services.Get(ctx, client.ObjectKey{Namespace: ref.GetNamespace(), Name: name}, service)

@@ -68,6 +68,9 @@ func explainServer(err error) *failure {
 	case redisconn.IsAuthError(err):
 		return newFailure(agentpb.CommandResult_ERROR_CODE_AUTH_FAILED, "The instance does not accept the password in its Secret.")
 	}
+	if errors.Is(err, redisconn.ErrOversizedReply) {
+		return newFailure(agentpb.CommandResult_ERROR_CODE_INTERNAL, "The instance's reply is too large.")
+	}
 	if errors.Is(err, redisconn.ErrUnexpectedReply) {
 		return newFailure(agentpb.CommandResult_ERROR_CODE_INTERNAL, "This version of the Agent does not understand the instance's reply.")
 	}

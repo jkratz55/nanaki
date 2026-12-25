@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jkratz55/nanaki/internal/engine/redisconn"
@@ -38,37 +39,48 @@ func coordinatedFailover(ctx context.Context, connect connector, cluster Cluster
 	if err := master.PauseWrites(ctx, limits.PauseWrites); err != nil {
 		return err
 	}
-	defer func() {
+	resume := func() {
 		// Clients must not wait longer than necessary, even if ctx has ended. If
 		// this fails, the pause runs out.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cluster.Timeout)
 		defer cancel()
 		_ = master.ResumeWrites(ctx)
-	}()
+	}
 
 	waitForCatchUp(ctx, connect, cluster, oldMaster, master, limits.CatchUp)
+	if ctx.Err() != nil {
+		resume()
+		return ctx.Err()
+	}
 	if err := startFailover(ctx, connect, cluster, oldMaster); err != nil {
+		if ctx.Err() == nil { // Otherwise a Sentinel may have agreed without anybody hearing it.
+			resume()
+		}
 		return err
 	}
+	// From here on another server may be the master already, and what the old one still accepts
+	// is lost. If anything goes wrong, or the Controller stops, the pause therefore runs out by
+	// itself. The Sentinels tell the old master some ten seconds after that. In between, it accepts
+	// nothing either, because of min-replicas-to-write: its replicas follow the new master.
 	newMaster, err := waitForNewMaster(ctx, connect, cluster, oldMaster, limits.Failover)
 	if err != nil {
 		return err
 	}
-	// The Sentinels take up to ten seconds to tell the old master. Until then it
-	// would accept writes that are lost when it finally follows. If this fails,
-	// that is what happens, and the failover is still complete.
-	_ = master.Follow(ctx, newMaster)
+	if err := master.Follow(ctx, newMaster); err != nil {
+		return nil //nolint:nilerr // The failover is complete all the same.
+	}
+	resume()
 	return nil
 }
 
-// waitForCatchUp returns when some replica has everything the master wrote, or
-// after the time limit. Going ahead then is deliberate: with writes paused, at
+// waitForCatchUp returns when some replica that may become the master has everything the
+// master wrote, or after the time limit. Going ahead then is deliberate: with writes paused, at
 // most what was in flight is lost.
 func waitForCatchUp(
 	ctx context.Context, connect connector, cluster Cluster, oldMaster Member, master serverConnection, limit time.Duration,
 ) {
 	replicas := cluster
-	replicas.Members = others(cluster.Members, oldMaster)
+	replicas.Members = slices.DeleteFunc(others(cluster.Members, oldMaster), func(member Member) bool { return member.Leaving })
 	_ = poll(ctx, catchUpPollInterval, limit, func(ctx context.Context) bool {
 		written, err := master.Replication(ctx)
 		if err != nil {

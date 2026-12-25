@@ -90,7 +90,7 @@ func (i *Indexer) run(ctx context.Context) error {
 			return fmt.Errorf("index %s: %w", path, err)
 		}
 	}
-	if len(paths) > 0 {
+	if state.IndexedCommit == nil || *state.IndexedCommit != head {
 		i.logger.Info("fleet repository read", zap.String("commit", head), zap.Int("files", len(paths)))
 	}
 	return i.store.FinishIndexing(ctx, dbgen.FinishIndexingParams{
@@ -121,6 +121,14 @@ func (i *Indexer) paths(ctx context.Context, state dbgen.BeginIndexingRow, head 
 			return nil, err
 		}
 		present = append(present, merged...)
+	}
+	// What was wrong with a file may not have been in the file.
+	warnings, err := i.store.ListIndexerWarnings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, warning := range warnings {
+		present = append(present, warning.Path)
 	}
 	if len(gone) > 0 {
 		if err := i.requireFiles(ctx, head); err != nil {

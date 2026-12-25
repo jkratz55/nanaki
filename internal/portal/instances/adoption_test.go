@@ -20,14 +20,15 @@ import (
 
 func TestAdopt(t *testing.T) {
 	o := newOffice(t, config.DragonflyConfig{})
-	adopt := func(name string) (dbgen.Instance, error) {
+	adoptAs := func(id, name, replaces string) (dbgen.Instance, error) {
 		return db.InTx(t.Context(), o.store, func(tx *db.Tx) (dbgen.Instance, error) {
 			return Adopt(t.Context(), tx, Adoptee{
-				ID: naming.NewID(), ClusterID: o.ClusterID, EnvironmentID: o.EnvironmentID, Namespace: "redis", Name: name,
+				ID: id, Replaces: replaces, ClusterID: o.ClusterID, EnvironmentID: o.EnvironmentID, Namespace: "redis", Name: name,
 				Engine: instancespec.EngineRedis,
 			})
 		})
 	}
+	adopt := func(name string) (dbgen.Instance, error) { return adoptAs(naming.NewID(), name, "") }
 	row, err := adopt("new")
 	require.NoError(t, err)
 	assert.Equal(t, []any{true, "provisioning", KindRedisInstance}, []any{row.Managed, row.Status, row.ResourceKind})
@@ -44,18 +45,47 @@ func TestAdopt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []any{row.ID, true}, []any{again.ID, again.Managed})
 
-	// What an Agent has reported under the name stays known only if it is the same thing.
-	for kind, isKept := range map[agentpb.ResourceKind]bool{resource: true, release: false} {
-		message := newMessage(kind, "seen-"+map[bool]string{true: "same", false: "other"}[isKept], agentpb.Phase_PHASE_READY)
+	// What an Agent has reported under the name is about the new instance only if it has the ID.
+	report := func(message *agentpb.Instance) {
 		require.NoError(t, o.store.WithTx(t.Context(), func(tx *db.Tx) error {
 			return NewRecorder(o.ClusterID, zaptest.NewLogger(t)).Update(t.Context(), tx, message)
 		}))
-		row, err := adopt(message.GetRef().GetName())
+	}
+	id := naming.NewID()
+	for name, tt := range map[string]struct {
+		message *agentpb.Instance
+		isOwn   bool
+	}{
+		"own":            {newOwnMessage(id, "own", agentpb.Phase_PHASE_READY), true},
+		"without-id":     {newMessage(resource, "without-id", agentpb.Phase_PHASE_READY), false},
+		"another-kind":   {newMessage(release, "another-kind", agentpb.Phase_PHASE_READY), false},
+		"nothing-at-all": {nil, false},
+	} {
+		if tt.message != nil {
+			report(tt.message)
+		}
+		row, err := adoptAs(id, name, "")
 		require.NoError(t, err)
 		assert.True(t, row.Managed)
-		assert.Equal(t, isKept, len(row.Observed) > 0, kind)
-		assert.Equal(t, isKept, row.ObservedUID != nil, kind)
+		assert.Equal(t, []bool{tt.isOwn, tt.isOwn, tt.isOwn, tt.isOwn, tt.message != nil && !tt.isOwn}, []bool{
+			row.Observed != nil, row.ObservedUID != nil, row.ObservedAt != nil, row.FirstReadyAt != nil, row.ForeignObserved != nil,
+		}, name)
+		dbtest.Execute(t, o.store, `DELETE FROM instances WHERE id = $1`, id)
 	}
+
+	// Another instance has taken the place of one that the Portal still knows.
+	old, err := adopt("replaced")
+	require.NoError(t, err)
+	report(newOwnMessage(old.ID, "replaced", agentpb.Phase_PHASE_DEGRADED))
+	successor := newOwnMessage(id, "replaced", agentpb.Phase_PHASE_READY)
+	successor.Ref.Uid = "uid-of-the-successor"
+	report(successor)
+	_, err = adoptAs(id, "replaced", "")
+	requireCode(t, err, problem.CodeNameTaken)
+	row, err = adoptAs(id, "replaced", old.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "uid-of-the-successor", *row.ObservedUID)
+	assert.NotNil(t, row.FirstReadyAt)
 }
 
 func TestCheckFound(t *testing.T) {

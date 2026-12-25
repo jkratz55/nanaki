@@ -63,6 +63,21 @@ describe('ApplySettingsDialog', () => {
     });
   });
 
+  it('says that the data of a single pod without snapshots may be lost', async () => {
+    const sent = acceptChanges();
+    const { user, dialog } = await open({
+      ...redisInstance,
+      resourceKind: 'dragonfly',
+      replicas: 1,
+      dragonfly: { shards: 4, snapshotCron: null, snapshotStorageGb: null, tieringStorageGb: null },
+    });
+    expect(dialog.getByText(/^All data of the instance will be lost if/)).toBeVisible();
+    await user.click(dialog.getByRole('button', { name: 'Apply settings' }));
+    await waitFor(() => {
+      expect(sent[0]?.body).toEqual({ renderAgain: true, acknowledgeDataLoss: true });
+    });
+  });
+
   it('stays open and says why it did not work', async () => {
     server.use(
       http.put('/api/v1/instances/:id', () => problem(409, 'change_in_progress', 'Another change')),

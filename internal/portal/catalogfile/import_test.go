@@ -136,6 +136,24 @@ func TestImport_RoundTrip(t *testing.T) {
 	assert.Equal(t, "nanaki-", settings.KeyVault.SecretNamePrefix, "a default")
 }
 
+// A backup is needed when something has gone wrong already. Whatever is in the catalog must be
+// accepted then, although nobody could enter it like this.
+func TestImport_RoundTripOfWhatIsRetired(t *testing.T) {
+	original, copied := dbtest.NewStore(t), dbtest.NewStore(t)
+	require.NoError(t, load(t, original, example))
+	for _, statement := range []string{
+		`UPDATE teams SET default_cost_center_id = (SELECT id FROM cost_centers LIMIT 1)`, `UPDATE cost_centers SET active = false`,
+		`UPDATE teams SET active = false`, `UPDATE environments SET active = false`,
+		`UPDATE versions SET status = 'disabled', is_default = false`,
+	} {
+		dbtest.Execute(t, original, statement)
+	}
+	exported := export(t, original)
+	assert.Contains(t, exported, "defaultCostCenter:")
+	require.NoError(t, load(t, copied, exported))
+	assert.Equal(t, exported, export(t, copied))
+}
+
 func TestImport_AgainChangesNothing(t *testing.T) {
 	store := dbtest.NewStore(t)
 	require.NoError(t, load(t, store, example))

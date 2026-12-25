@@ -17,6 +17,9 @@ tests:
       - {series: 'nanaki_portal_indexer_last_success_timestamp_seconds{pod="a"}', values: '0+60x120'}
       - {series: 'nanaki_portal_bitbucket_requests_total{operation="get", status="200"}', values: '0+10x120'}
       - {series: 'nanaki_portal_bitbucket_requests_total{operation="merge", status="409"}', values: '0+1x120'}
+      # A push fails now and then.
+      - {series: 'nanaki_portal_git_requests_total{operation="push", result="failed", pod="a"}', values: '0x30 1x90'}
+      - {series: 'nanaki_portal_git_requests_total{operation="push", result="succeeded", pod="b"}', values: '0+1x120'}
       # Another replica runs the job, so that the one on "a" gets older and older.
       - {series: 'nanaki_portal_job_last_success_timestamp_seconds{name="hub", pod="a"}', values: '0x120'}
       - {series: 'nanaki_portal_job_last_success_timestamp_seconds{name="hub", pod="b"}', values: '0+60x120'}
@@ -90,6 +93,22 @@ tests:
           - {labels: '{alertname="NanakiFleetRepositoryNotRead"}', value: 1}
           - {labels: '{alertname="NanakiChangesNotApplied"}', value: 1}
           - {labels: '{alertname="NanakiDragonflyLicenseExceeded"}', value: 1}
+
+  - name: The service user may read the fleet repository, but not write to it
+    interval: 1m
+    input_series:
+      - {series: 'nanaki_portal_agents_connected{pod="a"}', values: '1x60'}
+      - {series: 'nanaki_portal_bitbucket_requests_total{operation="get", status="200"}', values: '0+5x60'}
+      - {series: 'nanaki_portal_git_requests_total{operation="fetch", result="succeeded", pod="a"}', values: '0+1x60'}
+      - {series: 'nanaki_portal_git_requests_total{operation="push", result="succeeded", pod="a"}', values: '7x60'}
+      # Whichever replica claims the change tries it, every five minutes in the end.
+      - {series: 'nanaki_portal_git_requests_total{operation="push", result="failed", pod="a"}', values: '0x4 1x9 2x9 3x9 4x9 5x20'}
+      - {series: 'nanaki_portal_git_requests_total{operation="push", result="failed", pod="b"}', values: '0x9 1x9 2x9 3x9 4x30'}
+    promql_expr_test:
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing", alertname=~"NanakiPush.*|NanakiBit.*"})'
+        eval_time: 25m
+        exp_samples:
+          - {labels: '{alertname="NanakiPushesFailing"}', value: 1}
 
   # Once every few seconds, every hour and every day.
   - name: Jobs do not succeed any more

@@ -20,6 +20,8 @@ import (
 const (
 	defaultSlowlogEntries = 50
 	maxClients            = 1000
+	// maxDiagnosticBytes is enough for the list of some 40,000 clients.
+	maxDiagnosticBytes = 16 << 20
 )
 
 // serverSource answers with what a single server says: the master, or the pod asked for.
@@ -53,6 +55,7 @@ func (s serverSource) ask(ctx context.Context, question question) (answer, error
 	}
 	server, err := redisconn.Open(ctx, redisconn.Options{
 		Address: net.JoinHostPort(pod.IP, strconv.Itoa(target.Port)), Passwords: target.Passwords(), Timeout: serverTimeout,
+		MaxReplyBytes: maxDiagnosticBytes,
 	})
 	if err != nil {
 		return answer{}, explainServer(err)

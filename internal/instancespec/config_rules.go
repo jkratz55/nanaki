@@ -36,6 +36,9 @@ var (
 			"requirepass", "masterauth", "masteruser", "port", "bind", "dir", "dbfilename", "replicaof", "slaveof",
 			"rename-command", "include", "loadmodule", "protected-mode", "maxmemory", "daemonize", "pidfile", "logfile",
 			"unixsocket", "user", "aclfile",
+			// Without these, a master that was replaced would go on accepting writes, which are lost. The
+			// second pair are the old names, which Redis still understands.
+			"min-replicas-to-write", "min-replicas-max-lag", "min-slaves-to-write", "min-slaves-max-lag",
 		},
 		prefixes: []string{"tls-", "sentinel"},
 	}

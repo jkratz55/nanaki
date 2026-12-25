@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,8 +17,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	agentconfig "github.com/jkratz55/nanaki/internal/agent/config"
 	controllerconfig "github.com/jkratz55/nanaki/internal/controller/config"
@@ -306,5 +310,72 @@ func TestPortalChart_MigratesInAJobOnlyIfThePortalDoesNot(t *testing.T) {
 		if volume.ConfigMap != nil {
 			assert.NotEqual(t, charttest.Release, volume.ConfigMap.Name)
 		}
+	}
+}
+
+// RBAC cannot express this: the Agent may patch the resources, but only in a few places.
+func TestClusterChart_LetsTheAgentChangeOnlyItsAnnotations(t *testing.T) {
+	config := kubetest.StartServer(t, "api/crds", "test/fixtures/crds")
+	admin := kubetest.NewClient(t, config, scheme.Scheme)
+	objects := charttest.Render(t, clusterChart, "minimal-values.yaml", values{"agent": values{"watchAllNamespaces": true}})
+	for _, kind := range []string{"ClusterRole", "ClusterRoleBinding", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"} {
+		require.NotEmpty(t, objects.OfKind(kind))
+		for _, object := range objects.OfKind(kind) {
+			require.NoError(t, admin.Create(t.Context(), object))
+		}
+	}
+	impersonated := rest.CopyConfig(config)
+	impersonated.Impersonate.UserName = "system:serviceaccount:" + charttest.Namespace + ":nanaki-agent"
+	agent := kubetest.NewClient(t, impersonated, scheme.Scheme)
+
+	resources := map[string]*unstructured.Unstructured{}
+	for name, manifest := range map[string]string{
+		"statefulSet": `{apiVersion: apps/v1, kind: StatefulSet, spec: {serviceName: a, selector: {matchLabels: {app: a}},
+			template: {metadata: {labels: {app: a}}, spec: {containers: [{name: a, image: "redis:8"}]}}}}`,
+		"dragonfly": `{apiVersion: dragonflydb.io/v1alpha1, kind: Dragonfly, spec: {replicas: 2, image: "dragonfly:1"}}`,
+		"redis": `{apiVersion: nanaki.jkratz55.github.io/v1alpha1, kind: RedisInstance, spec: {version: 8.12.2, image: "redis:8.12.2",
+			replicas: 3, resources: {limits: {memory: 1Gi}}, persistence: {size: 1Gi, storageClassName: a}}}`,
+	} {
+		object := &unstructured.Unstructured{}
+		require.NoError(t, yaml.Unmarshal([]byte(strings.ReplaceAll(manifest, "\t", " ")), &object.Object))
+		object.SetNamespace("default")
+		object.SetName("a")
+		require.NoError(t, admin.Create(t.Context(), object), name)
+		resources[name] = object
+	}
+	patch := func(resource, change string) error {
+		return agent.Patch(t.Context(), resources[resource].DeepCopy(), client.RawPatch(types.MergePatchType, []byte(change)))
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.ErrorContains(c, patch("statefulSet", `{"spec": {"template": {"spec": {"serviceAccountName": "admin"}}}}`), "annotation that restarts it")
+	}, 30*time.Second, 200*time.Millisecond, "the policy takes effect after a moment")
+
+	for _, allowed := range [][2]string{
+		{"statefulSet", `{"spec": {"template": {"metadata": {"annotations": {"kubectl.kubernetes.io/restartedAt": "1"}}}}}`},
+		{"statefulSet", `{"spec": {"template": {"metadata": {"annotations": {"kubectl.kubernetes.io/restartedAt": "2"}}}}}`},
+		{"dragonfly", `{"spec": {"podMetadata": {"annotations": {"nanaki.jkratz55.github.io/restarted-at": "1"}}}}`},
+		{"dragonfly", `{"metadata": {"annotations": {"nanaki.jkratz55.github.io/tls-reloaded-hash": "a"}}}`},
+		{"redis", `{"metadata": {"annotations": {"nanaki.jkratz55.github.io/restart-requested-at": "1"}}}`},
+	} {
+		assert.NoError(t, patch(allowed[0], allowed[1]), allowed)
+	}
+	for _, refused := range [][2]string{
+		{"statefulSet", `{"spec": {"template": {"spec": {"containers": [{"name": "a", "image": "evil"}]}}}}`},
+		{"statefulSet", `{"spec": {"template": {"metadata": {"annotations": {"other": "1"}}}}}`},
+		{"statefulSet", `{"spec": {"template": {"metadata": {"labels": {"app": "a", "b": "c"}}}}}`},
+		{"statefulSet", `{"spec": {"replicas": 0}}`},
+		{"statefulSet", `{"metadata": {"annotations": {"other": "1"}}}`},
+		{"statefulSet", `{"metadata": {"ownerReferences": [{"apiVersion": "v1", "kind": "Pod", "name": "a", "uid": "b"}]}}`},
+		{"dragonfly", `{"spec": {"image": "evil"}}`},
+		{"dragonfly", `{"spec": {"args": ["--x"]}}`},
+		{"dragonfly", `{"spec": {"replicas": null}}`},
+		{"dragonfly", `{"spec": {"podMetadata": {"labels": {"a": "b"}}}}`},
+		{"dragonfly", `{"metadata": {"finalizers": ["example.com/a"]}}`},
+		{"redis", `{"spec": {"replicas": 5}}`},
+		{"redis", `{"metadata": {"labels": {"a": "b"}}}`},
+	} {
+		assert.ErrorContains(t, patch(refused[0], refused[1]), "ValidatingAdmissionPolicy", refused)
+		assert.NoError(t, admin.Patch(t.Context(), resources[refused[0]].DeepCopy(),
+			client.RawPatch(types.MergePatchType, []byte(refused[1])), client.DryRunAll), "others may do that: %s", refused)
 	}
 }

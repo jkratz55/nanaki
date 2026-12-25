@@ -5,6 +5,7 @@ import { updateInstance, type InstanceDetail } from '@/api/generated';
 import { queryKeys } from '@/api/queryKeys';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useNotify } from '@/components/useNotify';
+import { restartConsequences } from '@/features/operations';
 import { errorMessage } from '@/lib/errorMessage';
 
 interface ApplySettingsDialogProps {
@@ -19,13 +20,19 @@ interface ApplySettingsDialogProps {
  */
 export function ApplySettingsDialog({ instance, isOpen, onClose }: ApplySettingsDialogProps) {
   const { id, name, environment, desiredSpecEtag, manifestDrift } = instance;
+  // As with a restart, because the pods may have to be replaced.
+  const { isDataLost } = restartConsequences(instance);
   const notify = useNotify();
   const queryClient = useQueryClient();
   const application = useMutation({
     mutationFn: () =>
       updateInstance({
         path: { id },
-        body: { renderAgain: true, ...(manifestDrift && { overwriteManualEdits: true }) },
+        body: {
+          renderAgain: true,
+          ...(manifestDrift && { overwriteManualEdits: true }),
+          ...(isDataLost && { acknowledgeDataLoss: true }),
+        },
         ...(desiredSpecEtag !== null && { headers: { 'If-Match': desiredSpecEtag } }),
       }),
     onSuccess: ({ instance: updated }) => {
@@ -45,6 +52,7 @@ export function ApplySettingsDialog({ instance, isOpen, onClose }: ApplySettings
       isOpen={isOpen}
       title={`Apply environment settings to ${name}?`}
       action="Apply settings"
+      isDestructive={isDataLost}
       isPending={application.isPending}
       onConfirm={() => {
         application.mutate();
@@ -58,6 +66,12 @@ export function ApplySettingsDialog({ instance, isOpen, onClose }: ApplySettings
         <Alert severity="warning">
           Depending on what has changed in the settings, pods are replaced one at a time.
         </Alert>
+        {isDataLost && (
+          <Alert severity="error">
+            All data of the instance will be lost if its pod is replaced: only the memory of its one
+            pod has it, and there are no snapshots.
+          </Alert>
+        )}
         {manifestDrift && (
           <Alert severity="warning">
             What was edited in the fleet repository by hand will be overwritten.

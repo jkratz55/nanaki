@@ -133,6 +133,17 @@ func (o *office) audited(t *testing.T, action string) int {
 	return len(ids)
 }
 
+// auditedDetail returns a detail of the latest entry of the audit log about an action, or "".
+func (o *office) auditedDetail(t *testing.T, action, key string) (detail string) {
+	t.Helper()
+	connection, err := o.store.Connect(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = connection.Close(context.WithoutCancel(t.Context())) }()
+	require.NoError(t, connection.QueryRow(t.Context(),
+		`SELECT coalesce(details->>$2, '') FROM audit_log WHERE action = $1 ORDER BY id DESC LIMIT 1`, action, key).Scan(&detail))
+	return detail
+}
+
 // requireCode checks that err is a refusal with the code, and names the fields.
 func requireCode(t *testing.T, err error, code problem.Code, fields ...string) {
 	t.Helper()
@@ -327,6 +338,28 @@ func TestProvisioner_Update_TLSHasToBeAcknowledged(t *testing.T) {
 	requireCode(t, err, problem.CodeInvalid, "acknowledgeTlsChange")
 	_, err = o.change(t, id, Change{TLS: new(true), AcknowledgeTLSChange: true})
 	require.NoError(t, err)
+}
+
+func TestProvisioner_Update_DataLossHasToBeAcknowledged(t *testing.T) {
+	o := newOffice(t, config.DragonflyConfig{})
+	in := o.dragonfly("session-store", 4)
+	in.Replicas, in.Dragonfly.Snapshot = 1, nil
+	id := o.provision(t, in)
+	_, err := o.change(t, id, Change{MemoryMb: new(16384)})
+	requireCode(t, err, problem.CodeInvalid, "acknowledgeDataLoss")
+	_, err = o.change(t, id, Change{RenderAgain: true})
+	requireCode(t, err, problem.CodeInvalid, "acknowledgeDataLoss")
+	submission, err := o.change(t, id, Change{MemoryMb: new(16384), AcknowledgeDataLoss: true})
+	require.NoError(t, err)
+	assert.Equal(t, "true", o.auditedDetail(t, "instance.update", "losesData"))
+	assert.Empty(t, o.auditedDetail(t, "instance.update", "overwritesManualEdits"))
+	_, err = retryFailed(t, o, submission, false)
+	require.NoError(t, err)
+
+	dbtest.Execute(t, o.store, `UPDATE change_requests SET status = 'failed'; UPDATE instances SET manifest_drift = true; TRUNCATE audit_log`)
+	_, err = o.change(t, id, Change{OverwriteManualEdits: true, AcknowledgeDataLoss: true})
+	require.NoError(t, err)
+	assert.Equal(t, "true", o.auditedDetail(t, "instance.update", "overwritesManualEdits"))
 }
 
 func TestProvisioner_Delete(t *testing.T) {

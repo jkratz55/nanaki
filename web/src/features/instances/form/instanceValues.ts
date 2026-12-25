@@ -40,6 +40,7 @@ export interface InstanceValues {
 export interface Acknowledgements {
   tlsChange: boolean;
   overwrite: boolean;
+  dataLoss: boolean;
 }
 
 const mibPerGib = 1024;

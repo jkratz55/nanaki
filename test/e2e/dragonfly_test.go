@@ -57,6 +57,7 @@ func TestDragonfly_Lifecycle(t *testing.T) {
 	assert.Equal(t, "PONG", run(fresh, "PING"))
 	assert.NotEqual(t, "PONG", run(password, "PING"), "new connections need the new password")
 
+	require.Equal(t, "OK", run(fresh, "SET kept yes"))
 	change = instance.Update(t, apiclient.UpdateInstanceRequest{Replicas: new(1)})
 	s.AwaitChange(t, change.ID, apiclient.ChangeRequestStatusApplied)
 	stack.Await(t, 5*time.Minute, "the volumes of the removed pods are gone", func(ctx context.Context) error {
@@ -67,6 +68,7 @@ func TestDragonfly_Lifecycle(t *testing.T) {
 		return err
 	})
 	instance.AwaitReady(t, stack.HasReplicas(1))
+	assert.Equal(t, "yes", run(fresh, "GET kept"), "the data survives also if the master was removed")
 
 	instance.Delete(t, func(found apiclient.InstanceDetail) {
 		if found.Status == apiclient.InstanceStatusDeleted {
@@ -177,10 +179,12 @@ func TestDragonfly_ChangesInQuickSuccession(t *testing.T) {
 	s := stack.Use(t)
 	instance := s.Provision(t, stack.NewDragonfly("rapid", 1))
 	instance.AwaitReady(t)
-	first := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(768)})
+	first := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: new(768), AcknowledgeDataLoss: new(true)})
 	var second apiclient.ChangeRequest
 	stack.Await(t, time.Minute, "the second change is accepted", func(ctx context.Context) (err error) { // As soon as the first is merged.
-		second, err = instance.TryUpdate(ctx, apiclient.UpdateInstanceRequest{Config: &apiclient.ConfigSettings{"cache_mode": "true"}})
+		second, err = instance.TryUpdate(ctx, apiclient.UpdateInstanceRequest{
+			Config: &apiclient.ConfigSettings{"cache_mode": "true"}, AcknowledgeDataLoss: new(true),
+		})
 		return err
 	})
 	s.AwaitChange(t, first.ID, apiclient.ChangeRequestStatusApplied)
@@ -194,7 +198,7 @@ func TestDragonfly_ChangesInQuickSuccession(t *testing.T) {
 	// Changes are merged within seconds, so it may take several attempts to be quicker.
 	for memory := 1024; ; memory += 256 {
 		require.Less(t, memory, 4096, "no change could be cancelled")
-		third := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: &memory})
+		third := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: &memory, AcknowledgeDataLoss: new(true)})
 		err := s.Developer.Call(t.Context(), "POST", "/change-requests/"+third.ID.String()+"/cancel", nil, nil)
 		if err != nil {
 			t.Logf("too late: %v", err)

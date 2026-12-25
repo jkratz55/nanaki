@@ -28,6 +28,7 @@ type fakeCluster struct {
 
 type fakePod struct {
 	down        bool
+	stubborn    bool // does not follow another server
 	replication redisconn.Replication
 	vote        int // the ordinal its Sentinel takes for the master
 	membership  Membership
@@ -105,6 +106,9 @@ func (c fakeConnection) ResumeWrites(ctx context.Context) error {
 }
 
 func (c fakeConnection) Follow(_ context.Context, master Address) error {
+	if c.cluster.pods[c.ordinal].stubborn {
+		return errors.New("connection reset")
+	}
 	c.cluster.record("%d follows %s:%s", c.ordinal, master.Host, master.Port)
 	return nil
 }
@@ -197,33 +201,71 @@ func TestCoordinatedFailover_TriesTheNextSentinel(t *testing.T) {
 	})
 }
 
-func TestCoordinatedFailover_ResumesWritesWhenItFails(t *testing.T) {
+// A pod that is about to be removed cannot become the master, so it does not help that it has
+// every write.
+func TestCoordinatedFailover_WaitsForAReplicaThatStays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeCluster()
+		cluster := fake.cluster()
+		cluster.Members[1].Leaving = true
+		started := time.Now()
+		waitForCatchUp(t.Context(), fake, cluster, Member{Ordinal: 0}, fakeConnection{fake, 0}, testLimits.CatchUp)
+		assert.GreaterOrEqual(t, time.Since(started), testLimits.CatchUp)
+		fake.pods[2].replication.Offset = 100
+		started = time.Now()
+		waitForCatchUp(t.Context(), fake, cluster, Member{Ordinal: 0}, fakeConnection{fake, 0}, testLimits.CatchUp)
+		assert.Zero(t, time.Since(started))
+	})
+}
+
+func TestCoordinatedFailover_ResumesWritesWhenItIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeCluster()
+		fake.refuse = true
+		err := coordinatedFailover(t.Context(), fake, fake.cluster(), Member{Ordinal: 0}, testLimits)
+		require.ErrorContains(t, err, "NOGOODSLAVE")
+		assert.Equal(t, []string{"pause 0 for 15s", "resume 0"}, fake.log)
+	})
+}
+
+// Once a failover has begun, the old master must not accept writes that the new one will not
+// have.
+func TestCoordinatedFailover_KeepsWritesPausedOnceItHasBegun(t *testing.T) {
 	for name, tt := range map[string]struct {
 		change func(*fakeCluster)
+		stops  time.Duration // when the Controller does
 		want   string
 	}{
-		"refused":   {func(f *fakeCluster) { f.refuse = true }, "NOGOODSLAVE"},
-		"timed out": {func(f *fakeCluster) { f.failoverTakes = -1 }, "did not agree on a new master within 1m0s"},
+		"timed out":          {func(f *fakeCluster) { f.failoverTakes = -1 }, time.Hour, "did not agree on a new master within 1m0s"},
+		"Controller stops":   {func(f *fakeCluster) { f.failoverTakes = 2 * time.Second }, time.Second, "deadline exceeded"},
+		"master cannot obey": {func(f *fakeCluster) { f.pods[0].stubborn = true }, time.Hour, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				fake := newFakeCluster()
 				tt.change(fake)
-				err := coordinatedFailover(t.Context(), fake, fake.cluster(), Member{Ordinal: 0}, testLimits)
-				require.ErrorContains(t, err, tt.want)
-				assert.Equal(t, "resume 0", fake.log[len(fake.log)-1])
+				ctx, cancel := context.WithTimeout(t.Context(), tt.stops)
+				defer cancel()
+				err := coordinatedFailover(ctx, fake, fake.cluster(), Member{Ordinal: 0}, testLimits)
+				if tt.want == "" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, tt.want)
+				}
+				time.Sleep(5 * time.Second) // Whatever is still under way ends.
+				assert.Equal(t, []string{"pause 0 for 15s", "failover through 1"}, fake.log)
 			})
 		})
 	}
 }
 
-func TestCoordinatedFailover_ResumesWritesWhenTheControllerStops(t *testing.T) {
+func TestCoordinatedFailover_ResumesWritesWhenTheControllerStopsBefore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fake := newFakeCluster()
-		fake.failoverTakes = -1
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		fake.pods[1].replication.Offset = 50
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		require.Error(t, coordinatedFailover(ctx, fake, fake.cluster(), Member{Ordinal: 0}, testLimits))
-		assert.Equal(t, "resume 0", fake.log[len(fake.log)-1])
+		require.ErrorIs(t, coordinatedFailover(ctx, fake, fake.cluster(), Member{Ordinal: 0}, testLimits), context.DeadlineExceeded)
+		assert.Equal(t, []string{"pause 0 for 15s", "resume 0"}, fake.log)
 	})
 }

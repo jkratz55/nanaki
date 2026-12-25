@@ -50,16 +50,26 @@ func (d description) pullRequest() string {
 		text.WriteString("**This deletes the instance and all of its data.**\n")
 		return text.String()
 	}
+	d.writeDifferences(&text)
+	if consequences := instances.ConsequencesOf(d.change); len(consequences) > 0 {
+		text.WriteString("\nWhat this means:\n\n")
+		for _, consequence := range consequences {
+			fmt.Fprintf(&text, "- %s\n", inline(consequence.Message))
+		}
+	}
+	return text.String()
+}
+
+func (d description) writeDifferences(text *strings.Builder) {
 	differences := instances.Compare(d.change.SpecBefore, d.change.SpecAfter)
 	if len(differences) == 0 {
 		text.WriteString("The specification stays the same. The file is written anew, with the current settings of the environment.\n")
-		return text.String()
+		return
 	}
 	text.WriteString("| Field | From | To |\n| --- | --- | --- |\n")
 	for _, difference := range differences {
-		fmt.Fprintf(&text, "| %s | %s | %s |\n", inline(difference.Field), cell(difference.From), cell(difference.To))
+		fmt.Fprintf(text, "| %s | %s | %s |\n", inline(difference.Field), cell(difference.From), cell(difference.To))
 	}
-	return text.String()
 }
 
 func cell(value any) string {

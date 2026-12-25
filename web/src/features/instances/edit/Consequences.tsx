@@ -45,6 +45,24 @@ export function Consequences({ derived, acknowledged, onAcknowledge }: Consequen
                     />
                   </Alert>
                 );
+              case 'data_loss':
+                return (
+                  <Alert key={code} severity="error">
+                    {message}
+                    <FormControlLabel
+                      sx={{ display: 'flex' }}
+                      label="The data is not needed any more"
+                      control={
+                        <Checkbox
+                          checked={acknowledged.dataLoss}
+                          onChange={(_, dataLoss) => {
+                            onAcknowledge({ ...acknowledged, dataLoss });
+                          }}
+                        />
+                      }
+                    />
+                  </Alert>
+                );
               case 'manual_edits_overwritten':
                 return (
                   <Alert key={code} severity="warning">

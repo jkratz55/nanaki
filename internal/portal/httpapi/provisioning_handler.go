@@ -240,7 +240,8 @@ func newChange(body apigen.UpdateInstanceRequest, caller auth.Caller) instances.
 		Version: body.Version, MemoryMb: body.MemoryMb, Replicas: body.Replicas, TLS: body.TLS, TeamID: optionalID(body.TeamID),
 		CostCenterID: optionalID(body.CostCenterID), AllowDowngrade: orZero(body.AllowDowngrade) && caller.IsAdmin,
 		OverwriteManualEdits: orZero(body.OverwriteManualEdits), AcknowledgeTLSChange: orZero(body.AcknowledgeTLSChange),
-		RenderAgain: orZero(body.RenderAgain) && caller.IsAdmin, Reason: orZero(body.Reason),
+		AcknowledgeDataLoss: orZero(body.AcknowledgeDataLoss),
+		RenderAgain:         orZero(body.RenderAgain) && caller.IsAdmin, Reason: orZero(body.Reason),
 	}
 	if body.Config != nil {
 		change.Config = new(map[string]string(*body.Config))
@@ -249,6 +250,10 @@ func newChange(body apigen.UpdateInstanceRequest, caller auth.Caller) instances.
 		change.Dragonfly = &instances.DragonflyChange{Shards: body.Dragonfly.Shards, SnapshotCron: body.Dragonfly.SnapshotCron}
 	}
 	return change
+}
+
+func newConsequence(consequence instances.Consequence) apigen.Consequence {
+	return apigen.Consequence{Code: apigen.ConsequenceCode(consequence.Code), Message: consequence.Message}
 }
 
 func newValidationResult(preview instances.Preview) apigen.ValidationResult {
@@ -267,9 +272,7 @@ func newValidationResult(preview instances.Preview) apigen.ValidationResult {
 		TieringStorageGbPerPod: derived.TieringStorageGb, TotalPods: derived.Pods + derived.ProxyPods, ProxyPods: derived.ProxyPods,
 		Vcpus: derived.VCPUs, MergePolicy: apigen.MergePolicy(derived.MergePolicy), Namespace: derived.Namespace,
 		KeyVaultSecretName: derived.KeyVaultSecretName,
-		Changes: convert(preview.Consequences, func(consequence instances.Consequence) apigen.Consequence {
-			return apigen.Consequence{Code: apigen.ConsequenceCode(consequence.Code), Message: consequence.Message}
-		}),
+		Changes:            convert(preview.Consequences, newConsequence),
 	}
 	result.Derived.Endpoints.Primary, result.Derived.Endpoints.ReadOnly = derived.Primary, derived.ReadOnly
 	return result

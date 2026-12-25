@@ -251,16 +251,19 @@ const hasManagedInstances = `-- name: HasManagedInstances :one
 SELECT EXISTS (
   SELECT 1 FROM instances
   WHERE environment_id = $1 AND engine = $2 AND managed AND status NOT IN ('deleted', 'rejected')
+    AND namespace <> $3
 )
 `
 
 type HasManagedInstancesParams struct {
-	EnvironmentID *string
-	Engine        instancespec.Engine
+	EnvironmentID   *string
+	Engine          instancespec.Engine
+	ExceptNamespace string
 }
 
+// Whether there are any in another namespace than the one given.
 func (q *Queries) HasManagedInstances(ctx context.Context, arg HasManagedInstancesParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasManagedInstances, arg.EnvironmentID, arg.Engine)
+	row := q.db.QueryRow(ctx, hasManagedInstances, arg.EnvironmentID, arg.Engine, arg.ExceptNamespace)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

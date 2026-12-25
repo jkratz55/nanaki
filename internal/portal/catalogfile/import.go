@@ -153,7 +153,7 @@ func (i *importer) importCostCenters(ctx context.Context) error {
 
 func (i *importer) importTeams(ctx context.Context) error {
 	return forEach(i, "teams", i.file.Teams, func(t Team) string { return t.Slug }, func(t Team) error {
-		in := teams.TeamInput{Slug: &t.Slug, Name: t.Name, Active: t.Active}
+		in := teams.TeamInput{Slug: &t.Slug, Name: t.Name, Active: t.Active, IsRestored: true}
 		if err := i.resolveCostCenter(ctx, t.DefaultCostCenter, &in); err != nil {
 			return err
 		}

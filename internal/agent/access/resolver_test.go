@@ -3,7 +3,9 @@ package access
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,6 +87,13 @@ func TestResolver_Resolve_Redis(t *testing.T) {
 	assert.Equal(t, "other", access.MasterGroup)
 	assert.Empty(t, access.Passwords())
 	assert.Contains(t, access.Hosts, "a-announce-2")
+
+	// Whoever claims to have so many pods must not hold up the others.
+	message.DesiredReplicas = math.MaxInt32
+	started := time.Now()
+	_, err = resolver.Resolve(t.Context(), message)
+	require.NoError(t, err)
+	assert.Less(t, time.Since(started), 5*time.Second)
 }
 
 func TestResolver_Password(t *testing.T) {

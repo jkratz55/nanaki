@@ -94,6 +94,18 @@ func TestBuildRedisHARelease(t *testing.T) {
 		[]string{instance.GetCredentials().GetSecretName(), instance.GetCredentials().GetSecretKey()})
 }
 
+func TestBuildRedisHARelease_WithoutReadyProxies(t *testing.T) {
+	statefulSet, around := readRelease(t)
+	for _, pod := range around.pods["legacy"] {
+		if pod.Labels["app"] == "redis-ha-haproxy" {
+			pod.Status.Conditions, pod.Status.ContainerStatuses = nil, nil
+		}
+	}
+	assert.Equal(t, agentpb.Phase_PHASE_DEGRADED, buildRedisHARelease(statefulSet, around).GetPhase())
+	clear(around.services)
+	assert.Equal(t, agentpb.Phase_PHASE_READY, buildRedisHARelease(statefulSet, around).GetPhase(), "clients use Sentinel")
+}
+
 func TestBuildRedisHARelease_Roles(t *testing.T) {
 	statefulSet, around := readRelease(t)
 	first := around.pods["legacy"][0]
@@ -144,12 +156,16 @@ func TestReleasePhase(t *testing.T) {
 		ready, observed int32
 		outdated        int
 		deleted, young  bool
+		noProxy, noPods bool
 		roles           access.Roles
 		want            agentpb.Phase
 		message         string
 	}{
 		"ready":                  {ready: 3, observed: 2, roles: settled, want: agentpb.Phase_PHASE_READY},
 		"nobody was asked":       {ready: 3, observed: 2, want: agentpb.Phase_PHASE_READY},
+		"no HAProxy":             {ready: 3, observed: 2, noProxy: true, roles: settled, want: agentpb.Phase_PHASE_DEGRADED, message: "no HAProxy pod is ready, so clients cannot connect"},
+		"no HAProxy yet":         {ready: 3, observed: 2, noProxy: true, young: true, roles: settled, want: agentpb.Phase_PHASE_PROVISIONING, message: "3/3 pods ready"},
+		"nothing at all":         {noPods: true, observed: 2, young: true, want: agentpb.Phase_PHASE_DEGRADED, message: "it is scaled down to no pods at all"},
 		"no master":              {ready: 3, observed: 2, roles: divided, want: agentpb.Phase_PHASE_DEGRADED, message: "the pods do not agree on a master"},
 		"no master yet":          {ready: 3, observed: 2, roles: divided, young: true, want: agentpb.Phase_PHASE_PROVISIONING, message: "3/3 pods ready"},
 		"one is away":            {ready: 2, observed: 2, roles: settled, want: agentpb.Phase_PHASE_DEGRADED, message: "2/3 pods ready"},
@@ -161,7 +177,12 @@ func TestReleasePhase(t *testing.T) {
 		instance := &agentpb.Instance{
 			Generation: 2, ObservedGeneration: int64(test.observed), DesiredReplicas: 3, ReadyReplicas: test.ready, Pods: pods(test.outdated),
 		}
-		phase, message := releasePhase(instance, test.deleted, test.young, test.roles)
+		if test.noPods {
+			instance.DesiredReplicas, instance.Pods = 0, nil
+		}
+		phase, message := releasePhase(instance, releaseState{
+			isDeleted: test.deleted, isStarting: test.young, lacksProxy: test.noProxy, roles: test.roles,
+		})
 		assert.Equal(t, test.want, phase, name)
 		assert.Equal(t, test.message, message, name)
 	}

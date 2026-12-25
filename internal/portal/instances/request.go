@@ -94,6 +94,7 @@ type Change struct {
 	AllowDowngrade       bool // only for administrators; the caller checks that
 	OverwriteManualEdits bool
 	AcknowledgeTLSChange bool
+	AcknowledgeDataLoss  bool
 	RenderAgain          bool // even if nothing else changes; only for administrators, which the caller checks
 	Reason               string
 }

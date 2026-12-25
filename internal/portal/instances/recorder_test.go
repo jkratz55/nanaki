@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jkratz55/nanaki/internal/agentpb"
@@ -347,8 +348,104 @@ func TestRecorder_Update_WhileSomebodyRequestsTheSame(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, <-done)
 	row := f.only(t)
-	assert.True(t, row.Managed)
+	assert.Equal(t, []any{true, "requested", true}, []any{row.Managed, row.Status, row.ForeignObserved != nil}, "it does not belong to the instance")
+}
+
+// newOwnMessage is about the resource of a managed instance.
+func newOwnMessage(id, name string, phase agentpb.Phase) *agentpb.Instance {
+	message := newMessage(resource, name, phase)
+	message.Annotations[naming.AnnotationInstanceID] = id
+	return message
+}
+
+// Somebody else may have something of the same name in the namespace, or create it while a
+// request waits for its approval.
+func TestRecorder_Update_KeepsForeignResourcesApart(t *testing.T) {
+	for _, kind := range []agentpb.ResourceKind{resource, release} {
+		for annotation, value := range map[string]string{"none": "", "another": naming.NewID(), "no ID": "me"} {
+			f := newFixture(t)
+			id := f.addManaged(t, "cache")
+			f.addChange(t, id, "create", "awaiting_approval")
+			f.execute(t, `UPDATE change_requests SET next_attempt_at = now() + interval '1 hour'`)
+			message := newMessage(kind, "cache", agentpb.Phase_PHASE_READY)
+			message.Annotations[naming.AnnotationInstanceID] = value
+			f.update(t, message)
+			row := f.only(t)
+			assert.Equal(t, "requested", row.Status, annotation)
+			assert.Nil(t, row.ObservedUID, "nobody can do anything to it")
+			assert.Nil(t, row.ObservedAt)
+			assert.NotNil(t, row.ForeignObserved)
+			_, forWorker := f.notifications(t)
+			assert.Equal(t, 1, forWorker, "the request fails at once")
+			_, err := f.store.ClaimChangeRequest(t.Context(), dbgen.ClaimChangeRequestParams{LockedBy: "test", LeaseSeconds: 1})
+			require.NoError(t, err)
+			f.update(t, message)
+			_, forWorker = f.notifications(t)
+			assert.Zero(t, forWorker, "it is known by now")
+
+			gone := proto.CloneOf(message.GetRef())
+			gone.Uid = "uid-of-the-one-before"
+			f.removeRef(t, gone)
+			assert.NotNil(t, f.only(t).ForeignObserved)
+			f.removeRef(t, message.GetRef())
+			assert.Nil(t, f.only(t).ForeignObserved)
+			f.update(t, message)
+			require.NoError(t, f.store.WithTx(t.Context(), func(tx *db.Tx) error {
+				return f.RemoveOthers(t.Context(), tx, map[Key]bool{{kinds[kind].name, "redis", "cache"}: true})
+			}))
+			assert.NotNil(t, f.only(t).ForeignObserved)
+			require.NoError(t, f.store.WithTx(t.Context(), func(tx *db.Tx) error { return f.RemoveOthers(t.Context(), tx, nil) }))
+			assert.Nil(t, f.only(t).ForeignObserved)
+		}
+	}
+}
+
+// The Agent does not report a removal if it was not connected at the time.
+func TestRecorder_Update_NoticesThatAManagedResourceWasReplaced(t *testing.T) {
+	f := newFixture(t)
+	id := f.addManaged(t, "cache")
+	f.update(t, newOwnMessage(id, "cache", agentpb.Phase_PHASE_READY))
+	assert.Equal(t, "ready", f.only(t).Status)
+	f.update(t, newMessage(resource, "cache", agentpb.Phase_PHASE_DEGRADED))
+	assert.Equal(t, "degraded", f.only(t).Status, "the same resource, from which somebody has removed the ID")
+
+	foreign := newMessage(resource, "cache", agentpb.Phase_PHASE_READY)
+	foreign.Ref.Uid = "uid-of-another"
+	f.update(t, foreign)
+	row := f.only(t)
+	assert.Equal(t, "missing", row.Status)
+	assert.Nil(t, row.ObservedUID)
+
+	f.update(t, newOwnMessage(id, "cache", agentpb.Phase_PHASE_READY))
+	row = f.only(t)
 	assert.Equal(t, "ready", row.Status)
+	assert.Nil(t, row.ForeignObserved, "there can only be one of a kind")
+}
+
+// The team that an administrator has chosen, the metrics and the results of diagnostics belong
+// to the old one.
+func TestRecorder_Update_ReplacesASuccessor(t *testing.T) {
+	f := newFixture(t)
+	team, other := f.addTeam(t, "orders", true), f.addTeam(t, "search", true)
+	message := newMessage(release, "cache", agentpb.Phase_PHASE_READY)
+	f.update(t, message)
+	f.execute(t, `UPDATE instances SET team_id = $1, team_source = 'admin'`, team)
+	message.Ref.Uid, message.Labels[naming.LabelTeam] = "", "search"
+	f.update(t, message)
+	assert.Equal(t, team, *f.only(t).TeamID, "it may be the same")
+
+	f.execute(t, `UPDATE instances SET observed_uid = 'uid-cache'`)
+	message.Ref.Uid = "uid-of-another"
+	f.update(t, message)
+	all := f.all(t)
+	require.Len(t, all, 2)
+	for _, row := range all {
+		if row.Status == "deleted" {
+			assert.Equal(t, team, *row.TeamID)
+		} else {
+			assert.Equal(t, []string{other, "label", "uid-of-another"}, []string{*row.TeamID, row.TeamSource, *row.ObservedUID})
+		}
+	}
 }
 
 func TestRecorder_Remove(t *testing.T) {
@@ -382,7 +479,7 @@ func TestRecorder_Remove(t *testing.T) {
 func TestRecorder_Remove_ManagedInstances(t *testing.T) {
 	f := newFixture(t)
 	id := f.addManaged(t, "cache")
-	message := newMessage(resource, "cache", agentpb.Phase_PHASE_READY)
+	message := newOwnMessage(id, "cache", agentpb.Phase_PHASE_READY)
 	f.removeRef(t, message.GetRef())
 	assert.Equal(t, "requested", f.only(t).Status, "not there yet, so it cannot be gone")
 	f.update(t, message)
@@ -431,6 +528,7 @@ func TestRecorder_Update_HastensMergedChanges(t *testing.T) {
 		VALUES ($1, $1, 'create', 'merged', 'auto', now() + interval '1 hour')`, id)
 	f.update(t, &agentpb.Instance{
 		Ref: &agentpb.InstanceRef{Kind: resource, Namespace: "redis", Name: "orders-cache"}, Phase: agentpb.Phase_PHASE_READY,
+		Annotations: map[string]string{naming.AnnotationInstanceID: id},
 	})
 	_, forWorker := f.notifications(t)
 	assert.Equal(t, 1, forWorker)

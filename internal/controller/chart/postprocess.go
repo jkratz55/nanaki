@@ -17,7 +17,11 @@ import (
 	"github.com/jkratz55/nanaki/internal/naming"
 )
 
-const haproxyConfigKey = "haproxy.cfg"
+// Files in the ConfigMap of the chart.
+const (
+	haproxyConfigKey    = "haproxy.cfg"
+	splitBrainScriptKey = "fix-split-brain.sh"
+)
 
 // expectedKinds are the kinds the chart may produce. Anything else means that a
 // value or a new chart version turned on something nobody considered.
@@ -49,6 +53,9 @@ func (p *PostProcessor) Process(rendered []*unstructured.Unstructured, in Values
 		return nil, err
 	}
 	if err := annotateProxyPods(rendered, in); err != nil {
+		return nil, err
+	}
+	if _, err := patchFile(rendered, in.Instance.Name, splitBrainScriptKey, PatchSplitBrainScript); err != nil {
 		return nil, err
 	}
 	if in.tls() {
@@ -203,21 +210,8 @@ func annotateProxyPods(objects []*unstructured.Unstructured, in ValuesInput) err
 // useTLSOnReadOnlyPort applies PatchReadOnlyFrontendTLS. The chart's checksum
 // annotation covers the file before the patch, so the patched file gets its own.
 func useTLSOnReadOnlyPort(objects []*unstructured.Unstructured, instance string) error {
-	index := slices.IndexFunc(objects, func(object *unstructured.Unstructured) bool {
-		return object.GetKind() == "ConfigMap" && object.GetName() == naming.RedisConfigMap(instance)
-	})
-	if index < 0 {
-		return errors.New("the chart rendered no configuration")
-	}
-	config, _, err := unstructured.NestedString(objects[index].Object, "data", haproxyConfigKey)
+	patched, err := patchFile(objects, instance, haproxyConfigKey, PatchReadOnlyFrontendTLS)
 	if err != nil {
-		return err
-	}
-	patched, err := PatchReadOnlyFrontendTLS(config)
-	if err != nil {
-		return err
-	}
-	if err := unstructured.SetNestedField(objects[index].Object, patched, "data", haproxyConfigKey); err != nil {
 		return err
 	}
 	proxy, err := find(objects, "Deployment")
@@ -228,6 +222,26 @@ func useTLSOnReadOnlyPort(objects []*unstructured.Unstructured, instance string)
 	return addToPodTemplate(proxy, "annotations", map[string]string{
 		naming.AnnotationHAProxyConfigHash: hex.EncodeToString(hash[:]),
 	})
+}
+
+// patchFile changes a file in the ConfigMap of the chart, and returns the result.
+func patchFile(
+	objects []*unstructured.Unstructured, instance, key string, patch func(content string) (string, error),
+) (patched string, err error) {
+	index := slices.IndexFunc(objects, func(object *unstructured.Unstructured) bool {
+		return object.GetKind() == "ConfigMap" && object.GetName() == naming.RedisConfigMap(instance)
+	})
+	if index < 0 {
+		return "", errors.New("the chart rendered no configuration")
+	}
+	content, _, err := unstructured.NestedString(objects[index].Object, "data", key)
+	if err != nil {
+		return "", err
+	}
+	if patched, err = patch(content); err != nil {
+		return "", err
+	}
+	return patched, unstructured.SetNestedField(objects[index].Object, patched, "data", key)
 }
 
 // find returns the only object of a kind.

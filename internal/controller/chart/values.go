@@ -138,6 +138,7 @@ func redisValues(in ValuesInput) (values, error) {
 		return nil, err
 	}
 	return values{
+		"startupProbe":                  values{"override": redisStartupProbe()},
 		"port":                          int64(naming.PortPrimary),
 		"masterGroupName":               naming.SentinelMasterGroup,
 		"config":                        settings,
@@ -147,6 +148,20 @@ func redisValues(in ValuesInput) (values, error) {
 		"updateStrategy":                values{"type": "OnDelete"}, // Nanaki replaces pods itself
 		"podAnnotations":                annotations,
 	}, nil
+}
+
+// redisStartupProbe returns a probe that is content once Redis answers, even if only that it is
+// loading its data. The chart waits until Redis is ready instead, and ends the container after
+// 90 seconds. That is too short to load some gigabytes, or to copy them from the master, and
+// so a large instance could never start again. Whether a pod is ready is for the readiness probe.
+func redisStartupProbe() values {
+	return values{
+		"exec":                values{"command": []any{"sh", "-c", "/health/redis_liveness.sh"}},
+		"initialDelaySeconds": int64(5),
+		"periodSeconds":       int64(5),
+		"timeoutSeconds":      int64(15),
+		"failureThreshold":    int64(24),
+	}
 }
 
 func proxyValues(in ValuesInput) (values, error) {

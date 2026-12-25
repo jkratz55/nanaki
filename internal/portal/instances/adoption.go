@@ -3,9 +3,11 @@ package instances
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/portal/db"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
@@ -21,10 +23,13 @@ type Adoptee struct {
 	Namespace     string
 	Name          string
 	Engine        instancespec.Engine
+	// Replaces is the ID of the managed instance whose place it takes, or "".
+	Replaces string
 }
 
 // Adopt begins to manage an instance. If an Agent has reported it already, what is known
-// about it stays known. The result is locked and has no desired state yet; see SetDesired.
+// about it stays known. It is the same one only if it has the ID; otherwise something else has
+// the name. The result is locked and has no desired state yet; see SetDesired.
 // The error is a problem.Error if another managed instance has the name.
 func Adopt(ctx context.Context, tx *db.Tx, found Adoptee) (dbgen.Instance, error) {
 	// This keeps the Agent from reporting the instance in the meantime.
@@ -43,16 +48,14 @@ func Adopt(ctx context.Context, tx *db.Tx, found Adoptee) (dbgen.Instance, error
 		Engine: found.Engine, ResourceKind: resourceKind(found.Engine),
 	}
 	if known != nil {
-		if known.Managed {
+		if known.Managed && known.ID != found.Replaces {
 			return dbgen.Instance{}, problem.NameTaken("instance", found.Name)
 		}
-		isSame := known.ResourceKind == next.ResourceKind
-		if isSame && known.ID == found.ID {
+		if known.ResourceKind == next.ResourceKind && known.ID == found.ID {
 			return tx.ManageInstance(ctx, dbgen.ManageInstanceParams{ID: known.ID, EnvironmentID: &found.EnvironmentID})
 		}
-		if isSame {
-			next.Observed, next.ObservedUID, next.ObservedAt = known.Observed, known.ObservedUID, known.ObservedAt
-			next.ObservedChangeID, next.FirstReadyAt = known.ObservedChangeID, known.FirstReadyAt
+		if err := inherit(&next, *known); err != nil {
+			return dbgen.Instance{}, err
 		}
 		if err := retire(ctx, tx, *known); err != nil {
 			return dbgen.Instance{}, err
@@ -63,6 +66,31 @@ func Adopt(ctx context.Context, tx *db.Tx, found Adoptee) (dbgen.Instance, error
 		return row, problem.NameTaken("instance", found.Name)
 	}
 	return row, err
+}
+
+// inherit fills in what an Agent has reported under the name of the new instance.
+func inherit(next *dbgen.InsertIndexedInstanceParams, known dbgen.Instance) error {
+	document := known.Observed
+	if known.Managed { // Its own resource is about to go.
+		document = known.ForeignObserved
+	}
+	message, err := DecodeObserved(document)
+	if err != nil || message == nil {
+		return err
+	}
+	if !belongsTo(message, dbgen.Instance{ID: next.ID, ResourceKind: next.ResourceKind}) {
+		next.ForeignObserved = document
+		return nil
+	}
+	next.Observed, next.ObservedUID, next.ObservedChangeID = document, optional(message.GetRef().GetUid()), changeIDOf(message)
+	next.ObservedAt = new(time.Now())
+	switch {
+	case !known.Managed:
+		next.FirstReadyAt = known.FirstReadyAt
+	case message.GetPhase() == agentpb.Phase_PHASE_READY:
+		next.FirstReadyAt = next.ObservedAt
+	}
+	return nil
 }
 
 // retire ends the record of an instance that goes on under another ID.

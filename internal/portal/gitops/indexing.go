@@ -85,6 +85,9 @@ func (f *indexing) adopt(ctx context.Context) (warning string, err error) {
 			return "", err
 		}
 		warning := describeProblems(problems)
+		if err := instances.CheckNamespace(row, environment); err != nil {
+			warning = strings.TrimSpace(warning + "\n" + err.Error())
+		}
 		if slices.ContainsFunc(problems, func(p instancespec.FieldError) bool { return slices.Contains(unusable, p.Code) }) {
 			return "", objection(warning)
 		}
@@ -157,9 +160,13 @@ func (f *indexing) lock(ctx context.Context, tx *db.Tx, environment dbgen.Enviro
 		}
 	}
 	if err != nil || !known.Instance.Managed {
+		predecessor, err := f.forgetPredecessor(ctx, tx, environment)
+		if err != nil {
+			return dbgen.Instance{}, err
+		}
 		row, err := instances.Adopt(ctx, tx, instances.Adoptee{
 			ID: id, ClusterID: environment.ClusterID, EnvironmentID: environment.ID, Namespace: f.parsed.Namespace, Name: f.parsed.Name,
-			Engine: f.parsed.Engine,
+			Engine: f.parsed.Engine, Replaces: predecessor,
 		})
 		if _, isTaken := errors.AsType[*problem.Error](err); isTaken {
 			return row, objection("Another managed instance of the cluster has this name, but not this ID.")
@@ -175,6 +182,33 @@ func (f *indexing) lock(ctx context.Context, tx *db.Tx, environment dbgen.Enviro
 		err = errAhead
 	}
 	return row, err
+}
+
+// forgetPredecessor deals with a file that was about another instance until now, whose ID it
+// returns, or "" if there is none. That happens if the instance was deleted and another one got
+// its name since the backup from which the database was restored. To tell this from an ID that
+// somebody has changed by mistake, the cluster must have the other one as well.
+func (f *indexing) forgetPredecessor(ctx context.Context, tx *db.Tx, environment dbgen.Environment) (string, error) {
+	id, err := tx.FindInstanceByPath(ctx, f.path)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	// Whoever stores what an Agent reports locks the cluster first too.
+	if _, err := tx.LockCluster(ctx, environment.ClusterID); err != nil {
+		return "", err
+	}
+	known, err := tx.GetInstance(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	foreign, err := instances.DecodeObserved(known.Instance.ForeignObserved)
+	if err != nil || foreign.GetAnnotations()[naming.AnnotationInstanceID] != f.parsed.InstanceID {
+		return "", err
+	}
+	return id, f.remove(ctx, tx, id)
 }
 
 // requireSame objects to a file that has the ID of another instance.
@@ -312,34 +346,39 @@ func (f *indexing) forget(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		row, err := tx.LockInstance(ctx, id)
-		if err != nil {
-			return err
-		}
-		isAhead, err := tx.HasMergedSince(ctx, dbgen.HasMergedSinceParams{InstanceID: id, Since: f.startedAt})
-		if err != nil {
-			return err
-		}
-		if isAhead {
-			return errAhead
-		}
-		next := row
-		next.GitPresent, next.GitCommit, next.ManifestDrift = false, &f.head, false
-		// If the Portal was going to delete it, the worker is about to notice.
-		isRequested, err := tx.HasOpenDeletion(ctx, id)
-		if err != nil {
-			return err
-		}
-		if !isRequested {
-			environment, err := tx.GetEnvironment(ctx, *row.EnvironmentID)
-			if err != nil {
-				return err
-			}
-			change := dbgen.InsertGitChangeParams{Type: instances.TypeDelete, SpecBefore: row.DesiredSpec}
-			if err := f.record(ctx, tx, next, environment, change); err != nil {
-				return err
-			}
-		}
-		return instances.SaveDesired(ctx, tx, row, next)
+		return f.remove(ctx, tx, id)
 	})
+}
+
+// remove records that the fleet repository does not have an instance any more.
+func (f *indexing) remove(ctx context.Context, tx *db.Tx, id string) error {
+	row, err := tx.LockInstance(ctx, id)
+	if err != nil {
+		return err
+	}
+	isAhead, err := tx.HasMergedSince(ctx, dbgen.HasMergedSinceParams{InstanceID: id, Since: f.startedAt})
+	if err != nil {
+		return err
+	}
+	if isAhead {
+		return errAhead
+	}
+	next := row
+	next.GitPresent, next.GitCommit, next.ManifestDrift = false, &f.head, false
+	// If the Portal was going to delete it, the worker is about to notice.
+	isRequested, err := tx.HasOpenDeletion(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !isRequested {
+		environment, err := tx.GetEnvironment(ctx, *row.EnvironmentID)
+		if err != nil {
+			return err
+		}
+		change := dbgen.InsertGitChangeParams{Type: instances.TypeDelete, SpecBefore: row.DesiredSpec}
+		if err := f.record(ctx, tx, next, environment, change); err != nil {
+			return err
+		}
+	}
+	return instances.SaveDesired(ctx, tx, row, next)
 }

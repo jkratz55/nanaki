@@ -16,6 +16,7 @@ export const creation: ChangeRequest = {
   requestedBy: developer.user,
   reason: '',
   diff: [],
+  consequences: [],
   specBefore: null,
   specAfter: null,
   pullRequest: { id: 7, url: 'https://git.example.com/pull-requests/7' },

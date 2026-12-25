@@ -14,6 +14,7 @@ type Member struct {
 	Ordinal         int
 	RedisAddress    string // host:port
 	SentinelAddress string // host:port
+	Leaving         bool   // its pod is about to be removed, so it must not become the master
 }
 
 // Cluster says how to reach the pods of an instance.

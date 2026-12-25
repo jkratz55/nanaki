@@ -338,7 +338,8 @@ func TestIndexing_KeepsWhatWasObserved(t *testing.T) {
 		}
 		dbtest.Execute(t, f.store, `TRUNCATE instances, change_requests, git_state CASCADE`)
 		dbtest.Execute(t, f.store, `INSERT INTO instances (id, cluster_id, namespace, name, engine, resource_kind, managed, status, observed, observed_at, observed_uid)
-			VALUES ($1, $2, 'redis', 'orders-cache', 'redis', 'redis_instance', false, 'ready', '{"phase": "PHASE_READY"}', now(), 'uid')`, observed, f.ClusterID)
+			VALUES ($1, $2, 'redis', 'orders-cache', 'redis', 'redis_instance', false, 'ready', $3::jsonb, now(), 'uid')`, observed, f.ClusterID, `{"ref": {"kind": "RESOURCE_KIND_REDIS_INSTANCE", "namespace": "redis", "name": "orders-cache", "uid": "uid"},
+			"phase": "PHASE_READY", "annotations": {"`+naming.AnnotationInstanceID+`": "`+id+`"}}`)
 		f.host.push(map[string]string{redisFile: f.render(t, instancespectest.RedisSpec(), manifest.RenderMeta{InstanceID: id})})
 		f.index(t)
 		row := f.instance(t, id)
@@ -347,4 +348,53 @@ func TestIndexing_KeepsWhatWasObserved(t *testing.T) {
 			assert.Equal(t, "deleted", f.instance(t, observed).Status)
 		}
 	}
+}
+
+// After the restore of an older backup, the Portal knows an instance that was deleted since. Its
+// team must not get the one of another team that has the name now.
+func TestIndexing_NoticesASuccessor(t *testing.T) {
+	f := newFixture(t)
+	old := f.provision(t)
+	open := f.resize(t, old)
+	f.index(t)
+	id := naming.NewID()
+	spec := instancespectest.RedisSpec()
+	spec.MemoryMb = 2048
+	f.host.push(map[string]string{redisFile: f.render(t, spec, manifest.RenderMeta{InstanceID: id})})
+	f.index(t)
+	assert.Contains(t, f.warnings(t)[redisFile], "but not this ID", "it may be a mistake")
+	assert.Equal(t, "ready", f.instance(t, old).Status)
+
+	f.report(t, id, "uid-of-the-successor")
+	assert.Nil(t, f.instance(t, old).ObservedUID)
+	f.index(t)
+	assert.Empty(t, f.warnings(t))
+	row := f.instance(t, id)
+	assert.Equal(t, []any{"ready", "uid-of-the-successor", int32(2048)}, []any{row.Status, *row.ObservedUID, *row.MemoryMb})
+	assert.Equal(t, "deleted", f.instance(t, old).Status)
+	f.run(t)
+	assert.Contains(t, *f.change(t, open).Error, "stale_base: ")
+	assert.Contains(t, f.host.file(redisFile), id)
+	assert.Equal(t, "deleted", f.instance(t, old).Status)
+}
+
+func TestIndexing_WarnsAboutAnotherNamespace(t *testing.T) {
+	f := newFixture(t)
+	id := f.provision(t)
+	dbtest.Execute(t, f.store, `TRUNCATE instances, change_requests, git_state CASCADE`)
+	dbtest.Execute(t, f.store, `UPDATE environments SET settings = jsonb_set(settings, '{redis,namespace}', '"elsewhere"')`)
+	f.index(t)
+	assert.Contains(t, f.warnings(t)[redisFile], "in the namespace redis, but its environment uses elsewhere")
+	row := f.instance(t, id)
+	etag, err := instances.ETag(*row.DesiredSpec)
+	require.NoError(t, err)
+	err = f.store.WithTx(t.Context(), func(tx *db.Tx) error {
+		_, err := f.provisioner.Update(t.Context(), tx, f.member, row, etag, instances.Change{MemoryMb: new(8192)})
+		return err
+	})
+	require.ErrorContains(t, err, "lose its data")
+
+	dbtest.Execute(t, f.store, `UPDATE environments SET settings = jsonb_set(settings, '{redis,namespace}', '"redis"')`)
+	f.index(t)
+	assert.Empty(t, f.warnings(t), "the file is looked at again, although it is the same")
 }

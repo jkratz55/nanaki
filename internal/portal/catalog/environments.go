@@ -223,19 +223,23 @@ func checkKeyVault(ctx context.Context, tx *db.Tx, id string, before, after *ins
 }
 
 // checkNamespaces refuses to change the namespace of an engine that has instances. They
-// would stay behind in the old one while the Portal renders them into the new one.
+// would stay behind in the old one while the Portal renders them into the new one. To go back
+// to where they are is fine.
 func checkNamespaces(ctx context.Context, tx *db.Tx, id string, before, after instancespec.EnvironmentSettings) error {
 	for _, engine := range []instancespec.Engine{instancespec.EngineRedis, instancespec.EngineDragonfly} {
-		if before.ForEngine(engine).Namespace == after.ForEngine(engine).Namespace {
+		namespace := after.ForEngine(engine).Namespace
+		if before.ForEngine(engine).Namespace == namespace {
 			continue
 		}
-		hasInstances, err := tx.HasManagedInstances(ctx, dbgen.HasManagedInstancesParams{EnvironmentID: &id, Engine: engine})
+		hasInstances, err := tx.HasManagedInstances(ctx, dbgen.HasManagedInstancesParams{
+			EnvironmentID: &id, Engine: engine, ExceptNamespace: namespace,
+		})
 		if err != nil {
 			return err
 		}
 		if hasInstances {
 			return problem.InvalidState(
-				"The namespace for " + string(engine) + " cannot change while the environment has such instances.")
+				"The namespace for " + string(engine) + " cannot change while the environment has such instances in another one.")
 		}
 	}
 	return nil

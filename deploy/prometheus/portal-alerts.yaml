@@ -33,6 +33,16 @@ spec:
           for: 10m
           labels: {severity: warning}
           annotations: {summary: Bitbucket refuses many requests of the Portal}
+        # Reading and the REST API may still work when the service user has lost its right to write,
+        # or a rule about branches keeps it from pushing. A failed push is repeated at least every five
+        # minutes. One success shows that it is not a matter of principle.
+        - alert: NanakiPushesFailing
+          expr: >-
+            sum(increase(nanaki_portal_git_requests_total{operation="push", result="failed"}[20m])) > 0
+            unless sum(increase(nanaki_portal_git_requests_total{operation="push", result="succeeded"}[20m])) > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations: {summary: The Portal cannot push to the fleet repository}
         # Some jobs run every few seconds and others once a day, so each is compared with its own
         # interval. It fires after two missed runs, whether they failed, hung or never began.
         - alert: NanakiJobNotSucceeding

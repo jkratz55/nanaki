@@ -168,12 +168,32 @@ func (p *Provisioner) update(ctx context.Context, tx *db.Tx, by audit.Source, ro
 			Field: "acknowledgeTlsChange", Code: problem.FieldRequired, Message: "must be true: clients have to connect differently from then on",
 		})
 	}
+	if losesData(consequences(*row.DesiredSpec, plan.spec, overwrites, in.RenderAgain)) && !in.AcknowledgeDataLoss {
+		plan.fields = append(plan.fields, instancespec.FieldError{
+			Field: "acknowledgeDataLoss", Code: problem.FieldRequired, Message: "must be true: all data of the instance will be lost",
+		})
+	}
 	if err := plan.err(); err != nil {
+		return Submission{}, err
+	}
+	if err := CheckNamespace(row, plan.environment); err != nil {
 		return Submission{}, err
 	}
 	return p.submit(ctx, tx, by, row, plan, dbgen.InsertChangeRequestParams{
 		Type: TypeUpdate, SpecBefore: row.DesiredSpec, SpecAfter: &plan.spec, OverwriteManualEdits: in.OverwriteManualEdits, Reason: in.Reason,
 	})
+}
+
+// CheckNamespace returns an error if an environment would render an instance into another
+// namespace than the one that it is in. Argo CD would delete the instance there with its data, and
+// create an empty one. It happens if an environment was entered again with other settings.
+func CheckNamespace(row dbgen.Instance, environment dbgen.Environment) error {
+	namespace := environment.Settings.ForEngine(row.Engine).Namespace
+	if namespace == row.Namespace {
+		return nil
+	}
+	return problem.InvalidState("The instance is in the namespace " + row.Namespace + ", but its environment uses " + namespace +
+		" now. An administrator has to correct the environment first; otherwise the instance would lose its data.")
 }
 
 // Delete records the change request that deletes an instance. confirmName has to be its
@@ -262,7 +282,8 @@ func (p *Provisioner) resubmit(
 	again.AllowDowngrade = isAdmin && semver.Compare("v"+failed.SpecAfter.Version, "v"+failed.SpecBefore.Version) < 0
 	// Nothing else can have been the purpose of a request that changes nothing.
 	again.RenderAgain = isAdmin && !failed.OverwriteManualEdits && len(Compare(failed.SpecBefore, failed.SpecAfter)) == 0
-	again.OverwriteManualEdits, again.AcknowledgeTLSChange, again.Reason = failed.OverwriteManualEdits, true, failed.Reason
+	again.OverwriteManualEdits, again.Reason = failed.OverwriteManualEdits, failed.Reason
+	again.AcknowledgeTLSChange, again.AcknowledgeDataLoss = true, true // They were when it was requested.
 	return p.update(ctx, tx, by, row, again)
 }
 
@@ -306,6 +327,14 @@ func (p *Provisioner) submit(
 	}
 	if request.Type != TypeDelete {
 		details = append(details, detailsOf(Compare(request.SpecBefore, request.SpecAfter))...)
+	}
+	if request.OverwriteManualEdits {
+		details = append(details, audit.Value("overwritesManualEdits", true))
+	}
+	if losesData(ConsequencesOf(dbgen.ChangeRequest{
+		Type: request.Type, SpecBefore: request.SpecBefore, SpecAfter: request.SpecAfter, OverwriteManualEdits: request.OverwriteManualEdits,
+	})) {
+		details = append(details, audit.Value("losesData", true))
 	}
 	entry := by.Entry("instance."+request.Type, audit.Target{Type: "instance", ID: row.ID, Name: row.Name}, details...)
 	entry.InstanceID, entry.TeamID, entry.ClusterID = row.ID, value(row.TeamID), row.ClusterID

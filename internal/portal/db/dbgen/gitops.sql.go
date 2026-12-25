@@ -345,7 +345,7 @@ func (q *Queries) ForgetIndexedCommit(ctx context.Context) error {
 
 const getChangeRequest = `-- name: GetChangeRequest :one
 
-SELECT change_requests.id, change_requests.instance_id, change_requests.type, change_requests.source, change_requests.status, change_requests.merge_policy, change_requests.spec_before, change_requests.spec_after, change_requests.render_inputs, change_requests.overwrite_manual_edits, change_requests.reason, change_requests.requested_by, change_requests.branch, change_requests.base_commit, change_requests.commit_sha, change_requests.merge_commit, change_requests.pr_id, change_requests.pr_url, change_requests.pr_version, change_requests.merge_blocked_reason, change_requests.approved_by, change_requests.approved_at, change_requests.approval_source, change_requests.bitbucket_approver, change_requests.decided_by, change_requests.decision_comment, change_requests.requested_action, change_requests.requested_action_at, change_requests.attempts, change_requests.next_attempt_at, change_requests.locked_by, change_requests.locked_until, change_requests.error, change_requests.created_at, change_requests.updated_at, change_requests.merged_at, change_requests.applied_at, change_requests.closed_at, change_requests.conflicts, instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at,
+SELECT change_requests.id, change_requests.instance_id, change_requests.type, change_requests.source, change_requests.status, change_requests.merge_policy, change_requests.spec_before, change_requests.spec_after, change_requests.render_inputs, change_requests.overwrite_manual_edits, change_requests.reason, change_requests.requested_by, change_requests.branch, change_requests.base_commit, change_requests.commit_sha, change_requests.merge_commit, change_requests.pr_id, change_requests.pr_url, change_requests.pr_version, change_requests.merge_blocked_reason, change_requests.approved_by, change_requests.approved_at, change_requests.approval_source, change_requests.bitbucket_approver, change_requests.decided_by, change_requests.decision_comment, change_requests.requested_action, change_requests.requested_action_at, change_requests.attempts, change_requests.next_attempt_at, change_requests.locked_by, change_requests.locked_until, change_requests.error, change_requests.created_at, change_requests.updated_at, change_requests.merged_at, change_requests.applied_at, change_requests.closed_at, change_requests.conflicts, instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at, instances.foreign_observed,
   requester.email AS requester_email, requester.display_name AS requester_name, approver.email AS approver_email
 FROM change_requests
   JOIN instances ON instances.id = change_requests.instance_id
@@ -437,6 +437,7 @@ func (q *Queries) GetChangeRequest(ctx context.Context, id string) (GetChangeReq
 		&i.Instance.CreatedAt,
 		&i.Instance.UpdatedAt,
 		&i.Instance.DeletedAt,
+		&i.Instance.ForeignObserved,
 		&i.RequesterEmail,
 		&i.RequesterName,
 		&i.ApproverEmail,
@@ -559,6 +560,17 @@ func (q *Queries) HastenChangeRequest(ctx context.Context, prID int64) (int64, e
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const hastenCreation = `-- name: HastenCreation :exec
+UPDATE change_requests SET next_attempt_at = now()
+WHERE instance_id = $1 AND type = 'create' AND status IN ('pending', 'pr_open', 'awaiting_approval')
+`
+
+// Lets the GitOps worker look at once at the request that is to create an instance.
+func (q *Queries) HastenCreation(ctx context.Context, instanceID string) error {
+	_, err := q.db.Exec(ctx, hastenCreation, instanceID)
+	return err
 }
 
 const hastenMergedChanges = `-- name: HastenMergedChanges :execrows
@@ -694,7 +706,7 @@ func (q *Queries) IsMergedLater(ctx context.Context, arg IsMergedLaterParams) (b
 }
 
 const listChangeRequests = `-- name: ListChangeRequests :many
-SELECT change_requests.id, change_requests.instance_id, change_requests.type, change_requests.source, change_requests.status, change_requests.merge_policy, change_requests.spec_before, change_requests.spec_after, change_requests.render_inputs, change_requests.overwrite_manual_edits, change_requests.reason, change_requests.requested_by, change_requests.branch, change_requests.base_commit, change_requests.commit_sha, change_requests.merge_commit, change_requests.pr_id, change_requests.pr_url, change_requests.pr_version, change_requests.merge_blocked_reason, change_requests.approved_by, change_requests.approved_at, change_requests.approval_source, change_requests.bitbucket_approver, change_requests.decided_by, change_requests.decision_comment, change_requests.requested_action, change_requests.requested_action_at, change_requests.attempts, change_requests.next_attempt_at, change_requests.locked_by, change_requests.locked_until, change_requests.error, change_requests.created_at, change_requests.updated_at, change_requests.merged_at, change_requests.applied_at, change_requests.closed_at, change_requests.conflicts, instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at,
+SELECT change_requests.id, change_requests.instance_id, change_requests.type, change_requests.source, change_requests.status, change_requests.merge_policy, change_requests.spec_before, change_requests.spec_after, change_requests.render_inputs, change_requests.overwrite_manual_edits, change_requests.reason, change_requests.requested_by, change_requests.branch, change_requests.base_commit, change_requests.commit_sha, change_requests.merge_commit, change_requests.pr_id, change_requests.pr_url, change_requests.pr_version, change_requests.merge_blocked_reason, change_requests.approved_by, change_requests.approved_at, change_requests.approval_source, change_requests.bitbucket_approver, change_requests.decided_by, change_requests.decision_comment, change_requests.requested_action, change_requests.requested_action_at, change_requests.attempts, change_requests.next_attempt_at, change_requests.locked_by, change_requests.locked_until, change_requests.error, change_requests.created_at, change_requests.updated_at, change_requests.merged_at, change_requests.applied_at, change_requests.closed_at, change_requests.conflicts, instances.id, instances.cluster_id, instances.environment_id, instances.namespace, instances.name, instances.engine, instances.resource_kind, instances.managed, instances.team_id, instances.team_source, instances.cost_center_id, instances.status, instances.desired_spec, instances.render_inputs, instances.git_path, instances.git_commit, instances.git_present, instances.manifest_drift, instances.observed, instances.observed_uid, instances.observed_at, instances.observed_change_id, instances.first_ready_at, instances.version, instances.memory_mb, instances.replicas, instances.vcpus, instances.created_by, instances.created_at, instances.updated_at, instances.deleted_at, instances.foreign_observed,
   requester.email AS requester_email, requester.display_name AS requester_name, approver.email AS approver_email
 FROM change_requests
   JOIN instances ON instances.id = change_requests.instance_id
@@ -833,6 +845,7 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 			&i.Instance.CreatedAt,
 			&i.Instance.UpdatedAt,
 			&i.Instance.DeletedAt,
+			&i.Instance.ForeignObserved,
 			&i.RequesterEmail,
 			&i.RequesterName,
 			&i.ApproverEmail,

@@ -77,10 +77,15 @@ func buildRedisHARelease(statefulSet *appsv1.StatefulSet, around surroundings) *
 		pod.Role = roles.ByPod[access.Pod{Name: pod.GetName(), IP: pod.GetIp()}]
 	}
 	instance.ReadyReplicas = countReady(instance.Pods)
-	instance.Phase, instance.Message = releasePhase(instance, !statefulSet.DeletionTimestamp.IsZero(), around.isStarting(instance.Ref, statefulSet), roles)
-	instance.Pods = append(instance.Pods, newProxyPods(proxies)...)
-	instance.Message = withScheduling(instance.Message, append(engine, proxies...))
 	instance.Endpoints = releaseEndpoints(types.NamespacedName{Namespace: statefulSet.Namespace, Name: name}, around)
+	proxyPods := newProxyPods(proxies)
+	state := releaseState{
+		isDeleted: !statefulSet.DeletionTimestamp.IsZero(), isStarting: around.isStarting(instance.Ref, statefulSet), roles: roles,
+		lacksProxy: instance.Endpoints.GetPrimaryHost() != "" && countReady(proxyPods) == 0,
+	}
+	instance.Phase, instance.Message = releasePhase(instance, state)
+	instance.Pods = append(instance.Pods, proxyPods...)
+	instance.Message = withScheduling(instance.Message, append(engine, proxies...))
 	instance.Rollout = &agentpb.RolloutInfo{}
 	return instance
 }
@@ -95,10 +100,17 @@ func passwordSource(container *corev1.Container) *corev1.SecretKeySelector {
 	return nil
 }
 
+// releaseState is what the phase of a release depends on, besides its engine pods.
+type releaseState struct {
+	isDeleted, isStarting bool
+	lacksProxy            bool // clients are to connect to HAProxy, but none of its pods is ready
+	roles                 access.Roles
+}
+
 // releasePhase works out how a release is doing. instance has its engine pods only. That
 // the pods could not be asked for their roles is not held against them, since the reason
 // may be the network or a configuration that the Agent does not support.
-func releasePhase(instance *agentpb.Instance, isDeleted, isStarting bool, roles access.Roles) (phase agentpb.Phase, message string) {
+func releasePhase(instance *agentpb.Instance, state releaseState) (phase agentpb.Phase, message string) {
 	outdated := 0
 	for _, pod := range instance.GetPods() {
 		if !pod.GetUpToDate() {
@@ -107,15 +119,20 @@ func releasePhase(instance *agentpb.Instance, isDeleted, isStarting bool, roles 
 	}
 	ready, desired := instance.GetReadyReplicas(), instance.GetDesiredReplicas()
 	progress := fmt.Sprintf("%d/%d pods ready", ready, desired)
+	isComplete := ready >= desired && (state.roles.Master != nil || len(state.roles.ByPod) == 0)
 	switch {
-	case isDeleted:
+	case state.isDeleted:
 		return agentpb.Phase_PHASE_TERMINATING, ""
 	case outdated > 0 || instance.GetGeneration() != instance.GetObservedGeneration():
 		return agentpb.Phase_PHASE_UPDATING, fmt.Sprintf("%d/%d pods up to date", len(instance.GetPods())-outdated, desired)
-	case ready >= desired && (roles.Master != nil || len(roles.ByPod) == 0):
+	case desired == 0:
+		return agentpb.Phase_PHASE_DEGRADED, "it is scaled down to no pods at all"
+	case isComplete && !state.lacksProxy:
 		return agentpb.Phase_PHASE_READY, ""
-	case isStarting:
+	case state.isStarting:
 		return agentpb.Phase_PHASE_PROVISIONING, progress
+	case isComplete:
+		return agentpb.Phase_PHASE_DEGRADED, "no HAProxy pod is ready, so clients cannot connect"
 	case ready >= desired:
 		return agentpb.Phase_PHASE_DEGRADED, "the pods do not agree on a master"
 	default:

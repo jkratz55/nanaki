@@ -8,6 +8,7 @@ import type { ChangeRequest } from '@/api/generated';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useNotify } from '@/components/useNotify';
 import { errorMessage } from '@/lib/errorMessage';
+import { ChangeConsequences } from './ChangeConsequences';
 import { changeActions, type ChangeAction } from './changeActions';
 import { useChangeAction } from './hooks/useChangeAction';
 
@@ -36,6 +37,7 @@ export function ApprovalActions({ change, actions = all }: ApprovalActionsProps)
     }
   });
   const texts = changeActions[action];
+  const isDeletion = action === 'approve' && change.type === 'delete';
   return (
     <>
       {actions
@@ -60,7 +62,11 @@ export function ApprovalActions({ change, actions = all }: ApprovalActionsProps)
         isOpen={isOpen}
         title={texts.title}
         action={texts.confirm}
-        isDestructive={texts.isDestructive}
+        isDestructive={
+          texts.isDestructive ||
+          isDeletion ||
+          (action === 'approve' && change.consequences.some(({ code }) => code === 'data_loss'))
+        }
         isPending={mutation.isPending}
         isDisabled={texts.comment === 'required' && comment.trim() === ''}
         onConfirm={() => {
@@ -72,6 +78,12 @@ export function ApprovalActions({ change, actions = all }: ApprovalActionsProps)
       >
         <Stack sx={{ gap: 2 }}>
           <div>{texts.text}</div>
+          {isDeletion && (
+            <Alert severity="error">
+              {`${change.instance.name} will be deleted, with all its data and volumes. This cannot be undone.`}
+            </Alert>
+          )}
+          {action === 'approve' && <ChangeConsequences change={change} />}
           {texts.comment !== 'none' && (
             <TextField
               label={texts.comment === 'required' ? 'Comment' : 'Comment (optional)'}

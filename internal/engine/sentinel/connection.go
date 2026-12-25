@@ -27,6 +27,7 @@ func Open(ctx context.Context, address, group string, timeout time.Duration) (*C
 	client := redis.NewSentinelClient(&redis.Options{
 		Addr:                  address,
 		Protocol:              2,
+		Dialer:                redisconn.NewDialer(timeout, 0),
 		DialTimeout:           timeout,
 		ReadTimeout:           timeout,
 		WriteTimeout:          timeout,

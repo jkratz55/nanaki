@@ -64,6 +64,7 @@ export function EditInstanceForm({
   const [acknowledged, setAcknowledged] = useState<Acknowledgements>({
     tlsChange: false,
     overwrite: false,
+    dataLoss: false,
   });
   const environment = catalog.environments.find((each) => each.id === values.environmentId);
 
@@ -111,7 +112,8 @@ export function EditInstanceForm({
   const consequences = derived?.changes.map(({ code }) => code) ?? [];
   const isMissingConsent =
     (consequences.includes('tls_protocol_change') && !acknowledged.tlsChange) ||
-    (consequences.includes('manual_edits_overwritten') && !acknowledged.overwrite);
+    (consequences.includes('manual_edits_overwritten') && !acknowledged.overwrite) ||
+    (consequences.includes('data_loss') && !acknowledged.dataLoss);
 
   return (
     <FormProvider {...form}>

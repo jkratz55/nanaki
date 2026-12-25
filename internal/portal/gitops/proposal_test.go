@@ -7,7 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jkratz55/nanaki/internal/naming"
 	"github.com/jkratz55/nanaki/internal/portal/db"
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 	"github.com/jkratz55/nanaki/internal/portal/db/dbtest"
 	"github.com/jkratz55/nanaki/internal/portal/instances"
 )
@@ -179,4 +181,37 @@ func TestProposal_Undo_WhenClosedMeanwhile(t *testing.T) {
 	}
 	other.run(t)
 	assert.Equal(t, PullRequestOpen, other.host.pulls[1].State)
+}
+
+func TestProposal_Run_NameInUse(t *testing.T) {
+	f := newFixture(t)
+	submission := f.create(t)
+	f.report(t, "", "uid-of-another")
+	f.run(t)
+	assert.Contains(t, *f.change(t, submission).Error, "name_in_use: ")
+	assert.Empty(t, f.host.pulls)
+	assert.Equal(t, "rejected", f.instance(t, submission.InstanceID).Status)
+	assert.Nil(t, f.instance(t, submission.InstanceID).ForeignObserved)
+	rows, err := f.store.ListInstances(t.Context(), dbgen.ListInstancesParams{Everything: true, MaxRows: 10})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "now that nobody else has the name, people see what has it")
+	assert.Equal(t, []any{false, "ready", "uid-of-another"}, []any{rows[0].Instance.Managed, rows[0].Instance.Status, *rows[0].Instance.ObservedUID})
+}
+
+func TestProposal_Run_FileHasAnotherID(t *testing.T) {
+	f := newFixture(t)
+	id := f.provision(t)
+	submission := f.delete(t, id)
+	f.host.push(map[string]string{redisFile: strings.ReplaceAll(f.host.file(redisFile), id, naming.NewID())})
+	f.run(t)
+	assert.Contains(t, *f.change(t, submission).Error, "stale_base: ", "that instance is not to be deleted")
+}
+
+func TestProposal_Run_AnotherNamespace(t *testing.T) {
+	f := newFixture(t)
+	submission := f.resize(t, f.provision(t))
+	dbtest.Execute(t, f.store, `UPDATE environments SET settings = jsonb_set(settings, '{redis,namespace}', '"elsewhere"')`)
+	f.run(t)
+	assert.Contains(t, *f.change(t, submission).Error, "render_failed: ")
+	assert.Contains(t, f.host.file(redisFile), "namespace: redis\n")
 }

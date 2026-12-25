@@ -170,3 +170,21 @@ func TestReview_Run_CancelledJustBeforeTheMerge(t *testing.T) {
 	assert.Equal(t, "cancelled", f.change(t, submission).Status)
 	assert.Empty(t, f.host.messages)
 }
+
+func TestReview_Run_NameInUse(t *testing.T) {
+	f := newFixture(t)
+	submission := awaitApproval(t, f)
+	f.report(t, "", "uid-of-another")
+	f.run(t)
+	assert.Contains(t, *f.change(t, submission).Error, "name_in_use: ")
+	assert.Equal(t, PullRequestDeclined, f.host.pulls[1].State, "nobody can merge it on the Git host")
+	assert.Empty(t, f.host.branches)
+
+	// Somebody was faster.
+	other := newFixture(t)
+	submission = awaitApproval(t, other)
+	other.report(t, "", "uid-of-another")
+	other.host.before["Get"] = func() { other.host.before["Get"] = func() { other.host.merge(1) } }
+	other.run(t)
+	assert.Equal(t, "merged", other.change(t, submission).Status)
+}

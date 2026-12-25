@@ -73,6 +73,15 @@ func (t *task) file() string {
 	return path.Join(t.settings.BasePath, t.cluster, string(t.instance.Engine), t.instance.Name+".yaml")
 }
 
+// checkName fails if the change request would take over something in the cluster that has the
+// name already. Argo CD does not ask to whom a resource belongs.
+func (t *task) checkName() error {
+	if t.change.Type != instances.TypeCreate || t.instance.ForeignObserved == nil {
+		return nil
+	}
+	return failure{"name_in_use", "Something that Nanaki does not manage has this name in the namespace " + t.instance.Namespace + " already."}
+}
+
 func (t *task) branch() string { return BranchPrefix + t.change.ID }
 
 func (t *task) description() description {

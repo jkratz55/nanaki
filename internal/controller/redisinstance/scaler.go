@@ -14,6 +14,7 @@ import (
 	"github.com/jkratz55/nanaki/api/v1alpha1"
 	"github.com/jkratz55/nanaki/internal/controller/apply"
 	"github.com/jkratz55/nanaki/internal/controller/rollout"
+	"github.com/jkratz55/nanaki/internal/engine/redisconn"
 	"github.com/jkratz55/nanaki/internal/engine/sentinel"
 	"github.com/jkratz55/nanaki/internal/naming"
 )
@@ -50,9 +51,13 @@ func (s *scaler) prepare(ctx context.Context, instance *v1alpha1.RedisInstance, 
 		return err
 	}
 	var doomed []sentinel.Member
-	for _, member := range observed.cluster.Members {
+	hasSuccessor := false // a pod that stays and has the data
+	for i, member := range observed.cluster.Members {
 		if isDoomed(member.Ordinal) {
+			observed.cluster.Members[i].Leaving = true
 			doomed = append(doomed, member)
+		} else if server := observed.roles.Servers[member.Ordinal]; server.Role == redisconn.RoleReplica && server.LinkUp {
+			hasSuccessor = true
 		}
 	}
 	known, err := s.engine.PreventPromotion(ctx, observed.cluster, doomed)
@@ -69,6 +74,11 @@ func (s *scaler) prepare(ctx context.Context, instance *v1alpha1.RedisInstance, 
 		return nil
 	case !known:
 		return &halt{reason: reasonScalingDown, message: "waiting until every Sentinel knows which pods are to be removed", retryAfter: stepInterval}
+	case !hasSuccessor:
+		// A Sentinel would choose one of the others all the same, and their data would be lost.
+		return &halt{
+			reason: reasonScalingDown, message: "waiting until a pod that stays has a copy of the data", retryAfter: s.retryInterval,
+		}
 	}
 	if err := s.rollouts.FailOver(ctx, instance, observed.cluster, *master); err != nil {
 		return &halt{reason: reasonScalingDown, message: "the failover did not succeed: " + err.Error(), retryAfter: s.retryInterval}

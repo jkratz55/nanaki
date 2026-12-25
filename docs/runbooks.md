@@ -50,6 +50,7 @@ kubectl apply --namespace monitoring --filename deploy/prometheus/portal-alerts.
 | NanakiChangesNotApplied | [A change does not arrive](#a-change-does-not-arrive) |
 | NanakiFleetRepositoryNotRead | [The fleet repository is not read](#the-fleet-repository-is-not-read) |
 | NanakiBitbucketFailing | [Bitbucket refuses requests](#bitbucket-refuses-requests) |
+| NanakiPushesFailing | [Nanaki cannot push](#nanaki-cannot-push) |
 | NanakiJobNotSucceeding | [A background job does not succeed](#a-background-job-does-not-succeed) |
 | NanakiRedisInstanceNotHealthy | [A Redis instance is degraded](#a-redis-instance-is-degraded) |
 | NanakiKeyVaultFailing | [The password is not in the Key Vault](#the-password-is-not-in-the-key-vault) |
@@ -134,10 +135,24 @@ kubectl logs --namespace nanaki deployment/nanaki --all-pods --tail 200 | grep -
 | Status | Reason |
 |---|---|
 | 401 | The token has expired or was revoked. Create another one, change the Secret, and restart the Portal |
-| 403 | The service user has no write permission any more |
+| 403 | The service user lacks a permission. If it is the one to write, [pushing fails too](#nanaki-cannot-push) |
 | 409 when merging | A merge check in Bitbucket objects. The change request says which one |
 | 429 | Rate limit: exempt the service user, or lower `config.gitops.bitbucket.requestsPerSecond` |
 | `error` | No answer: network, proxy or an [internal CA](install.md#5-the-portal) |
+
+## Nanaki cannot push
+
+*NanakiPushesFailing. All changes stay "pending" and are tried again at least every five minutes. The repository
+can still be read, so nothing else looks wrong.*
+
+```bash
+kubectl logs --namespace nanaki deployment/nanaki --all-pods --since 1h | grep -i push
+```
+
+The answer of Bitbucket is in the message. Most of the time, the service user has lost the permission to write
+to the repository, or a branch permission or a hook does not let it create branches that begin with
+`nanaki/`. See [the installation](install.md#3-bitbucket) for what it needs. Once that is in order, the changes go on
+by themselves.
 
 ## A background job does not succeed
 
@@ -150,7 +165,7 @@ kubectl logs --namespace nanaki deployment/nanaki --all-pods --since 24h | grep 
 | Job | What stops |
 |---|---|
 | `gitops-worker` | Change requests: see [Bitbucket refuses requests](#bitbucket-refuses-requests) |
-| `gitops-indexer` | [The fleet repository is not read](#the-fleet-repository-is-not-read) |
+| `git-indexer` | [The fleet repository is not read](#the-fleet-repository-is-not-read) |
 | `metric-partitions` | There will be no room for new metrics within a few days |
 | `retention`, `session-cleanup` | The database grows |
 | `sealed-result-scrubber` | Encrypted passwords stay in the database longer than they should |
@@ -177,6 +192,7 @@ kubectl describe redisinstance orders --namespace redis
 | `Reconciled=False/NameInUse` | Something that Nanaki does not manage has objects of these names, such as a release of the chart redis-ha. The message names one. Nanaki changes nothing about it, and deleting the instance does not touch it either. Give the instance another name, or remove the other one |
 | `CredentialsReady=False/SecretMissing` | Somebody has deleted the Secret with the password, or the `InstanceCredential` with it, while the instance runs. [Put it back](#the-secret-with-a-password-is-gone) |
 | `CertificateReady=False` | cert-manager has not issued the certificate: `kubectl describe certificate`. With the reason `NotApplied`, it has refused what the instance asks for, or its webhook does not answer; the message says which. The instance goes on with the certificate it has, which may be from another issuer |
+| `Reconciled=False/ScalingDown` for longer | The master is on a pod that is to be removed, and no pod that stays has a copy of the data yet. It goes on when one has. If that does not happen, look at the pods with the lowest numbers |
 | `Reconciled=False/InvalidSpec` | Somebody has edited the file by hand. Correct it in Git, or save the instance once more in the Portal |
 
 **Stop the Controller from touching an instance**, for example to repair it by hand: set `spec.paused: true`
@@ -199,8 +215,14 @@ kubectl label secret orders-credentials --namespace redis app.kubernetes.io/mana
 
 For Dragonfly, the pod is `<name>-0` in the namespace `dragonfly`, the container `dragonfly`, the variable
 `DFLY_requirepass` and the engine `dragonfly`. If its password was replaced after the pod had started, the
-variable still has the one from before. Then only the Key Vault knows it. If nobody does, restart all pods
-after creating a Secret with a new password.
+variable still has the one from before. The server itself knows the right one, and tells it on the port for
+administration, which wants no password:
+
+```bash
+password=$(kubectl exec --namespace dragonfly sessions-0 --container dragonfly -- redis-cli -p 9999 CONFIG GET requirepass | tail -n 1)
+```
+
+**Do not restart the pods for this.** An instance without snapshots would lose its data.
 
 Within half a minute, the Controller takes over the Secret. [Check that every server accepts
 it](#a-server-refuses-the-password), and then replace the password in the Portal, because other people may
@@ -328,7 +350,12 @@ kubectl logs --namespace nanaki deployment/nanaki --tail 50
 ## The database is lost
 
 Nothing happens to the instances. If there is a backup, restore it: the Portal then reads what has
-changed in the fleet repository since, and the Agents report the current state. That is all.
+changed in the fleet repository since, and the Agents report the current state. Two things are left to do:
+
+- Tokens of Agents are as they were when the backup was made. Revoke again what was revoked since, or a token
+  that has leaked works again. Create the tokens that are missing, and [replace them](#a-token-has-leaked).
+- Look at *Administration → Fleet repository* after some minutes. If there is a warning about a file, the Portal
+  knows something else under its name than the repository does.
 
 Without a backup:
 

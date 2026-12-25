@@ -4,7 +4,7 @@ import type { Acknowledgements } from '../form/instanceValues';
 /** Completes a change with what the user has agreed to and why they want it. */
 export function withAcknowledgements(
   change: UpdateInstanceRequest,
-  { tlsChange, overwrite }: Acknowledgements,
+  { tlsChange, overwrite, dataLoss }: Acknowledgements,
   reason: string,
 ): UpdateInstanceRequest {
   const text = reason.trim();
@@ -12,6 +12,7 @@ export function withAcknowledgements(
     ...change,
     ...(tlsChange && change.tls !== undefined && { acknowledgeTlsChange: true }),
     ...(overwrite && { overwriteManualEdits: true }),
+    ...(dataLoss && { acknowledgeDataLoss: true }),
     ...(text !== '' && { reason: text }),
   };
 }

@@ -50,7 +50,9 @@ function explain(engine: Engine, replicas: number): string {
     return 'Choose an environment to see what is possible';
   }
   if (replicas === 1) {
-    return 'One pod: the instance is unavailable whenever it is replaced';
+    return engine === 'redis'
+      ? 'One pod: the instance is unavailable whenever it is replaced'
+      : 'One pod: the instance is unavailable whenever it is replaced, and loses all its data then unless it has snapshots';
   }
   const others = replicas === 2 ? '1 replica' : `${replicas - 1} replicas`;
   const failover = engine === 'redis' ? 'Sentinel promotes' : 'the operator promotes';

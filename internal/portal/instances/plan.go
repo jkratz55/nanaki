@@ -174,13 +174,7 @@ func (p *plan) preview(isEdited, isRenderedAgain bool) Preview {
 		preview.Derived = derive(p.spec, p.environment.Settings)
 	}
 	if p.before != nil {
-		preview.Consequences = consequences(*p.before, p.spec, isEdited)
-		if isRenderedAgain {
-			preview.Consequences = append(preview.Consequences, Consequence{
-				Code:    "settings_applied",
-				Message: "The current settings of the environment will be applied. Depending on what has changed in them, pods are replaced.",
-			})
-		}
+		preview.Consequences = consequences(*p.before, p.spec, isEdited, isRenderedAgain)
 	}
 	return preview
 }

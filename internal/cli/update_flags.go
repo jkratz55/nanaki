@@ -22,8 +22,9 @@ type updateFlags struct {
 	team, costCenter string
 	reason           string
 
-	isDowngradeAllowed, isOverwriting, isTLSChangeAcknowledged bool
-	isAgreed                                                   bool
+	isDowngradeAllowed, isOverwriting               bool
+	isTLSChangeAcknowledged, isDataLossAcknowledged bool
+	isAgreed                                        bool
 	waitFlags
 
 	isSet func(flag string) bool // whether the user has given a flag
@@ -55,6 +56,7 @@ func (f *updateFlags) addTo(command *cobra.Command) {
 	flags.BoolVar(&f.isDowngradeAllowed, "allow-downgrade", false, "allow an older version (platform administrators only)")
 	flags.BoolVar(&f.isOverwriting, "overwrite-manual-edits", false, "replace what somebody has edited in the fleet repository")
 	flags.BoolVar(&f.isTLSChangeAcknowledged, "acknowledge-tls-change", false, "clients have to change how they connect")
+	flags.BoolVar(&f.isDataLossAcknowledged, "acknowledge-data-loss", false, "the data of an instance with one pod and no snapshots will be lost (Dragonfly)")
 	addYesFlag(command, &f.isAgreed)
 	f.add(command, "the instance is ready again")
 }
@@ -71,6 +73,7 @@ func (f *updateFlags) plan(spec apiclient.InstanceSpec) (apiclient.UpdateInstanc
 	request := apiclient.UpdateInstanceRequest{
 		Reason: pointerTo(f.reason), AllowDowngrade: pointerTo(f.isDowngradeAllowed),
 		OverwriteManualEdits: pointerTo(f.isOverwriting), AcknowledgeTLSChange: pointerTo(f.isTLSChangeAcknowledged),
+		AcknowledgeDataLoss: pointerTo(f.isDataLossAcknowledged),
 	}
 	var changes []difference
 	change := func(flag, label, before, after string) bool {
@@ -176,6 +179,8 @@ func (f *updateFlags) missingAcknowledgement(consequence apiclient.ConsequenceCo
 		return "--acknowledge-tls-change"
 	case consequence == apiclient.ConsequenceCodeManualEditsOverwritten && !f.isOverwriting:
 		return "--overwrite-manual-edits"
+	case consequence == apiclient.ConsequenceCodeDataLoss && !f.isDataLossAcknowledged:
+		return "--acknowledge-data-loss"
 	default:
 		return ""
 	}

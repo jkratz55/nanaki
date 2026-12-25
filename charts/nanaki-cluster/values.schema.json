@@ -277,6 +277,15 @@
         "watchAllNamespaces": {
           "type": "boolean"
         },
+        "admissionPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
         "extraNamespaces": {
           "type": "array",
           "items": {

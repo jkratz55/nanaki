@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 
+	"github.com/jkratz55/nanaki/internal/agentpb"
 	"github.com/jkratz55/nanaki/internal/clock"
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/instancespec/instancespectest"
@@ -421,6 +422,20 @@ func (f *fixture) warnings(t *testing.T) map[string]string {
 		found[row.Path] = row.Message
 	}
 	return found
+}
+
+// report pretends that an Agent has seen a resource with the ID of an instance.
+func (f *fixture) report(t *testing.T, id, uid string) {
+	t.Helper()
+	message := &agentpb.Instance{
+		Ref: &agentpb.InstanceRef{
+			Kind: agentpb.ResourceKind_RESOURCE_KIND_REDIS_INSTANCE, Namespace: "redis", Name: "orders-cache", Uid: uid,
+		},
+		Phase: agentpb.Phase_PHASE_READY, Annotations: map[string]string{naming.AnnotationInstanceID: id},
+	}
+	require.NoError(t, f.store.WithTx(t.Context(), func(tx *db.Tx) error {
+		return instances.NewRecorder(f.ClusterID, zaptest.NewLogger(t)).Update(t.Context(), tx, message)
+	}))
 }
 
 // deploy pretends that an Agent has seen a file in the cluster.

@@ -3,12 +3,14 @@ package enginetest
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
@@ -39,6 +41,21 @@ func StartRedisWithFile(t *testing.T, configuration string) (address string) {
 	container := start(t, redisImage, []string{"redis-server", redisConfFile}, []string{"6379/tcp"},
 		testcontainers.ContainerFile{Reader: strings.NewReader(configuration), ContainerFilePath: redisConfFile, FileMode: fileMode})
 	return endpoint(t, container, "6379/tcp")
+}
+
+// RunScript runs a shell script in the image of Redis, as root and in a container of its own,
+// and returns what it prints.
+func RunScript(t *testing.T, script string) (output string) {
+	t.Helper()
+	const file = "/test.sh"
+	container := start(t, redisImage, []string{"sleep", "300"}, nil,
+		testcontainers.ContainerFile{Reader: strings.NewReader(script), ContainerFilePath: file, FileMode: fileMode})
+	code, reader, err := container.Exec(t.Context(), []string{"sh", file}, exec.Multiplexed())
+	require.NoError(t, err)
+	printed, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Zero(t, code, string(printed))
+	return string(printed)
 }
 
 // StartSentinel runs a Sentinel that knows no other, and returns its address. It watches a
@@ -99,6 +116,9 @@ func start(t *testing.T, image string, command, ports []string, files ...testcon
 	listening := make([]wait.Strategy, len(ports))
 	for i, port := range ports {
 		listening[i] = wait.ForListeningPort(port)
+	}
+	if len(ports) == 0 {
+		listening = append(listening, wait.ForExec([]string{"true"})) // There has to be something to wait for.
 	}
 	container, err := testcontainers.Run(t.Context(), image,
 		testcontainers.WithCmd(command...),

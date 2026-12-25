@@ -26,7 +26,13 @@ Reason: more \# orders
 | --- | --- | --- |
 | memoryMb | 4096 | 8192 |
 | config.maxmemory-policy | allkeys-lru | a\|b \[x\](y) |
+
+What this means:
+
+- Pods will be replaced one at a time.
 `, d.pullRequest())
+	d.change.OverwriteManualEdits = true
+	assert.Contains(t, d.pullRequest(), "- What was edited in the fleet repository by hand will be overwritten.\n")
 
 	d.change.SpecAfter = d.change.SpecBefore
 	assert.Contains(t, d.pullRequest(), "written anew, with the current settings")

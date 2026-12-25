@@ -26,6 +26,7 @@ func TestCheckConfigKey(t *testing.T) {
 	refused := map[instancespec.Engine][]string{
 		instancespec.EngineRedis: {
 			"requirepass", "maxmemory", "tls-port", "tls-cert-file", "sentinel", "sentinel-anything", "user", "rename-command",
+			"min-replicas-to-write", "min-replicas-max-lag", "min-slaves-to-write", "min-slaves-max-lag",
 			"RequirePass",                // Redis ignores case, so the deny-list must not depend on it
 			"timeout 0\nrequirepass",     // a second directive
 			"", " timeout", "cache_mode", // malformed

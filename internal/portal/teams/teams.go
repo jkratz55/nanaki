@@ -24,6 +24,9 @@ type TeamInput struct {
 	Name                *string
 	DefaultCostCenterID nullable.Nullable[string]
 	Active              *bool
+	// IsRestored is whether this is from a backup. The cost center may have been retired since the
+	// team got it.
+	IsRestored bool
 }
 
 func (in TeamInput) apply(ctx context.Context, tx *db.Tx, e *edit.Edit, row *dbgen.Team) error {
@@ -43,7 +46,7 @@ func (in TeamInput) apply(ctx context.Context, tx *db.Tx, e *edit.Edit, row *dbg
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		e.Require(err == nil && costCenter.Active, "defaultCostCenterId", instancespec.CodeUnknownCostCenter,
+		e.Require(err == nil && (costCenter.Active || in.IsRestored), "defaultCostCenterId", instancespec.CodeUnknownCostCenter,
 			"must be an active cost center")
 	}
 	return e.Err()

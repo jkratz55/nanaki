@@ -9,12 +9,14 @@ import (
 
 // fakeEngine stands in for the pods, which do not exist in tests.
 type fakeEngine struct {
-	cluster        sentinel.Cluster // of the last observation
-	roles          sentinel.View
-	failedOver     []int // the masters that had to hand over
-	unwilling      []int // the pods that must not be promoted
-	unwillingKnown bool
-	isStale        bool
+	cluster    sentinel.Cluster // of the last observation
+	roles      sentinel.View
+	failedOver []int // the masters that had to hand over
+	// failoverCluster is what the last failover was started with.
+	failoverCluster sentinel.Cluster
+	unwilling       []int // the pods that must not be promoted
+	unwillingKnown  bool
+	isStale         bool
 }
 
 func (e *fakeEngine) setMaster(ordinal, replicas int) {
@@ -33,7 +35,7 @@ func (e *fakeEngine) Observe(_ context.Context, cluster sentinel.Cluster) sentin
 
 // Failover makes pod 1 the master.
 func (e *fakeEngine) Failover(_ context.Context, cluster sentinel.Cluster, oldMaster sentinel.Member, _ sentinel.FailoverLimits) error {
-	e.failedOver = append(e.failedOver, oldMaster.Ordinal)
+	e.failedOver, e.failoverCluster = append(e.failedOver, oldMaster.Ordinal), cluster
 	e.setMaster(1, len(cluster.Members))
 	return nil
 }

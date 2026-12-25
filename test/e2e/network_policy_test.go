@@ -70,7 +70,7 @@ func TestNetworkPolicy(t *testing.T) {
 	// With more memory, Redis would need a larger volume, which kind cannot provide.
 	sizes := map[*stack.Instance]int{redis: 512, dragonfly: 768}
 	for instance, memory := range sizes {
-		change := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: &memory})
+		change := instance.Update(t, apiclient.UpdateInstanceRequest{MemoryMb: &memory, AcknowledgeDataLoss: new(true)})
 		s.AwaitChange(t, change.ID, apiclient.ChangeRequestStatusApplied)
 	}
 	for instance, memory := range sizes {

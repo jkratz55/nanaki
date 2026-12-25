@@ -7,6 +7,7 @@ import (
 
 	"github.com/jkratz55/nanaki/internal/instancespec"
 	"github.com/jkratz55/nanaki/internal/instancespec/instancespectest"
+	"github.com/jkratz55/nanaki/internal/portal/db/dbgen"
 )
 
 func TestDerive(t *testing.T) {
@@ -33,7 +34,7 @@ func TestDerive(t *testing.T) {
 func TestConsequences(t *testing.T) {
 	codes := func(before, after instancespec.InstanceSpec, isEdited bool) []string {
 		found := []string{}
-		for _, consequence := range consequences(before, after, isEdited) {
+		for _, consequence := range consequences(before, after, isEdited, false) {
 			found = append(found, consequence.Code)
 		}
 		return found
@@ -68,4 +69,49 @@ func TestConsequences(t *testing.T) {
 	before.Replicas = 1
 	after.Dragonfly.Shards = 8
 	assert.Equal(t, []string{"rolling_restart", "downtime_single_replica"}, codes(before, after, false))
+}
+
+// The only copy of the data may be in the memory of the pod that is replaced.
+func TestConsequencesOf_DataLoss(t *testing.T) {
+	spec := func(replicas int, change func(*instancespec.InstanceSpec)) *instancespec.InstanceSpec {
+		spec := instancespectest.DragonflySpec()
+		spec.Replicas = replicas
+		options := *spec.Dragonfly
+		options.Snapshot = nil
+		spec.Dragonfly = &options
+		change(&spec)
+		return &spec
+	}
+	same := func(*instancespec.InstanceSpec) {}
+	larger := func(s *instancespec.InstanceSpec) { s.MemoryMb *= 2 }
+	saved := func(s *instancespec.InstanceSpec) {
+		s.Dragonfly.Snapshot = &instancespec.SnapshotOptions{StorageGb: 8, StorageClassName: "standard"}
+	}
+	redis, largerRedis := instancespectest.RedisSpec(), instancespectest.RedisSpec()
+	redis.Replicas, largerRedis.Replicas, largerRedis.MemoryMb = 1, 1, 8192
+	for name, tt := range map[string]struct {
+		change dbgen.ChangeRequest
+		want   []string
+	}{
+		"memory":      {dbgen.ChangeRequest{SpecBefore: spec(1, same), SpecAfter: spec(1, larger)}, []string{"rolling_restart", "downtime_single_replica", "data_loss"}},
+		"team":        {dbgen.ChangeRequest{SpecBefore: spec(1, same), SpecAfter: spec(1, func(s *instancespec.InstanceSpec) { s.Team = "other" })}, []string{"ownership_restart", "downtime_single_replica", "data_loss"}},
+		"also larger": {dbgen.ChangeRequest{SpecBefore: spec(1, same), SpecAfter: spec(2, larger)}, []string{"rolling_restart", "downtime_single_replica", "data_loss"}},
+		"replica":     {dbgen.ChangeRequest{SpecBefore: spec(1, same), SpecAfter: spec(2, same)}, []string{}},
+		"two pods":    {dbgen.ChangeRequest{SpecBefore: spec(2, same), SpecAfter: spec(2, larger)}, []string{"rolling_restart"}},
+		"snapshots":   {dbgen.ChangeRequest{SpecBefore: spec(1, saved), SpecAfter: spec(1, func(s *instancespec.InstanceSpec) { saved(s); larger(s) })}, []string{"rolling_restart", "downtime_single_replica"}},
+		"Redis":       {dbgen.ChangeRequest{SpecBefore: &redis, SpecAfter: &largerRedis}, []string{"rolling_restart", "downtime_single_replica"}},
+		"settings":    {dbgen.ChangeRequest{SpecBefore: spec(1, same), SpecAfter: spec(1, same)}, []string{"data_loss", "settings_applied"}},
+		"edits": {
+			dbgen.ChangeRequest{SpecBefore: spec(1, same), SpecAfter: spec(1, same), OverwriteManualEdits: true}, []string{"data_loss", "manual_edits_overwritten"},
+		},
+	} {
+		tt.change.Type = TypeUpdate
+		codes := []string{}
+		for _, consequence := range ConsequencesOf(tt.change) {
+			codes = append(codes, consequence.Code)
+		}
+		assert.Equal(t, tt.want, codes, name)
+	}
+	assert.Empty(t, ConsequencesOf(dbgen.ChangeRequest{Type: TypeCreate, SpecAfter: spec(1, same)}))
+	assert.Empty(t, ConsequencesOf(dbgen.ChangeRequest{Type: TypeDelete, SpecBefore: spec(1, same)}))
 }

@@ -34,6 +34,7 @@ func (v changeRequestView) render(policy authz.Policy, caller auth.Caller, isDel
 		MergePolicy: apigen.MergePolicy(row.MergePolicy), Status: apigen.ChangeRequestStatus(row.Status), Reason: row.Reason,
 		MergeBlockedReason: row.MergeBlockedReason, Error: row.Error, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		MergedAt: row.MergedAt, AppliedAt: row.AppliedAt, Diff: v.diff(), Approval: v.approval(),
+		Consequences: convert(instances.ConsequencesOf(row), newConsequence),
 	}
 	view.Instance.ID, view.Instance.Name = parseID(v.Instance.ID), v.Instance.Name
 	view.Instance.Engine = apigen.Engine(v.Instance.Engine)

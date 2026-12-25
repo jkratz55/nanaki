@@ -11,8 +11,8 @@ FOR UPDATE;
 SELECT cluster_id, namespace, name, status FROM instances WHERE id = @id;
 
 -- name: ListObservedInstances :many
-SELECT namespace, name, resource_kind FROM instances
-WHERE cluster_id = @cluster_id AND observed IS NOT NULL AND status NOT IN ('deleted', 'rejected')
+SELECT namespace, name, resource_kind, foreign_observed FROM instances
+WHERE cluster_id = @cluster_id AND (observed IS NOT NULL OR foreign_observed IS NOT NULL) AND status NOT IN ('deleted', 'rejected')
 ORDER BY namespace, name;
 
 -- name: GetEnvironmentOfCluster :one
@@ -43,6 +43,9 @@ UPDATE instances SET status = @status, observed = @observed, observed_uid = @obs
   replicas = @replicas, vcpus = @vcpus, team_id = @team_id, team_source = @team_source, deleted_at = @deleted_at,
   updated_at = now()
 WHERE id = @id;
+
+-- name: SetForeignObserved :exec
+UPDATE instances SET foreign_observed = @foreign_observed, updated_at = now() WHERE id = @id;
 
 -- Reading ------------------------------------------------------------------
 
@@ -162,9 +165,9 @@ ON CONFLICT DO NOTHING RETURNING *;
 -- For an instance whose file was found in the fleet repository. It may have been observed
 -- already. Returns no row if the name is taken.
 INSERT INTO instances (id, cluster_id, environment_id, namespace, name, engine, resource_kind, managed, team_source, status,
-  observed, observed_uid, observed_at, observed_change_id, first_ready_at)
+  observed, observed_uid, observed_at, observed_change_id, first_ready_at, foreign_observed)
 VALUES (@id, @cluster_id, @environment_id, @namespace, @name, @engine, @resource_kind, true, 'spec', 'provisioning',
-  @observed, @observed_uid, @observed_at, @observed_change_id, @first_ready_at)
+  @observed, @observed_uid, @observed_at, @observed_change_id, @first_ready_at, @foreign_observed)
 ON CONFLICT DO NOTHING RETURNING *;
 
 -- name: RetireInstance :exec

@@ -1,0 +1,75 @@
+{{- /*
+RBAC can only allow the Agent to patch a resource as a whole. With a StatefulSet, that would
+include its image and its ServiceAccount, and so nearly everything in the cluster. This lets it
+change the annotations with which it asks for something, and nothing else (SPEC §11.10).
+*/ -}}
+
+{{- /* A condition in CEL: two maps are the same but for some keys. */ -}}
+{{- define "nanaki-cluster.sameExcept" -}}
+{{- $keys := .except | toJson | replace "\"" "'" -}}
+({{ .after }}.all(k, k in {{ $keys }} || (k in {{ .before }} && {{ .after }}[k] == {{ .before }}[k])) && {{ .before }}.all(k, k in {{ $keys }} || k in {{ .after }}))
+{{- end -}}
+
+{{- define "nanaki-cluster.sameAnnotations" -}}
+{{- include "nanaki-cluster.sameExcept" (dict "before" (printf "dyn(oldObject).%s.orValue({})" .path) "after" (printf "dyn(object).%s.orValue({})" .path) "except" .except) -}}
+{{- end -}}
+
+{{- if and .Values.agent.enabled .Values.agent.admissionPolicy.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: nanaki-agent
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $ "component" "agent") | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [apps], apiVersions: ["*"], operations: [UPDATE], resources: [statefulsets]}
+      - {apiGroups: [dragonflydb.io], apiVersions: ["*"], operations: [UPDATE], resources: [dragonflies]}
+      - {apiGroups: [nanaki.jkratz55.github.io], apiVersions: ["*"], operations: [UPDATE], resources: [redisinstances, instancecredentials]}
+  matchConditions:
+    - name: is-the-agent
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ .Values.agent.serviceAccount.name }}'
+  variables:
+    - name: resource
+      expression: request.resource.resource
+    - name: before
+      expression: dyn(oldObject).spec
+    - name: after
+      expression: dyn(object).spec
+  validations:
+    - message: The Agent may not change labels, owners or finalizers.
+      expression: >-
+        ['labels', 'ownerReferences', 'finalizers'].all(k, dyn(object).metadata[?k] == dyn(oldObject).metadata[?k])
+    - message: The Agent may only change its own annotations.
+      expression: >-
+        {{ include "nanaki-cluster.sameAnnotations" (dict "path" "metadata.?annotations" "except" (list
+          "nanaki.jkratz55.github.io/restart-requested-at" "nanaki.jkratz55.github.io/rotate-requested-at" "nanaki.jkratz55.github.io/tls-reloaded-hash")) }}
+    - message: The Agent may not change what is asked for.
+      expression: >-
+        variables.resource in ['statefulsets', 'dragonflies'] || variables.after == variables.before
+    - message: Of a StatefulSet, the Agent may only change the annotation that restarts it.
+      expression: >-
+        variables.resource != 'statefulsets' || (
+        {{ include "nanaki-cluster.sameExcept" (dict "before" "variables.before" "after" "variables.after" "except" (list "template")) }} &&
+        {{ include "nanaki-cluster.sameExcept" (dict "before" "variables.before.template" "after" "variables.after.template" "except" (list "metadata")) }} &&
+        {{ include "nanaki-cluster.sameExcept" (dict "before" "variables.before.template.metadata" "after" "variables.after.template.metadata" "except" (list "annotations")) }} &&
+        {{ include "nanaki-cluster.sameAnnotations" (dict "path" "spec.template.metadata.?annotations" "except" (list "kubectl.kubernetes.io/restartedAt")) }})
+    - message: Of a Dragonfly, the Agent may only change the annotation that restarts it.
+      expression: >-
+        variables.resource != 'dragonflies' || (
+        {{ include "nanaki-cluster.sameExcept" (dict "before" "variables.before" "after" "variables.after" "except" (list "podMetadata")) }} &&
+        {{ include "nanaki-cluster.sameExcept" (dict "before" "variables.before.?podMetadata.orValue({})" "after" "variables.after.?podMetadata.orValue({})" "except" (list "annotations")) }} &&
+        {{ include "nanaki-cluster.sameAnnotations" (dict "path" "spec.?podMetadata.?annotations" "except" (list "nanaki.jkratz55.github.io/restarted-at")) }})
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: nanaki-agent
+  labels:
+    {{- include "nanaki-cluster.labels" (dict "root" $ "component" "agent") | nindent 4 }}
+spec:
+  policyName: nanaki-agent
+  validationActions: [Deny]
+{{- end }}

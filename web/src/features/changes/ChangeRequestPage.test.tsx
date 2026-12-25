@@ -86,8 +86,48 @@ describe('ChangeRequestPage', () => {
   });
 
   it('explains a change that only overwrites manual edits', async () => {
+    const message = 'What was edited will be overwritten.';
+    await show({
+      ...update,
+      diff: [],
+      consequences: [{ code: 'manual_edits_overwritten', message }],
+    });
+    expect(screen.getByText(/and without what was edited in the fleet repository/)).toBeVisible();
+    expect(alerts()).toEqual([message]);
+  });
+
+  it('explains a change that only applies the settings of the environment', async () => {
     await show({ ...update, diff: [] });
-    expect(screen.getByText(/^The configuration stays the same/)).toBeVisible();
+    expect(
+      screen.getByText(/written anew, with the current settings of the environment\.$/),
+    ).toBeVisible();
+  });
+
+  it('tells whoever approves a change what it brings about', async () => {
+    const message = 'All data of the instance will be lost.';
+    const { user } = await show({
+      ...update,
+      permissions: decidable,
+      consequences: [{ code: 'data_loss', message }],
+    });
+    expect(alerts()).toEqual([message]);
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Approve this change?' }));
+    expect(dialog.getByText(message)).toBeVisible();
+    await user.click(dialog.getByRole('button', { name: 'Back' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    await user.click(screen.getByRole('button', { name: 'Reject' }));
+    const rejection = within(await screen.findByRole('dialog'));
+    expect(rejection.queryByText(message)).toBeNull();
+  });
+
+  it('tells whoever approves a deletion what is deleted', async () => {
+    const { user } = await show({ ...creation, type: 'delete', permissions: decidable });
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Approve this change?' }));
+    expect(dialog.getByText(/^orders-cache will be deleted, with all its data/)).toBeVisible();
   });
 
   it.each<[Partial<ChangeRequest>, RegExp]>([

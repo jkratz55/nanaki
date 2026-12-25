@@ -533,6 +533,21 @@ data:
         [ "$_down" -ge "$QUORUM" ]
     }
 
+    # Added by Nanaki. True if a member refuses this pod's password. Near the end of a
+    # password rotation, the pods that were replaced already do. Such a member may well
+    # be the master, but this pod cannot find out.
+    refuses_password() {
+        _p=0
+        while [ "$_p" -lt "$REPLICA_COUNT" ]; do
+            if announce_info "${SERVICE}-announce-${_p}" | grep -qE 'NOAUTH|WRONGPASS'; then
+                echo "${SERVICE}-announce-${_p} refuses the password of this pod; standing down."
+                return 0
+            fi
+            _p=$((_p + 1))
+        done
+        return 1
+    }
+
     # True if no member holds the master role.
     masterless_now() {
         _j=0
@@ -547,6 +562,7 @@ data:
     # A masterless set never recovers on its own, so confirm it over seconds
     # rather than over detection cycles. Any master seen aborts.
     confirm_masterless_and_heal() {
+        if refuses_password; then return 1; fi
         _c=0
         while [ "$_c" -lt "$MASTERLESS_CONFIRMATIONS" ]; do
             if ! masterless_now; then
@@ -660,6 +676,8 @@ data:
     # master, repoint every sentinel at it; only if none is, force a failover
     # and promote directly if sentinel cannot (-NOGOODSLAVE).
     heal_stale_sentinel() {
+        ACTUAL_MASTER_INDEX=''
+        if refuses_password; then return 0; fi
         find_actual_master
         if [ -n "$ACTUAL_MASTER_INDEX" ]; then
             if [ "$ACTUAL_MASTER_INDEX" = "$INDEX" ]; then
@@ -2549,11 +2567,10 @@ spec:
             command:
             - sh
             - -c
-            - /health/redis_readiness.sh
-          failureThreshold: 5
-          initialDelaySeconds: 30
-          periodSeconds: 15
-          successThreshold: 1
+            - /health/redis_liveness.sh
+          failureThreshold: 24
+          initialDelaySeconds: 5
+          periodSeconds: 5
           timeoutSeconds: 15
         volumeMounts:
         - mountPath: /readonly-config
